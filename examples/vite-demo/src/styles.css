@@ -1,0 +1,48 @@
+:root {
+  color-scheme: light;
+  --ink: #16181d;
+  --muted: #667085;
+  --line: #e4e7ec;
+  --accent: #2f5bea;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: var(--ink);
+  background: #fff;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 960px; margin: 0 auto; padding: 56px 24px 96px; }
+h1 { font-size: 48px; line-height: 1.08; letter-spacing: -0.02em; margin: 12px 0 16px; max-width: 16ch; }
+h2 { font-size: 28px; letter-spacing: -0.01em; margin: 0 0 8px; }
+h3 { font-size: 18px; margin: 0 0 6px; }
+p { line-height: 1.55; margin: 0 0 12px; }
+a { color: var(--accent); }
+.eyebrow { font-size: 13px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: 0.06em; }
+.lead { font-size: 19px; color: var(--muted); max-width: 52ch; }
+.fine { font-size: 14px; color: var(--muted); margin-top: 20px; }
+.muted { color: var(--muted); }
+.actions { display: flex; gap: 12px; margin-top: 24px; }
+.button { font: inherit; font-weight: 600; padding: 10px 18px; border-radius: 10px; border: 1px solid transparent; cursor: pointer; }
+.button-primary { background: var(--ink); color: #fff; }
+.button-ghost { background: #fff; color: var(--ink); border-color: var(--line); }
+.features, .dashboard { margin-top: 72px; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 20px; }
+.card { border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+.card p { color: var(--muted); font-size: 15px; }
+.card-link { font-size: 14px; font-weight: 600; text-decoration: none; }
+.stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin: 20px 0; }
+.stat { border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+.stat-label { font-weight: 600; }
+.stat-value { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; margin: 6px 0; }
+.stat-hint { color: var(--muted); font-size: 14px; }
+.invoices { width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 15px; }
+.invoices th, .invoices td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); }
+.invoices th { color: var(--muted); font-weight: 500; font-size: 13px; }
+.dialog-backdrop { position: fixed; inset: 0; background: rgb(16 24 40 / 0.45); display: grid; place-items: center; }
+.dialog { background: #fff; border-radius: 16px; padding: 24px; width: min(440px, calc(100vw - 32px)); }
+.dialog p { color: var(--muted); }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+.footer { margin-top: 96px; color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); padding-top: 20px; }
+@media (max-width: 720px) {
+  h1 { font-size: 36px; }
+  .grid, .stats { grid-template-columns: 1fr; }
+}

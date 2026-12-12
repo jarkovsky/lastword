@@ -29,10 +29,33 @@ export interface StampOptions {
   bodyInsert?: () => string | null;
 }
 
+/** Components that reject or ignore extra props. */
+const UNSTAMPED_COMPONENTS = new Set([
+  'Fragment', 'Suspense', 'StrictMode', 'Profiler', 'Activity', 'ViewTransition', 'Provider', 'Consumer',
+]);
+
+/** Returns the dotted name of an element, or null when it should not be stamped. */
+export function stampableName(name: Node): string | null {
+  if (name.type === 'JSXIdentifier') {
+    const tag = name.name as string;
+    if (/^[a-z]/.test(tag)) return UNSTAMPED_TAGS.has(tag) ? null : tag;
+    return UNSTAMPED_COMPONENTS.has(tag) ? null : tag;
+  }
+  if (name.type === 'JSXMemberExpression') {
+    const property = (name.property as Node).name as string;
+    if (UNSTAMPED_COMPONENTS.has(property)) return null;
+    const object = stampableName(name.object as Node) ?? ((name.object as Node).name as string | undefined);
+    return object ? `${object}.${property}` : null;
+  }
+  return null;
+}
+
 /**
- * Adds `data-be="file:line:column"` to every host element in a JSX file, so that
- * a rendered element can be traced back to the place in source that wrote it.
- * Components are left alone: only lowercase tags reach the DOM unchanged.
+ * Adds `data-be="file:line:column"` to every JSX element, so that a rendered
+ * text can be traced back to the place in source that wrote it.
+ *
+ * Host elements carry the stamp into the DOM. Components carry it as a prop,
+ * which the editor reads from React to find the call site a text was passed from.
  * Returns null when there is nothing to stamp or the file does not parse.
  */
 export function stampSource(code: string, options: StampOptions): StampResult | null {
@@ -47,9 +70,7 @@ export function stampSource(code: string, options: StampOptions): StampResult | 
   walk(program, (node) => {
     if (node.type !== 'JSXOpeningElement') return;
     const name = node.name as Node;
-    if (name.type !== 'JSXIdentifier') return;
-    const tag = name.name as string;
-    if (!/^[a-z]/.test(tag)) return;
+    const tag = name.type === 'JSXIdentifier' ? (name.name as string) : '';
 
     if (tag === 'body' && options.bodyInsert && !bodyDone && !node.selfClosing) {
       bodyDone = true;
@@ -57,7 +78,7 @@ export function stampSource(code: string, options: StampOptions): StampResult | 
       if (insert) out.appendRight(node.end, insert);
     }
 
-    if (UNSTAMPED_TAGS.has(tag)) return;
+    if (!stampableName(name)) return;
     const attributes = node.attributes as Node[];
     const alreadyStamped = attributes.some(
       (attr) => attr.type === 'JSXAttribute' && (attr.name as Node).name === STAMP_ATTR,
@@ -65,7 +86,10 @@ export function stampSource(code: string, options: StampOptions): StampResult | 
     if (alreadyStamped) return;
 
     const { line, column } = node.loc.start;
-    out.appendLeft(name.end, ` ${STAMP_ATTR}="${options.file}:${line}:${column + 1}"`);
+    // With type arguments (`<Select<Option> ...>`) the attribute has to follow them.
+    const typeArguments = (node.typeArguments ?? node.typeParameters) as Node | undefined;
+    const insertAt = typeArguments?.end ?? name.end;
+    out.appendLeft(insertAt, ` ${STAMP_ATTR}="${options.file}:${line}:${column + 1}"`);
     count++;
   });
 

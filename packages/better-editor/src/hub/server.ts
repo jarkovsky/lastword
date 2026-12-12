@@ -1,0 +1,298 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
+import { extname, join, normalize, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Edit, EditResult, ResolveQuery, VariationRequest } from '../shared/protocol.js';
+import { Store } from './store.js';
+
+const CLIENT_DIR = fileURLToPath(new URL('../client/', import.meta.url));
+const SHARED_DIR = fileURLToPath(new URL('../shared/', import.meta.url));
+const MAX_BODY = 2 * 1024 * 1024;
+const MAX_WAIT_SECONDS = 110;
+const CONTENT_TYPES: Record<string, string> = {
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.map': 'application/json',
+};
+
+export interface Hub {
+  port: number;
+  token: string;
+  store: Store;
+  server: Server;
+  close(): Promise<void>;
+}
+
+/** A short, stable name for a project folder that does not give the path away. */
+export function projectId(root: string): string {
+  return createHash('sha256').update(root).digest('hex').slice(0, 16);
+}
+
+/**
+ * Starts the hub for one project: a local HTTP server that the in-page editor
+ * and the agent's MCP bridge both talk to. It listens on the loopback interface only.
+ * Every route except the editor's own script files needs the token.
+ */
+export interface HubOptions {
+  port?: number;
+  token?: string;
+  /** Called when a dev server says it depends on this hub. */
+  onParent?: (pid: number) => void;
+}
+
+export async function startHub(root: string, options: HubOptions = {}): Promise<Hub> {
+  const store = new Store(root);
+  const token = options.token ?? randomBytes(24).toString('hex');
+  const id = projectId(root);
+
+  const server = createServer((request, response) => {
+    handle(request, response).catch((error: unknown) => {
+      if (!response.headersSent) send(response, 500, { error: String(error) });
+      else response.end();
+    });
+  });
+
+  const authorized = (request: IncomingMessage, url: URL): boolean => {
+    const given = request.headers['x-better-editor-token'] ?? url.searchParams.get('token') ?? '';
+    const a = Buffer.from(String(given));
+    const b = Buffer.from(token);
+    return a.length === b.length && timingSafeEqual(a, b);
+  };
+
+  async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    // A page on another site can reach a local port by name; refuse anything not addressed to this machine.
+    const host = (request.headers.host ?? '').replace(/:\d+$/, '');
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]') {
+      return send(response, 403, { error: 'This server only answers on the local machine.' });
+    }
+
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const path = url.pathname;
+    const origin = request.headers.origin;
+    if (origin) {
+      response.setHeader('Access-Control-Allow-Origin', origin);
+      response.setHeader('Vary', 'Origin');
+      response.setHeader('Access-Control-Allow-Headers', 'content-type, x-better-editor-token');
+      response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      response.setHeader('Access-Control-Max-Age', '600');
+    }
+    if (request.method === 'OPTIONS') {
+      response.writeHead(204).end();
+      return;
+    }
+
+    if (path === '/health') return send(response, 200, { name: 'better-editor', id });
+    if (request.method === 'GET' && path.startsWith('/client/')) return serveFile(response, CLIENT_DIR, path.slice(8));
+    if (request.method === 'GET' && path.startsWith('/shared/')) return serveFile(response, SHARED_DIR, path.slice(8));
+
+    if (!authorized(request, url)) return send(response, 401, { error: 'Missing or wrong token.' });
+
+    const method = request.method ?? 'GET';
+    const route = `${method} ${path}`;
+
+    if (route === 'POST /api/parent') {
+      const body = (await readJson(request)) as { pid?: number };
+      if (body.pid) options.onParent?.(Number(body.pid));
+      return send(response, 200, { ok: true });
+    }
+
+    // ---- The page ----
+    if (route === 'GET /api/state') return send(response, 200, store.state());
+    if (route === 'GET /api/events') return streamState(request, response);
+    if (route === 'POST /api/resolve') {
+      const body = (await readJson(request)) as { items: ResolveQuery[] };
+      return send(response, 200, { items: (body.items ?? []).map((item) => store.index.resolve(item)) });
+    }
+    if (route === 'POST /api/edits') {
+      const edit = (await readJson(request)) as Edit;
+      if (!edit?.id || !edit.kind) return send(response, 400, { error: 'An edit needs an id and a kind.' });
+      return send(response, 200, store.saveEdit(edit));
+    }
+    if (method === 'DELETE' && path.startsWith('/api/edits/')) {
+      store.removeEdit(decodeURIComponent(path.slice(11)));
+      return send(response, 200, { ok: true });
+    }
+    if (route === 'POST /api/send') {
+      const body = (await readJson(request)) as { ids?: string[] };
+      return send(response, 200, { sent: store.send(body.ids), agent: store.presence() });
+    }
+    if (route === 'POST /api/observe') {
+      const body = (await readJson(request)) as { id: string; shows: string };
+      store.observe(body.id, body.shows);
+      return send(response, 200, { ok: true });
+    }
+    if (route === 'POST /api/revert') {
+      const body = (await readJson(request)) as { id: string; newId: string };
+      const reverse = store.revert(body.id, body.newId);
+      return reverse ? send(response, 200, reverse) : send(response, 409, { error: 'Only a finished edit can be reverted.' });
+    }
+    if (route === 'POST /api/dismiss') {
+      const body = (await readJson(request)) as { ids: string[] };
+      store.dismiss(body.ids ?? []);
+      return send(response, 200, { ok: true });
+    }
+    if (route === 'POST /api/variations') {
+      const body = (await readJson(request)) as VariationRequest;
+      if (!body?.id || !body.text) return send(response, 400, { error: 'A variation request needs an id and a text.' });
+      return send(response, 200, store.saveVariation(body));
+    }
+    if (method === 'DELETE' && path.startsWith('/api/variations/')) {
+      store.removeVariation(decodeURIComponent(path.slice(16)));
+      return send(response, 200, { ok: true });
+    }
+
+    // ---- The agent's bridge ----
+    const agent = url.searchParams.get('agent') ?? 'agent';
+    if (route === 'POST /agent/hello') {
+      store.agentSeen(agent);
+      return send(response, 200, { ok: true, root });
+    }
+    if (route === 'POST /agent/bye') {
+      store.agentGone(agent);
+      return send(response, 200, { ok: true });
+    }
+    if (route === 'GET /agent/work') {
+      const seconds = Math.min(Number(url.searchParams.get('wait') ?? 0) || 0, MAX_WAIT_SECONDS);
+      return waitForWork(request, response, agent, seconds);
+    }
+    if (route === 'GET /agent/events') return streamWork(request, response, agent);
+    if (route === 'POST /agent/results') {
+      const body = (await readJson(request)) as { results: EditResult[] };
+      store.agentSeen(agent);
+      return send(response, 200, { results: store.report(body.results ?? []) });
+    }
+    if (route === 'POST /agent/variations') {
+      const body = (await readJson(request)) as { id: string; options: string[]; failure?: string };
+      store.agentSeen(agent);
+      const known = store.answerVariation(body.id, body.options ?? [], body.failure);
+      return known ? send(response, 200, { ok: true }) : send(response, 404, { error: 'No such request.' });
+    }
+
+    send(response, 404, { error: 'Not found.' });
+  }
+
+  /** Sends the whole state to a page now and again on every change. */
+  function streamState(request: IncomingMessage, response: ServerResponse): void {
+    openStream(response);
+    const push = (): void => {
+      response.write(`data: ${JSON.stringify(store.state())}\n\n`);
+    };
+    push();
+    store.on('change', push);
+    const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), 20_000);
+    request.on('close', () => {
+      store.off('change', push);
+      clearInterval(heartbeat);
+    });
+  }
+
+  /** Tells a bridge whenever there is work, so it can wake its agent. */
+  function streamWork(request: IncomingMessage, response: ServerResponse, agent: string): void {
+    openStream(response);
+    store.agentSeen(agent);
+    let announced = false;
+    const push = (): void => {
+      const has = store.hasWork();
+      if (has && !announced) response.write(`data: ${JSON.stringify({ work: true })}\n\n`);
+      announced = has;
+    };
+    push();
+    store.on('change', push);
+    const heartbeat = setInterval(() => {
+      store.agentSeen(agent);
+      response.write(': keep-alive\n\n');
+    }, 5_000);
+    request.on('close', () => {
+      store.off('change', push);
+      clearInterval(heartbeat);
+      store.agentGone(agent);
+    });
+  }
+
+  /** Answers at once when there is work, otherwise holds the request until there is or the time is up. */
+  function waitForWork(request: IncomingMessage, response: ServerResponse, agent: string, seconds: number): void {
+    store.agentSeen(agent);
+    if (store.hasWork() || seconds <= 0) return send(response, 200, store.takeWork());
+
+    store.setWaiting(agent, true);
+    let done = false;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      store.off('change', check);
+      store.setWaiting(agent, false);
+      if (!response.writableEnded) send(response, 200, store.takeWork());
+    };
+    const check = (): void => {
+      if (store.hasWork()) finish();
+    };
+    const timer = setTimeout(finish, seconds * 1000);
+    store.on('change', check);
+    request.on('close', () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      store.off('change', check);
+      store.setWaiting(agent, false);
+    });
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(options.port ?? 0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+
+  return {
+    port,
+    token,
+    store,
+    server,
+    close: () =>
+      new Promise<void>((resolve) => {
+        store.save();
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+function send(response: ServerResponse, status: number, body: unknown): void {
+  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  response.end(JSON.stringify(body));
+}
+
+function openStream(response: ServerResponse): void {
+  response.writeHead(200, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-store',
+    connection: 'keep-alive',
+  });
+}
+
+function serveFile(response: ServerResponse, dir: string, name: string): void {
+  const file = normalize(join(dir, name));
+  if (!file.startsWith(dir.endsWith(sep) ? dir : dir + sep) || !existsSync(file) || !statSync(file).isFile()) {
+    return send(response, 404, { error: 'Not found.' });
+  }
+  response.writeHead(200, {
+    'content-type': CONTENT_TYPES[extname(file)] ?? 'application/octet-stream',
+    'cache-control': 'no-store',
+  });
+  createReadStream(file).pipe(response);
+}
+
+async function readJson(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY) throw new Error('Request body is too large.');
+    chunks.push(chunk as Buffer);
+  }
+  if (!chunks.length) return {};
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
