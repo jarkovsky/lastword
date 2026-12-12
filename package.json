@@ -1,0 +1,9 @@
+{
+  "name": "better-editor-workspace",
+  "private": true,
+  "packageManager": "pnpm@9.4.0",
+  "scripts": {
+    "build": "pnpm --filter better-editor build",
+    "test": "pnpm --filter better-editor test"
+  }
+}

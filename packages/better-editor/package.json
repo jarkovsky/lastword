@@ -1,0 +1,39 @@
+{
+  "name": "better-editor",
+  "version": "0.0.0",
+  "description": "Edit the copy on your running page and hand the changes to your coding agent.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "default": "./dist/vite.js"
+    },
+    "./next": {
+      "types": "./dist/next.d.ts",
+      "default": "./dist/next.js"
+    },
+    "./loader": "./dist/loader.cjs"
+  },
+  "bin": {
+    "better-editor": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
+    "test": "tsc -p tsconfig.json && node --test \"test/*.test.js\""
+  },
+  "dependencies": {
+    "@babel/parser": "^8.1.7",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "magic-string": "^1.4.5"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}

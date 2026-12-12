@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.next/
+.better-editor/
+*.log
+.DS_Store
+*.tsbuildinfo
