@@ -27,7 +27,8 @@ export interface LastWordOptions extends HubChoices {
 
 /**
  * Wraps a Next.js config. In `next dev` it stamps every JSX element with its
- * source location and adds the editor to the page. Builds are left untouched.
+ * source location and adds the editor to the page. Builds are left untouched,
+ * and so is a config that Storybook reads.
  */
 export function withLastWord<Config extends object = Record<string, unknown>>(
   config: Config | ConfigFunction<Config> = {} as Config,
@@ -35,7 +36,8 @@ export function withLastWord<Config extends object = Record<string, unknown>>(
 ): (phase: string, context: Context) => Promise<Config> {
   return async (phase, context) => {
     const resolved = typeof config === 'function' ? await (config as ConfigFunction<Config>)(phase, context) : config;
-    if (phase !== DEVELOPMENT) return resolved;
+    // Storybook reads this config the way `next dev` does, and shows none of the app's pages.
+    if (phase !== DEVELOPMENT || process.env.STORYBOOK) return resolved;
 
     const root = options.root ?? process.cwd();
     try {

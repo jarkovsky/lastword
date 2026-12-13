@@ -34,7 +34,7 @@ Last Word lets a person edit the copy of their running app in the browser. A pla
 - **Hidden means gone.** Until the person calls it (`Editor.open`), all that the editor shows is its round button: no tools, no card, no marker, no outline, and no mode is on, so the page gets every click and key. Anything new that is drawn on the page must go when the editor is hidden. What was changed and not sent still reads the new way: that is the page, not the editor's interface.
 - **A marker is for what is unfinished.** One for a change that has landed shows a tick for a moment and goes; a change that had landed before the page was opened gets none. It comes back only while the person looks at that change from the list.
 - **Other wordings are kept until the person decides.** The hub saves them with the edits. Closing their card, by Escape or a click elsewhere, removes nothing; picking one or "Keep the original" does.
-- **Dev only.** The Vite plugin applies to `serve`, the Next.js wrapper to the development phase. Nothing may reach a production build.
+- **Dev only.** The Vite plugin applies to `serve`, the Next.js wrapper to the development phase. Nothing may reach a production build. Storybook reads a Next.js config in that same phase and shows none of the app's pages, so the wrapper leaves a config alone when `STORYBOOK` is set: no hub is started for it.
 - **Next.js keeps compiled files between runs.** Nothing that can differ from one run to the next, such as the hub's port or token, may be written into code the loader produces. The root layout reads the hub's file each time it renders instead.
 
 ## After changing code
