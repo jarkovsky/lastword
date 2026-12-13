@@ -259,8 +259,8 @@ test('with a channel, an agent that is not watching is told once when edits are 
   try {
     idle.fallbackNotificationHandler = async (notification) => void messages.push(notification);
     assert.equal(idle.getInstructions(), `${INSTRUCTIONS}\n\n${CHANNEL_INSTRUCTIONS}`);
-    // The bridge needs a moment to find the dev server.
-    await pause(600);
+    // The bridge needs a moment to find the dev server, and longer on a busy machine.
+    for (let i = 0; i < 100 && !hub.store.externalTakes(); i++) await pause(100);
     // An agent that a send wakes is one the dev server leaves the edits to.
     assert.equal(hub.store.externalTakes(), true);
 

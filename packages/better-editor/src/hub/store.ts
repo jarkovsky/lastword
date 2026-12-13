@@ -416,15 +416,19 @@ export class Store extends EventEmitter {
   /**
    * Gives the agent everything that is waiting, and what it left unreported, and marks it as being worked on.
    * `only` narrows that to edits or to requests for variations, and `limit` to so many of them.
+   * `leftToo` false leaves out what the agent took before: an agent that knows what it has in hand
+   * would otherwise be given the same thing twice and do it twice.
    */
-  takeWork(agent = 'agent', only?: 'edits' | 'variations', limit = Infinity): AgentWork {
+  takeWork(agent = 'agent', only?: 'edits' | 'variations', limit = Infinity, leftToo = true): AgentWork {
     const work: AgentWork = { edits: [], variations: [], root: this.root };
     const again: string[] = [];
     let fresh = false;
     for (const edit of this.edits.values()) {
       if (only === 'variations' || work.edits.length >= limit) break;
-      if (this.leftBy(agent, edit)) again.push(edit.id);
-      else if (edit.status !== 'sent') continue;
+      if (this.leftBy(agent, edit)) {
+        if (!leftToo) continue;
+        again.push(edit.id);
+      } else if (edit.status !== 'sent') continue;
       else {
         edit.status = 'working';
         edit.updatedAt = Date.now();
@@ -435,8 +439,10 @@ export class Store extends EventEmitter {
     }
     for (const request of this.variations.values()) {
       if (only === 'edits' || work.variations.length >= limit) break;
-      if (this.leftBy(agent, request)) again.push(request.id);
-      else if (request.status !== 'waiting') continue;
+      if (this.leftBy(agent, request)) {
+        if (!leftToo) continue;
+        again.push(request.id);
+      } else if (request.status !== 'waiting') continue;
       else {
         request.status = 'working';
         this.taken.set(request.id, agent);

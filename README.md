@@ -11,7 +11,7 @@ It is free and open source. It works with React on Vite and on Next.js.
 - **A dev-only plugin** marks every JSX element with the file and line it was written on. So the page knows where each text comes from before you send anything: a string in a component, a prop passed from another file, a list in a data file, a line in a Markdown or MDX file, or data that is written nowhere in the code.
 - **An editor in the page** lets you retype any text and pin a note to any element. Changes collect across every page of your app until you send them, and survive a reload.
 - **Claude Code makes the changes.** Better Editor never writes your source files. When you send, the dev server starts Claude Code on your machine, with your login, and hands it what changed, where, and how to do the job. If you would rather use an agent session of your own, connect it and it takes the work instead.
-- **Everything reports back on the page.** A panel shows what the agent is reading and changing as it goes, and what it says. A change is marked as landed when the page itself renders the new text, or when the new text is found in the code. If the agent says "done" and the page shows something else, the change says so, and you can send it again.
+- **Everything reports back on the page.** A card in the corner of the page shows what the agent is reading and changing as it goes, and what it says. A change is marked as landed when the page itself renders the new text, or when the new text is found in the code. If the agent says "done" and the page shows something else, the change says so, and you can send it again.
 
 ## Set up
 
@@ -31,7 +31,7 @@ npx --no better-editor setup
 
 `setup` adds the plugin to your `vite.config` or `next.config`, written the way the file is written. A Next.js app without a config file gets a `next.config.mjs`. If it does not recognise the shape of the file, it leaves it alone and prints the lines to add. That is all there is to set up: start your dev server, open the app, and press <kbd>Alt</kbd>+<kbd>E</kbd>.
 
-You need [Claude Code](https://code.claude.com) installed and signed in for anything to be carried out. Without it you can still collect changes; the Agent tab of the editor says what is missing.
+You need [Claude Code](https://code.claude.com) installed and signed in for anything to be carried out. Without it you can still collect changes; the agent's card in the page says what is missing.
 
 To add the plugin by hand:
 
@@ -64,28 +64,31 @@ The same can be set for one run with `BETTER_EDITOR_AGENT=off`, `BETTER_EDITOR_M
 
 ## Editing
 
-The bar at the bottom of the page has two modes. Each is switched on and off with its button or its shortcut, and <kbd>Esc</kbd> switches it off. While one is on, clicks work on the page instead of using it, and the page does not react to the pointer.
+The editor puts two things on the page: three tools at its left edge, and the agent's card at the bottom right.
 
+- **Use the page**, <kbd>Esc</kbd>: the page works as it always does.
 - **Edit text**, <kbd>Alt</kbd>+<kbd>E</kbd> (<kbd>Option</kbd>+<kbd>E</kbd> on a Mac): click a text and retype it.
 - **Note**, <kbd>Alt</kbd>+<kbd>N</kbd>: click anything, a text, a card, a whole section, and say what should change there.
 
-To work on a dialog, a menu or a popover, open it first and then switch a mode on: it stays open meanwhile. When the cursor is in one of your app's own fields, the shortcuts are left to that field, so use the buttons.
+While **Edit text** or **Note** is on, clicks work on the page instead of using it, and the page does not react to the pointer.
+
+To work on a dialog, a menu or a popover, open it first and then switch a mode on: it stays open meanwhile. When the cursor is in one of your app's own fields, the shortcuts are left to that field, so use the tools.
 
 | To | Do this |
 |---|---|
 | Retype a text | In **Edit text**, click it and type. <kbd>Enter</kbd> when done, <kbd>Esc</kbd> to cancel. |
 | Go to the next or previous text | <kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd> |
-| See other ways to say a text | Click the text, then **Variations**. They are shown in the text itself, one at a time: <kbd>←</kbd> <kbd>→</kbd> step through them, <kbd>Enter</kbd> takes the one you see, <kbd>Esc</kbd> puts the text back. Ask for something in particular, such as "shorter", in the field under them. |
-| Ask for any other change | In **Note**, click the element and write what you want. <kbd>Enter</kbd> adds the note, <kbd>⌘</kbd>+<kbd>Enter</kbd> sends it at once. While retyping a text, the **Note** button in the toolbar does the same for that text, and for the words you have selected in it. |
-| Open the code behind a text | <kbd>Alt</kbd>+click it, or the **<>** button. It opens in your code editor, on the line. |
-| Send everything | **Send** in the bar, or <kbd>⌘</kbd>+<kbd>Enter</kbd> (<kbd>Ctrl</kbd> on Windows and Linux) |
-| Write to the agent about the page as a whole | Open the **Agent** tab and type in the box at the bottom. |
+| See other ways to say a text | Click the text, then **See variations** on the card beside it; **−** and **+** set how many. They are shown in the text itself, one at a time: <kbd>←</kbd> <kbd>→</kbd> step through them, <kbd>Enter</kbd> takes the one you see, <kbd>Esc</kbd> puts the text back. Ask for something in particular, such as "shorter", in the field above them. |
+| Ask for any other change | In **Note**, click the element and write what you want. <kbd>Enter</kbd> adds the note, <kbd>⌘</kbd>+<kbd>Enter</kbd> sends it at once. While retyping a text, the field **What should change about this text?** on the card beside it does the same for that text, and for the words you have selected in it. |
+| Open the code behind a text | <kbd>Alt</kbd>+click it, or **Open in code editor** on the card beside it. It opens in your code editor, on the line. |
+| Send everything | **Send changes** on the agent's card, or <kbd>⌘</kbd>+<kbd>Enter</kbd> (<kbd>Ctrl</kbd> on Windows and Linux) |
+| Write to the agent about the page as a whole | Type in the box on the agent's card and press <kbd>Enter</kbd>. |
 
 Editing changes words and nothing else. Making text bold, turning it into a link, removing a block or adding one are things to ask for with a note.
 
 What the editor tells you before you send:
 
-- **Shared text.** If the text you are changing also shows elsewhere on the page from the same place in the code, the toolbar says how many places will change.
+- **Shared text.** If the text you are changing also shows elsewhere on the page from the same place in the code, the card beside it says how many places will change.
 - **Data.** Text that comes from a database or an API is not written in your code, so it cannot be retyped. In a text that mixes words with data, such as "3 invoices are due", you can change the words and the data stays as it is. You can still pin a note to it, or open the place it is rendered.
 
 ### Markers
@@ -104,17 +107,17 @@ Each element you changed or pinned a note to carries one marker at its corner, a
 
 ### Every page, one list
 
-Changes are kept for the whole app, not for the page you are on. Go from page to page, change what you like, and send it all at the end. The count in the bar opens the list of everything, grouped by page, with a button to go to each page. One **Send** takes all of it.
+Changes are kept for the whole app, not for the page you are on. Go from page to page, change what you like, and send it all at the end. The count on the agent's card opens the list of everything, grouped by page, with a button to go to each page. One **Send** takes all of it.
 
 ## The agent
 
 ### The one the dev server runs
 
-When you send, the dev server starts Claude Code without a window, in your project's folder, and gives it your changes. The **Agent** tab shows what happens as it happens: which files it reads and changes, what it says, how long it took. It is one conversation: what you send next continues it, so "make that shorter again" means something.
+When you send, the dev server starts Claude Code without a window, in your project's folder, and gives it your changes. The agent's card shows what happens as it happens: which files it reads and changes, what it says, how long it took. Its top line says what the agent is doing now; click it to open the whole conversation. It is one conversation: what you send next continues it, so "make that shorter again" means something.
 
 - **Stop** ends a run. Changes it had not finished wait on the page again, unsent.
-- **Live: send as I go** sends each change a moment after you make it, so you edit and watch the code follow without pressing Send.
-- **The model** is the one your Claude Code uses, until you pick Haiku, Sonnet or Opus in the Agent tab. Haiku is the quickest for plain copy.
+- **Live** sends each change a moment after you make it, so you edit and watch the code follow without pressing Send.
+- **The model** is the one your Claude Code uses, until you pick Haiku, Sonnet or Opus on the agent's card. Haiku is the quickest for plain copy.
 - **Variations** are written the same way, by a short run that has no tools at all.
 
 It is your Claude Code: your login, your plan or API billing, and its sessions appear in Claude Code's own history. `npx --no better-editor status` shows the running dev servers, their agent, and the changes that are waiting.

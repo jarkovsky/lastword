@@ -61,7 +61,7 @@ test('the page as the server sent it is left alone until React has it', { skip, 
   // More than once: how the editor's start and React's fall together differs from load to load.
   for (let load = 0; load < 4; load++) {
     await page.reload();
-    await page.locator('better-editor-root .bar').waitFor();
+    await page.locator('better-editor-root .rail').waitFor();
     // The change is shown again, and its marker is held to the heading by the browser.
     await page.waitForFunction(() => document.querySelector('main h1')?.textContent === 'Get paid sooner');
     const marker = await until(async () => markerOn(page, 'h1'), 'the marker to be held to the heading again');
@@ -88,7 +88,7 @@ test("what is sent from a server component's page is made in the code, and the p
     assert.equal(edit.resolution.kind, 'literal');
     assert.equal(edit.resolution.source.file, home);
 
-    await click(page, ui(page, '.bar .tool.primary'));
+    await click(page, ui(page, '.dock .send'));
     await until(async () => (await edits())[0].status === 'landed', 'the edit to land', 30_000);
     assert.match(read(home), /<h1>Get paid sooner<\/h1>/);
     await ui(page, '.marker[data-tone="landed"]').waitFor();
@@ -106,10 +106,10 @@ test('words that come from data are not retyped: they take a note, or open where
   await page.mouse.move(x, y, { steps: 3 });
   await ui(page, '.tag.locked:has-text("Data, not written in your code")').waitFor();
   await page.mouse.click(x, y);
-  await tool(page, 'Leave a note').waitFor();
+  await tool(page, 'What should change').waitFor();
   assert.equal(await typed(page).count(), 0);
 
-  await click(page, tool(page, 'Leave a note'));
+  await click(page, tool(page, 'What should change'));
   await noteField(page).waitFor();
   await page.keyboard.type('Show the role next to each name');
   await page.keyboard.press('Enter');
@@ -138,7 +138,7 @@ test('going from page to page inside the app keeps every change, and a page writ
     await page.keyboard.press('Escape');
     // With it off, the link works, and the app changes page without loading again.
     await page.keyboard.press('Escape');
-    await ui(page, '.bar .tool.toggle.on').waitFor({ state: 'detached' });
+    await ui(page, '.rail .tool.on[data-mode="off"]').waitFor();
     await click(page, brand);
     await page.waitForURL((url) => url.pathname === '/');
     await page.locator('main h1', { hasText: HEADING }).waitFor();
@@ -151,13 +151,13 @@ test('going from page to page inside the app keeps every change, and a page writ
     const made = await recorded(2);
     assert.deepEqual(made.map((edit) => edit.page), ['/changelog', '/']);
 
-    await click(page, ui(page, '.bar .tool:has(.count)'));
-    await ui(page, '.panel .list .row').first().waitFor();
-    assert.deepEqual(await ui(page, '.panel .list .group').evaluateAll((groups) => groups.map((group) => group.textContent.replace(/Go to page/, '').replace(/\s+/g, ' ').trim())), [
+    await click(page, ui(page, '.dock .changes'));
+    await ui(page, '.dock .list .row').first().waitFor();
+    assert.deepEqual(await ui(page, '.dock .list .group').evaluateAll((groups) => groups.map((group) => group.textContent.replace(/Go to page/, '').replace(/\s+/g, ' ').trim())), [
       'This page· 1',
       '/changelog· 1',
     ]);
-    await click(page, ui(page, '.bar .tool.primary'));
+    await click(page, ui(page, '.dock .send'));
     await until(async () => (await edits()).every((edit) => edit.status === 'landed'), 'both edits to land', 30_000);
     assert.match(read(home), /<h1>Get paid sooner<\/h1>/);
     assert.match(read(changelog), /^All that is new, latest first\.$/m);

@@ -83,7 +83,7 @@ test('a hub that was not asked to runs no agent of its own', async () => {
 });
 
 test('what the person sends is made in the code by the agent the hub runs, and the page can follow it', async () => {
-  plan({ mode: 'apply', reply: 'The heading is changed.' });
+  plan({ mode: 'apply', delay: 300, reply: 'The heading is changed.' });
   await call('POST', '/api/edits', edit('r1', 'Old words', 'New words'));
   await call('POST', '/api/send', {});
   await settled('r1');
@@ -98,6 +98,8 @@ test('what the person sends is made in the code by the agent the hub runs, and t
   assert.ok(lines.includes('say: The heading is changed.'));
   assert.match(lines[lines.length - 1], /^done: Finished in \d+ s\.$/);
 
+  // One run for the batch, though the hub looked for work again while it was going.
+  assert.equal(runs().length, 1);
   const [run] = runs();
   const flag = (name) => run.args[run.args.indexOf(name) + 1];
   // It may read, search and change files. Nothing lets it run a command.
@@ -185,26 +187,39 @@ test('the person can stop a run, and what it had in hand waits on the page again
   assert.deepEqual((({ kind, text }) => [kind, text])((await state()).activity.at(-1)), ['stopped', 'Stopped.']);
 });
 
-test('other wordings are written without tools and shown to the person', async () => {
-  plan({ mode: 'apply' });
+test('other wordings are written without tools and shown to the person, by one run for each request', async () => {
+  // Slow enough that the hub looks for work again while the runs are still going.
+  plan({ mode: 'apply', delay: 700 });
   const before = runs().length;
-  await call('POST', '/api/variations', {
-    id: 'v1',
+  const request = (id, extra) => ({
+    id,
     page: '/',
     target: { parent: 'src/App.tsx:2:10', callers: [], tag: 'h1' },
     text: 'Newer words',
     count: 3,
-    instruction: 'shorter',
     status: 'waiting',
     options: [],
     createdAt: 0,
+    ...extra,
   });
-  const request = await until(async () => (await state()).variations.find((item) => item.id === 'v1' && item.status === 'done'), 'the wordings');
-  assert.deepEqual(request.options, ['shorter: Newer words, take 1', 'shorter: Newer words, take 2', 'shorter: Newer words, take 3']);
-  const run = runs().slice(before).at(-1);
-  assert.equal(run.args[run.args.indexOf('--tools') + 1], '');
-  assert.ok(run.args.includes('--no-session-persistence'));
+  await call('POST', '/api/variations', request('v1', { instruction: 'shorter' }));
+  await call('POST', '/api/variations', request('v2', { count: 2 }));
+  const done = await until(async () => {
+    const found = (await state()).variations.filter((item) => item.status === 'done');
+    return found.length === 2 ? found : null;
+  }, 'the wordings');
+  assert.deepEqual(done.find((item) => item.id === 'v1').options, ['shorter: Newer words, take 1', 'shorter: Newer words, take 2', 'shorter: Newer words, take 3']);
+  assert.deepEqual(done.find((item) => item.id === 'v2').options, ['Newer words, take 1', 'Newer words, take 2']);
+  // Time for a run that should not have been started to show up.
+  await pause(900);
+  const made = runs().slice(before);
+  assert.deepEqual(made.map((run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1)).id).sort(), ['v1', 'v2']);
+  for (const run of made) {
+    assert.equal(run.args[run.args.indexOf('--tools') + 1], '');
+    assert.ok(run.args.includes('--no-session-persistence'));
+  }
   assert.match(source(), /Newer words/);
+  plan({ mode: 'apply' });
 });
 
 test('an agent of the person\'s own that is listening is given the work instead', async () => {

@@ -71,7 +71,34 @@ function button(label: string, action: () => void, extra = '', content: Child[] 
 }
 
 const glyph = (name: string): HTMLElement => h('span', { html: icon(name), style: 'display:contents' });
-const separator = (): HTMLElement => h('span', { class: 'sep' });
+
+/** Keeps the caret where the person is typing when one of the editor's own buttons is pressed. */
+const keepCaret = (event: Event): void => event.preventDefault();
+
+/**
+ * A line of a card: an icon, what it does, and a hint at its end.
+ * `keep` leaves the caret in the text the card belongs to.
+ */
+function line(name: string, label: string, action: () => void, hint: Child = null, keep = false, disabled = false): HTMLButtonElement {
+  return h(
+    'button',
+    { class: 'do', type: 'button', disabled, onmousedown: keep ? keepCaret : undefined, onclick: () => action() },
+    glyph(name),
+    h('span', { class: 'label' }, label),
+    hint ? h('span', { class: 'hint' }, hint) : null,
+  );
+}
+
+/** A number with a button on each side of it. */
+function counter(count: number, change: (to: number) => void, keep = false): HTMLElement {
+  const press = (label: string, sign: string, to: number): HTMLElement =>
+    h('button', { type: 'button', 'aria-label': label, onmousedown: keep ? keepCaret : undefined, onclick: () => change(to) }, sign);
+  return h('span', { class: 'stepper', title: 'How many to write' }, press('Fewer', '−', count - 1), h('span', null, String(count)), press('More', '+', count + 1));
+}
+
+/** How many other wordings can be asked for at once. */
+const fewest = 2;
+const most = 8;
 
 /** Whether the caret is in an element that Space presses instead of typing into. */
 function pressedBySpace(): boolean {
@@ -86,6 +113,37 @@ const ALT = isMac ? '⌥' : 'Alt+';
 function clip(text: string, length = 60): string {
   const flat = normalize(text);
   return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat;
+}
+
+/** What a person would call an element, for the label that says what a note will be pinned to. */
+function nameOf(element: Element): string {
+  const tag = element.localName;
+  if (/^h[1-6]$/.test(tag)) return 'this heading';
+  const names: Record<string, string> = {
+    p: 'this paragraph',
+    a: 'this link',
+    button: 'this button',
+    li: 'this list item',
+    ul: 'this list',
+    ol: 'this list',
+    img: 'this image',
+    table: 'this table',
+    td: 'this cell',
+    th: 'this cell',
+    input: 'this field',
+    textarea: 'this field',
+    select: 'this field',
+    label: 'this label',
+    blockquote: 'this quote',
+    nav: 'this navigation',
+    form: 'this form',
+    header: 'this header',
+    footer: 'this footer',
+    section: 'this section',
+    article: 'this section',
+    main: 'this page’s content',
+  };
+  return names[tag] ?? 'this part';
 }
 
 /** Whether a note is a message about the page, pinned to nothing. */
@@ -177,7 +235,7 @@ interface Target {
 
 interface Pop {
   kind: 'items' | 'note' | 'wordings';
-  /** The element the popover is attached to. Null puts it above the bar. */
+  /** The element the popover is attached to. Null puts it above the agent's card. */
   element: Element | null;
   /** Where on screen what it is about is. Null closes it. */
   rect: () => DOMRect | null;
@@ -188,7 +246,16 @@ interface Pop {
   leave?: () => void;
   /** Keys pressed while the caret is nowhere in the editor. Returns whether the key was used. */
   key?: (event: KeyboardEvent) => boolean;
-  below?: boolean;
+  /** Whether what it is about fills its line, so that the popover can go beside it. */
+  wide?: boolean;
+}
+
+/** Where a card sits against the part of the page it belongs to. */
+interface Spot {
+  side: 'right' | 'below' | 'above' | 'over';
+  /** For a card beside or over its part: how far it is moved to stay in the window. */
+  dx: number;
+  dy: number;
 }
 
 /** One marker on the page: everything changed or noted on one element. */
@@ -217,27 +284,32 @@ class Editor {
   private readonly hoverOutline = h('div', { class: 'outline hover' });
   private readonly activeOutline = h('div', { class: 'outline active' });
   private readonly tag = h('div', { class: 'tag' });
-  private readonly toolbar = h('div', { class: 'surface toolbar' });
+  /** The card beside the text that is being retyped or is picked. */
+  private readonly sheet = h('div', { class: 'surface sheet edit' });
   private readonly popover = h('div', { class: 'surface popover' });
   private readonly hoverPin: Pin;
   private readonly activePin: Pin;
   private readonly tagPin: Pin;
-  private readonly toolbarPin: Pin;
+  private readonly sheetPin: Pin;
   private readonly popPin: Pin;
 
-  private readonly bar = h('div', { class: 'surface bar' });
-  private readonly tabs = h('div', { class: 'tabs' });
+  /** The tools, down the left edge of the window. */
+  private readonly rail = h('div', { class: 'surface rail', role: 'toolbar', 'aria-label': 'Better Editor' });
+  /** The agent's card, bottom right: its state, what waits to be sent, the conversation and a place to write. */
+  private readonly head = h('div', { class: 'head' });
   private readonly changesTop = h('div', { class: 'top' });
   private readonly changesList = h('div', { class: 'list' });
   private readonly changesPane = h('div', { class: 'pane' }, this.changesTop, this.changesList);
-  private readonly agentState = h('div', { class: 'top' });
-  private readonly agentControls = h('div', { class: 'top' });
   private readonly feed = h('div', { class: 'feed' });
   private readonly help = h('div', { class: 'help' });
+  private readonly agentPane = h('div', { class: 'pane' }, this.feed, this.help);
+  private readonly thread = h('div', { class: 'thread' }, this.changesPane, this.agentPane);
+  private readonly sendAll = h('div');
   private readonly message = h('textarea', { placeholder: 'Ask for a change on this page…', rows: 1, 'aria-label': 'Message for the agent' });
-  private readonly composer = h('div', { class: 'composer' }, this.message, button('Send', () => this.sendMessage(), 'primary', [glyph('send')]));
-  private readonly agentPane = h('div', { class: 'pane' }, this.agentState, this.agentControls, this.feed, this.help, this.composer);
-  private readonly panel = h('div', { class: 'surface panel' }, this.tabs, this.changesPane, this.agentPane);
+  private readonly controls = h('div', { class: 'controls' });
+  private readonly plane = h('button', { class: 'plane', type: 'button', title: 'Send to the agent (↵)', 'aria-label': 'Send to the agent', onclick: () => this.sendMessage() }, glyph('send'));
+  private readonly composer = h('div', { class: 'composer' }, this.message, h('div', { class: 'under' }, this.controls, this.plane));
+  private readonly dock = h('div', { class: 'surface dock' }, this.head, this.thread, this.sendAll, this.composer);
   private readonly toastBox = h('div', { class: 'surface toast' });
 
   private mode: Mode = 'off';
@@ -259,10 +331,14 @@ class Editor {
   private sigs: Record<string, string> = {};
   private idents = new WeakMap<object, number>();
   private identCount = 0;
-  /** Set when the box for writing to the agent should take the caret once it is on screen. */
-  private wantsMessage = false;
   private above: Record<string, boolean | undefined> = {};
   private aboveFor: Record<string, unknown> = {};
+  private spots: Record<string, Spot | undefined> = {};
+  private spotFor: Record<string, unknown> = {};
+  /** How many other wordings are asked for. */
+  private wordingCount = 4;
+  /** Where the tools were last put, from the top of the window. */
+  private railTop = NaN;
   private toastTimer = 0;
   private looping = false;
   private pressed = false;
@@ -287,16 +363,17 @@ class Editor {
     this.pins = new Pins(this.host, css, (element) => !!cloneOf(element) || this.session.settledFor(element));
     this.pins.style(this.root);
     // Pins are children of the editor's element, and show through this slot.
-    this.root.append(h('slot'), this.panel, this.toastBox, this.bar);
+    this.root.append(h('slot'), this.dock, this.toastBox, this.rail);
     this.hoverPin = this.pins.create(1, true);
     this.activePin = this.pins.create(2, true);
     this.tagPin = this.pins.create(3, true);
-    this.toolbarPin = this.pins.create(5);
-    this.popPin = this.pins.create(6);
+    // A card that belongs to a part of the page lies over the agent's card where the two meet.
+    this.sheetPin = this.pins.create(200);
+    this.popPin = this.pins.create(201);
     this.hoverPin.root.append(this.hoverOutline);
     this.activePin.root.append(this.activeOutline);
     this.tagPin.root.append(this.tag);
-    this.toolbarPin.root.append(this.toolbar);
+    this.sheetPin.root.append(this.sheet);
     this.popPin.root.append(this.popover);
     document.head.append(h('style', { 'data-be-style': true }, pageCss));
     this.mount();
@@ -306,6 +383,7 @@ class Editor {
       event.preventDefault();
       this.sendMessage();
     });
+    this.message.addEventListener('input', () => this.fitMessage());
 
     // The page must not react to what happens inside the editor's own interface.
     const own = ['keydown', 'keyup', 'keypress', 'input', 'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'wheel', 'focusin', ...HOVER_EVENTS];
@@ -508,7 +586,7 @@ class Editor {
     this.hoverInfo = null;
     if (this.mode === 'note') {
       this.showCursor('note');
-      if (target) this.hoverInfo = { text: `Note on ${target.block.localName}`, locked: false };
+      if (target) this.hoverInfo = { text: `Note on ${nameOf(target.block)}`, locked: false };
       return;
     }
     if (!target || target.block === this.selected) {
@@ -696,8 +774,14 @@ class Editor {
       return;
     }
     event.preventDefault();
-    if (this.pop) this.closePopover();
-    else this.panelOpen = false;
+    if (this.pop) {
+      this.closePopover();
+    } else {
+      this.panelOpen = false;
+      // The box for writing to the agent stays on screen. Left with Escape, it lets go of the keyboard.
+      const focused = this.root.activeElement;
+      if (focused instanceof HTMLElement && this.dock.contains(focused)) focused.blur();
+    }
     this.session.active?.clone.focus({ preventScroll: true });
     this.render();
   }
@@ -790,8 +874,21 @@ class Editor {
     const text = this.message.value.trim();
     if (!text) return;
     this.message.value = '';
+    this.fitMessage();
+    // The answer is worth watching come in.
+    this.tab = 'agent';
+    this.panelOpen = true;
     const id = this.session.setNote(null, text);
     void this.session.send([id]).then(() => this.render());
+    this.render();
+  }
+
+  /** Lets the box for writing to the agent grow with what is written, and shows whether there is something to send. */
+  private fitMessage(): void {
+    const field = this.message;
+    field.style.height = 'auto';
+    field.style.height = `${Math.min(Math.max(field.scrollHeight, 38), 120)}px`;
+    this.plane.classList.toggle('ready', !!field.value.trim());
   }
 
   private openInEditor(target: Text | Element | Edit): void {
@@ -952,8 +1049,13 @@ class Editor {
 
   /** Writes a note for the agent, pinned to an element. `quote` holds the words the person had selected. */
   private openNote(block: HTMLElement, existing?: Edit, quote?: string): void {
-    const input = h('textarea', { placeholder: 'What should change here?', rows: 3, 'aria-label': 'Note for the agent' });
+    const input = h('textarea', { placeholder: 'What should change here?', rows: 2, 'aria-label': 'Note for the agent' });
     input.value = existing?.note ?? '';
+    const fit = (): void => {
+      input.style.height = 'auto';
+      input.style.height = `${Math.min(Math.max(input.scrollHeight, 60), 180)}px`;
+    };
+    input.addEventListener('input', fit);
     let done = false;
     const save = (sendNow: boolean): void => {
       if (done) return;
@@ -980,26 +1082,31 @@ class Editor {
         kind: 'note',
         element: block,
         rect: () => (block.isConnected ? rectOf(block) : null),
+        wide: this.fillsLine(block),
         // A note that was written is kept when the person clicks on.
         leave: () => save(false),
       },
-      'popover',
-      h('h4', null, glyph('note'), existing ? 'Reword the note' : 'Note for the agent'),
-      said ? h('div', { class: 'quote' }, `“${clip(said, 160)}”`) : null,
-      input,
+      'sheet note',
       h(
         'div',
-        { class: 'actions' },
-        button('Cancel', () => {
-          done = true;
-          this.closePopover();
-          this.render();
-        }, 'quiet'),
-        h('span', { class: 'grow' }),
-        button('Send now', () => save(true), '', [h('kbd', null, `${MOD}↵`)]),
-        button(existing ? 'Save' : 'Add note', () => save(false), 'primary', [h('kbd', null, '↵')]),
+        { class: 'card' },
+        said ? h('div', { class: 'quote' }, `“${clip(said, 160)}”`) : null,
+        input,
+        h(
+          'div',
+          { class: 'under' },
+          button('Cancel', () => {
+            done = true;
+            this.closePopover();
+            this.render();
+          }, 'quiet'),
+          h('span', { class: 'grow' }),
+          h('button', { class: 'btn quiet', type: 'button', onclick: () => save(true) }, 'Send now', h('kbd', null, `${MOD}↵`)),
+          h('button', { class: 'btn primary', type: 'button', onclick: () => save(false) }, existing ? 'Save' : 'Add note', h('kbd', null, '↵')),
+        ),
       ),
     );
+    fit();
     this.place();
     input.focus({ preventScroll: true });
   }
@@ -1012,7 +1119,9 @@ class Editor {
     const parent = node.parentElement;
     if (!parent) return;
     const original = node.data;
-    let count = 4;
+    // A text that is all there is in its block is shown as that block, like the card it was asked from.
+    const whole = this.fillsLine(parent) && textNodesIn(parent).filter((other) => normalize(other.data)).length === 1;
+    let count = this.wordingCount;
     let requestId: string | null = null;
     /** 0 is the text as it was; 1 and up are the agent's. */
     let index = 0;
@@ -1024,12 +1133,8 @@ class Editor {
     const next = tool('Next (→)', [glyph('right')], () => move(1));
     const useIt = tool('Use this wording (↵)', ['Use this', h('kbd', null, '↵')], () => use(), 'primary');
     const row = h('div', { class: 'row1' });
-    const input = h('input', { type: 'text', placeholder: 'Shorter, warmer, more direct…', 'aria-label': 'What the other wordings should be like' });
-    const number = h('span', null, String(count));
-    const close = tool('Close (Esc)', [glyph('x')], () => {
-      this.closePopover();
-      this.render();
-    });
+    const input = h('input', { class: 'field', type: 'text', placeholder: 'Shorter, warmer, more direct…', 'aria-label': 'What the other wordings should be like' });
+    const again = h('div', { class: 'do' });
 
     const request = (): VariationRequest | undefined => (requestId ? this.session.state.variations.find((item) => item.id === requestId) : undefined);
     const options = (): string[] => {
@@ -1049,7 +1154,7 @@ class Editor {
         if (node.isConnected) this.session.tryOn(node, index === 0 ? original : list[index - 1]);
         where.textContent = index === 0 ? 'Original' : `${index} / ${list.length}`;
         useIt.disabled = index === 0;
-        row.replaceChildren(previous, where, next, useIt, h('span', { class: 'grow' }), close);
+        row.replaceChildren(previous, where, next, h('span', { class: 'grow' }), useIt);
         return;
       }
       this.session.tryOn(null);
@@ -1063,10 +1168,10 @@ class Editor {
             ? (found?.result ?? 'The agent came back with nothing.')
             : taker
               ? 'Writing other ways to say it…'
-              : 'No agent is there to write them. The Agent tab says why.',
+              : 'No agent is there to write them. The agent’s card says why.',
         ]),
       );
-      row.replaceChildren(state, h('span', { class: 'grow' }), close);
+      row.replaceChildren(state);
     };
     const move = (by: number): void => {
       const total = options().length;
@@ -1102,9 +1207,11 @@ class Editor {
       void this.session.requestVariations(asked).catch(() => this.toast('Could not reach the dev server.'));
     };
     const setCount = (to: number): void => {
-      count = Math.min(8, Math.max(2, to));
-      number.textContent = String(count);
+      count = Math.min(most, Math.max(fewest, to));
+      this.wordingCount = count;
+      again.replaceChildren(h('button', { class: 'go', type: 'button', onclick: ask }, glyph('layers'), h('span', { class: 'label' }, 'Ask again')), counter(count, setCount));
     };
+    setCount(count);
     input.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter' || event.isComposing) return;
       event.preventDefault();
@@ -1117,12 +1224,14 @@ class Editor {
       if (!(event.target instanceof HTMLInputElement)) (this.popPin.root.activeElement as HTMLElement | null)?.blur();
     };
     row.addEventListener('click', letGo);
+    again.addEventListener('click', letGo);
 
     this.openPopover(
       {
         kind: 'wordings',
         element: parent,
-        rect: () => (node.isConnected ? rectOf(node) : null),
+        rect: () => (node.isConnected ? rectOf(whole ? parent : node) : null),
+        wide: whole,
         update: show,
         close: () => {
           this.session.tryOn(null);
@@ -1137,21 +1246,15 @@ class Editor {
           return true;
         },
       },
-      'wordings',
+      'sheet wordings',
+      input,
       row,
-      h(
-        'div',
-        { class: 'row2', onclick: letGo },
-        input,
-        h(
-          'span',
-          { class: 'stepper', title: 'How many to write' },
-          h('button', { type: 'button', 'aria-label': 'Fewer', onclick: () => setCount(count - 1) }, '−'),
-          number,
-          h('button', { type: 'button', 'aria-label': 'More', onclick: () => setCount(count + 1) }, '+'),
-        ),
-        button('Ask', ask),
-      ),
+      again,
+      h('div', { class: 'rule' }),
+      line('x', 'Keep the original', () => {
+        this.closePopover();
+        this.render();
+      }, h('kbd', null, 'esc')),
     );
     ask();
   }
@@ -1187,9 +1290,9 @@ class Editor {
     if (this.pressed) {
       this.stale = true;
     } else {
-      this.renderBar();
-      this.renderPanel();
-      this.renderToolbar();
+      this.renderRail();
+      this.renderDock();
+      this.renderSheet();
       this.renderMarkers();
       this.pop?.update?.();
       // What was just drawn goes to its place at once, not a frame later where it stood before.
@@ -1237,11 +1340,43 @@ class Editor {
     return { state: 'off', label: 'No agent' };
   }
 
-  private toggleMode(mode: Mode): void {
-    this.setMode(this.mode === mode ? 'off' : mode);
+  /** The tools. One is always on: the first leaves the page to be used as it is. */
+  private renderRail(): void {
+    if (!this.changed('rail', this.mode)) return;
+    const pick = (mode: Mode, name: string, label: string, keys: string): HTMLButtonElement =>
+      h(
+        'button',
+        {
+          class: `tool ${this.mode === mode ? 'on' : ''}`,
+          type: 'button',
+          'data-mode': mode,
+          'data-tip': label,
+          'data-keys': keys,
+          'aria-label': `${label} (${keys})`,
+          'aria-pressed': String(this.mode === mode),
+          onmousedown: keepCaret,
+          onclick: () => this.setMode(mode),
+        },
+        glyph(name),
+      );
+    this.rail.replaceChildren(
+      pick('off', 'pointer', 'Use the page', 'Esc'),
+      pick('edit', 'type', 'Edit text', `${ALT}E`),
+      pick('note', 'note', 'Note', `${ALT}N`),
+    );
   }
 
-  private renderBar(): void {
+  private togglePanel(tab: 'changes' | 'agent'): void {
+    this.panelOpen = !(this.panelOpen && this.tab === tab);
+    this.tab = tab;
+    // Whoever opens the conversation can write to the agent at once. Not left to the next
+    // drawing, which waits for the button to be let go: what is typed meanwhile would be lost.
+    if (this.panelOpen && tab === 'agent') this.message.focus({ preventScroll: true });
+    this.render();
+  }
+
+  /** The agent's card: what it is doing, what waits to be sent, the conversation when it is open, and a place to write. */
+  private renderDock(): void {
     const edits = this.changes();
     const count = (...statuses: Edit['status'][]): number => edits.filter((edit) => statuses.includes(edit.status)).length;
     const pending = count('pending');
@@ -1249,24 +1384,12 @@ class Editor {
     const moving = count('working', 'applied');
     const bad = count('failed', 'mismatch');
     const status = this.agentStatus();
+    const own = this.session.state.agent.own;
     const shown = this.on || edits.length > 0 || status.state === 'busy' || this.panelOpen;
-    if (!this.changed('bar', this.mode, pending, waiting, moving, bad, edits.length, status, shown)) return;
+    this.dock.classList.toggle('on', shown);
+    this.dock.classList.toggle('open', this.panelOpen);
 
-    const children: Child[] = [
-      tool(
-        this.mode === 'edit' ? 'Stop editing (Esc)' : `Retype the text on this page (${ALT}E)`,
-        [glyph('pencil'), 'Edit text', this.mode === 'off' && !edits.length ? h('kbd', null, `${ALT}E`) : null],
-        () => this.toggleMode('edit'),
-        `toggle ${this.mode === 'edit' ? 'on' : ''}`,
-      ),
-      tool(
-        this.mode === 'note' ? 'Stop pinning notes (Esc)' : `Pin a note for the agent to anything on this page (${ALT}N)`,
-        [glyph('note'), 'Note', this.mode === 'off' && !edits.length ? h('kbd', null, `${ALT}N`) : null],
-        () => this.toggleMode('note'),
-        `toggle ${this.mode === 'note' ? 'on' : ''}`,
-      ),
-    ];
-    if (edits.length) {
+    if (this.changed('head', pending, waiting, moving, bad, edits.length, status, this.panelOpen, this.tab, own?.running)) {
       const parts = [
         pending ? `${pending} to send` : '',
         waiting ? `${waiting} waiting` : '',
@@ -1274,77 +1397,87 @@ class Editor {
         bad ? `${bad} failed` : '',
       ].filter(Boolean);
       const done = edits.length - pending - waiting - moving - bad;
-      children.push(
-        separator(),
-        tool('Show every change, on every page', [h('span', { class: 'count' }, parts.join(' · ') || `${done} landed`), glyph('up')], () => this.togglePanel('changes')),
+      const open = (tab: 'changes' | 'agent'): string => (this.panelOpen && this.tab === tab ? 'on' : '');
+      this.head.replaceChildren(
+        ...solid([
+          h(
+            'button',
+            { class: `agent ${status.state} ${open('agent')}`, type: 'button', title: 'What the agent is doing', onclick: () => this.togglePanel('agent') },
+            status.state === 'busy' ? h('span', { class: 'spinner' }) : h('span', { class: 'dot' }),
+            h('span', { class: 'text' }, clip(status.label, 40)),
+          ),
+          h('span', { class: 'grow' }),
+          own?.running ? button('Stop', () => this.session.stopAgent(), 'quiet', [glyph('stop')]) : null,
+          edits.length
+            ? h(
+                'button',
+                { class: `changes ${open('changes')}`, type: 'button', title: 'Every change, on every page', onclick: () => this.togglePanel('changes') },
+                h('span', { class: 'count' }, parts.join(' · ') || `${done} landed`),
+              )
+            : null,
+          tool(this.panelOpen ? 'Close (Esc)' : 'Open', [glyph(this.panelOpen ? 'down' : 'up')], () => {
+            // With nothing changed yet, there is only the conversation to open.
+            if (!this.panelOpen && !edits.length) this.tab = 'agent';
+            this.panelOpen = !this.panelOpen;
+            this.render();
+          }),
+        ]),
       );
     }
-    if (shown) {
-      children.push(
+
+    if (this.changed('send', pending)) {
+      this.sendAll.replaceChildren(
+        ...solid([
+          pending
+            ? h(
+                'button',
+                { class: 'send', type: 'button', title: `Send to the agent (${MOD}↵)`, onclick: () => void this.send() },
+                glyph('send'),
+                h('span', { class: 'label' }, `Send ${pending} ${pending === 1 ? 'change' : 'changes'}`),
+                h('kbd', null, `${MOD}↵`),
+              )
+            : null,
+        ]),
+      );
+    }
+
+    if (this.changed('controls', this.live, own?.enabled, own?.available, own?.model)) {
+      const controls: Child[] = [];
+      if (own?.enabled && own.available !== false) {
+        const models = MODELS.some(([value]) => value === own.model) ? MODELS : [...MODELS, [own.model, own.model] as [string, string]];
+        const select = h('select', { title: 'The model Claude Code is asked for', 'aria-label': 'Model' }, ...models.map(([value, label]) => h('option', { value }, label)));
+        select.value = own.model;
+        select.addEventListener('change', () => this.session.setModel(select.value));
+        controls.push(h('span', { class: 'pick' }, select, glyph('down')));
+      }
+      controls.push(
         h(
           'button',
-          { class: `agent ${status.state}`, type: 'button', title: 'What the agent is doing, and a place to write to it', onclick: () => this.togglePanel('agent') },
-          status.state === 'busy' ? h('span', { class: 'spinner' }) : h('span', { class: 'dot' }),
-          h('span', { class: 'text' }, clip(status.label, 44)),
+          {
+            class: `switch ${this.live ? 'on' : ''}`,
+            type: 'button',
+            role: 'switch',
+            'aria-checked': String(this.live),
+            title: 'Live: send each change to the agent as soon as you have made it',
+            onclick: () => this.setLive(!this.live),
+          },
+          h('i'),
+          'Live',
         ),
       );
+      this.controls.replaceChildren(...solid(controls));
     }
-    if (pending) {
-      children.push(tool(`Send to the agent (${MOD}↵)`, [glyph('send'), `Send ${pending}`, h('kbd', null, `${MOD}↵`)], () => void this.send(), 'primary'));
-    }
-    this.bar.replaceChildren(...solid(children));
-  }
 
-  private togglePanel(tab: 'changes' | 'agent'): void {
-    this.panelOpen = !(this.panelOpen && this.tab === tab);
-    this.tab = tab;
-    this.wantsMessage = this.panelOpen && tab === 'agent';
-    this.render();
-  }
-
-  private renderPanel(): void {
-    this.panel.classList.toggle('on', this.panelOpen);
     if (!this.panelOpen) {
       delete this.sigs.pane;
-      // A field in a panel that is out of sight would go on taking what is typed.
-      const focused = this.panel.getRootNode() instanceof ShadowRoot ? (this.panel.getRootNode() as ShadowRoot).activeElement : null;
-      if (focused instanceof HTMLElement && this.panel.contains(focused)) focused.blur();
       return;
     }
     // A list that was out of sight has lost its place: the conversation opens at its end.
     if (this.changed('pane', this.tab)) delete this.sigs.feed;
-    const edits = this.changes();
-    if (this.changed('tabs', this.tab, edits.length)) {
-      const tab = (name: 'changes' | 'agent', label: string, extra: Child = null): HTMLElement =>
-        h(
-          'button',
-          {
-            class: `tab ${this.tab === name ? 'on' : ''}`,
-            type: 'button',
-            onclick: () => {
-              this.tab = name;
-              this.render();
-            },
-          },
-          label,
-          extra,
-        );
-      this.tabs.replaceChildren(
-        tab('changes', 'Changes', edits.length ? h('span', { class: 'n' }, String(edits.length)) : null),
-        tab('agent', 'Agent'),
-        h('span', { class: 'grow' }),
-        tool('Close (Esc)', [glyph('x')], () => {
-          this.panelOpen = false;
-          this.render();
-        }),
-      );
-    }
     this.changesPane.style.display = this.tab === 'changes' ? '' : 'none';
     this.agentPane.style.display = this.tab === 'agent' ? '' : 'none';
     if (this.tab === 'changes') this.renderChanges(edits);
     else this.renderAgent();
-    if (this.wantsMessage && this.tab === 'agent') this.message.focus({ preventScroll: true });
-    this.wantsMessage = false;
   }
 
   private renderChanges(edits: Edit[]): void {
@@ -1407,50 +1540,6 @@ class Editor {
   private renderAgent(): void {
     const { agent, activity } = this.session.state;
     const own = agent.own;
-    const status = this.agentStatus();
-
-    if (this.changed('agent-state', status, own?.running)) {
-      this.agentState.replaceChildren(
-        ...solid([
-          h(
-            'span',
-            { class: `agent ${status.state}`, style: 'padding:0;height:auto' },
-            status.state === 'busy' ? h('span', { class: 'spinner' }) : h('span', { class: 'dot' }),
-            h('span', { class: 'text' }, clip(status.label, 48)),
-          ),
-          h('span', { class: 'grow' }),
-          own?.running ? button('Stop', () => this.session.stopAgent(), '', [glyph('stop')]) : null,
-        ]),
-      );
-    }
-
-    if (this.changed('agent-controls', this.live, own?.enabled, own?.available, own?.model)) {
-      const controls: Child[] = [
-        h(
-          'button',
-          {
-            class: `switch ${this.live ? 'on' : ''}`,
-            type: 'button',
-            role: 'switch',
-            'aria-checked': String(this.live),
-            title: 'Send each change to the agent as soon as you have made it',
-            onclick: () => this.setLive(!this.live),
-          },
-          h('i'),
-          'Live: send as I go',
-        ),
-        h('span', { class: 'grow' }),
-      ];
-      if (own?.enabled && own.available !== false) {
-        const models = MODELS.some(([value]) => value === own.model) ? MODELS : [...MODELS, [own.model, own.model] as [string, string]];
-        const select = h('select', { title: 'The model Claude Code is asked for', 'aria-label': 'Model' }, ...models.map(([value, label]) => h('option', { value }, label)));
-        select.value = own.model;
-        select.addEventListener('change', () => this.session.setModel(select.value));
-        controls.push(select);
-      }
-      this.agentControls.replaceChildren(...solid(controls));
-    }
-
     const reopened = this.sigs.feed === undefined;
     if (this.changed('feed', activity[activity.length - 1]?.id, activity.length, own?.running)) {
       const atEnd = reopened || this.feed.scrollHeight - this.feed.scrollTop - this.feed.clientHeight < 48;
@@ -1519,59 +1608,100 @@ class Editor {
       marker.key.scrollIntoView({ block: 'center', behavior: 'smooth' });
       this.openItems(marker.ids, marker.key, () => this.markerRect(marker));
     } else {
-      this.openItems([edit.id], null, () => this.bar.getBoundingClientRect());
+      this.openItems([edit.id], null, () => this.dock.getBoundingClientRect());
     }
     this.render();
   }
 
-  private renderToolbar(): void {
+  /**
+   * The card beside the text that is being retyped: a place to say what should change about it,
+   * other ways to say it, and the way to its code. Its buttons leave the caret in the text.
+   */
+  private renderSheet(): void {
     const active = this.session.active;
     const node = this.focusText;
     if (active) {
       const preview = !!active.editId;
       const shared = node ? this.session.shared(node) : 0;
-      if (!this.changed('toolbar', 'active', this.ident(active), this.ident(node), preview, shared)) return;
+      if (!this.changed('sheet', 'active', this.ident(active), this.ident(node), preview, shared, this.wordingCount)) return;
       const target = preview ? active.clone : active.block;
-      this.toolbar.replaceChildren(
+      const noWordings = !node || preview;
+      this.sheet.replaceChildren(
         ...solid([
-          tool(
-            'Other ways to say it',
-            [glyph('sparkle'), 'Variations'],
-            () => {
-              this.session.commit();
-              if (node?.isConnected) this.openWordings(node);
-              this.render();
+          h(
+            'button',
+            {
+              class: 'field',
+              type: 'button',
+              title: 'Leave a note for the agent',
+              onmousedown: keepCaret,
+              onclick: () => {
+                const selection = document.getSelection();
+                const quote = selection && !selection.isCollapsed && active.clone.contains(selection.anchorNode) ? selection.toString() : '';
+                this.session.commit();
+                this.openNote(target.isConnected ? target : active.block, undefined, quote.trim() || undefined);
+                this.render();
+              },
             },
-            '',
-            !node || preview,
+            'What should change about this text?',
           ),
-          tool('Leave a note for the agent', [glyph('note'), 'Note'], () => {
-            const selection = document.getSelection();
-            const quote = selection && !selection.isCollapsed && active.clone.contains(selection.anchorNode) ? selection.toString() : '';
-            this.session.commit();
-            this.openNote(target.isConnected ? target : active.block, undefined, quote.trim() || undefined);
-            this.render();
-          }),
-          tool(`Open in your code editor (${ALT}click)`, [glyph('code')], () => this.openInEditor(node?.isConnected ? node : active.block)),
-          shared ? h('span', { class: 'info' }, h('strong', null, `also changes ${shared} other ${shared === 1 ? 'place' : 'places'}`)) : null,
-          separator(),
-          tool('Done (↵)', ['Done', h('kbd', null, '↵')], () => this.session.commit(), 'primary'),
+          h(
+            'div',
+            { class: `do ${noWordings ? 'off' : ''}` },
+            h(
+              'button',
+              {
+                class: 'go',
+                type: 'button',
+                title: 'Other ways to say it',
+                disabled: noWordings,
+                onmousedown: keepCaret,
+                onclick: () => {
+                  this.session.commit();
+                  if (node?.isConnected) this.openWordings(node);
+                  this.render();
+                },
+              },
+              glyph('layers'),
+              h('span', { class: 'label' }, 'See variations'),
+            ),
+            counter(
+              this.wordingCount,
+              (to) => {
+                this.wordingCount = Math.min(most, Math.max(fewest, to));
+                this.render();
+              },
+              true,
+            ),
+          ),
+          line('code', 'Open in code editor', () => this.openInEditor(node?.isConnected ? node : active.block), `${ALT}click`, true),
+          shared ? h('div', { class: 'info' }, h('strong', null, `Also changes ${shared} other ${shared === 1 ? 'place' : 'places'}`)) : null,
+          h('div', { class: 'rule' }),
+          line('check', 'Done', () => this.session.commit(), h('kbd', null, '↵'), true),
         ]),
       );
     } else if (this.selected && this.on) {
       const block = this.selected;
-      if (!this.changed('toolbar', 'picked', this.ident(block), this.ident(node))) return;
-      this.toolbar.replaceChildren(
-        h('span', { class: 'info' }, glyph('lock'), 'Data, not written in your code'),
-        separator(),
-        tool('Leave a note for the agent', [glyph('note'), 'Note'], () => {
-          this.openNote(block);
-          this.render();
-        }),
-        tool(`Open in your code editor (${ALT}click)`, [glyph('code')], () => this.openInEditor(this.focusText?.isConnected ? this.focusText : block)),
+      if (!this.changed('sheet', 'picked', this.ident(block), this.ident(node))) return;
+      this.sheet.replaceChildren(
+        h('div', { class: 'info' }, glyph('lock'), 'Data, not written in your code'),
+        h(
+          'button',
+          {
+            class: 'field',
+            type: 'button',
+            title: 'Leave a note for the agent',
+            onclick: () => {
+              this.openNote(block);
+              this.render();
+            },
+          },
+          'What should change here?',
+        ),
+        line('code', 'Open in code editor', () => this.openInEditor(this.focusText?.isConnected ? this.focusText : block), `${ALT}click`),
       );
-    } else if (this.changed('toolbar', 'none')) {
-      this.toolbar.replaceChildren();
+    } else if (this.changed('sheet', 'none')) {
+      this.sheet.replaceChildren();
     }
   }
 
@@ -1682,11 +1812,78 @@ class Editor {
     return !!this.above[part];
   }
 
+  /**
+   * Where a card that belongs to a part of the page goes: beside it when there is room, so that
+   * what stands above and below it can still be read; else under it, over it, or on it.
+   * Decided like `goesAbove`: when it first shows and whenever the page is at rest.
+   */
+  private beside(part: string, subject: unknown, rect: DOMRect, box: DOMRect, wide: boolean): { left: number; top: number } {
+    const gap = 10;
+    const edge = 8;
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    if (this.spotFor[part] !== subject || !this.spots[part] || this.pins.settled) {
+      this.spotFor[part] = subject;
+      const lowest = Math.max(edge, height - box.height - edge);
+      const farthest = Math.max(edge, width - box.width - edge);
+      let spot: Spot;
+      if (wide && rect.right + gap + box.width <= width - edge) {
+        // Beside something near the bottom of the window, the card moves up to stay in view.
+        spot = { side: 'right', dx: 0, dy: Math.min(Math.max(rect.top - 4, edge), lowest) - (rect.top - 4) };
+      } else if (rect.bottom + gap + box.height <= height - edge) {
+        spot = { side: 'below', dx: 0, dy: 0 };
+      } else if (rect.top - gap - box.height >= edge) {
+        spot = { side: 'above', dx: 0, dy: 0 };
+      } else {
+        // Something taller than the window has no room around it: the card lies on its corner.
+        const left = Math.min(Math.max(rect.right - box.width - 12, edge), farthest);
+        const top = Math.min(Math.max(rect.top + 12, edge), lowest);
+        spot = { side: 'over', dx: left - rect.left, dy: top - rect.top };
+      }
+      this.spots[part] = spot;
+    }
+    const spot = this.spots[part] as Spot;
+    if (spot.side === 'right') return { left: rect.right + gap, top: rect.top - 4 + spot.dy };
+    if (spot.side === 'over') return { left: rect.left + spot.dx, top: rect.top + spot.dy };
+    const left = Math.min(Math.max(edge, rect.left - 4), width - box.width - edge);
+    return { left, top: spot.side === 'above' ? rect.top - box.height - gap : rect.bottom + gap };
+  }
+
+  /**
+   * Keeps the tools half way down the left edge, and out of the way of the text that is being
+   * worked on and of the cards that belong to it, when those reach under them, as in a narrow window.
+   */
+  private placeRail(parts: (DOMRect | null)[]): void {
+    const height = window.innerHeight;
+    const size = this.rail.offsetHeight;
+    if (!size) return;
+    const reach = this.rail.offsetLeft + this.rail.offsetWidth + 8;
+    const home = Math.max(8, Math.round((height - size) / 2));
+    const near = parts.filter((part): part is DOMRect => !!part && part.width > 0 && part.height > 0 && part.left < reach && part.right > 0);
+    const covers = (top: number): boolean => near.some((part) => part.bottom > top - 8 && part.top < top + size + 8);
+    let top = home;
+    if (covers(home)) {
+      // Just under or just over one of them, whichever free place is nearest.
+      const free = near
+        .flatMap((part) => [Math.round(part.bottom + 12), Math.round(part.top - size - 12)])
+        .filter((at) => at >= 8 && at + size <= height - 8 && !covers(at))
+        .sort((one, other) => Math.abs(one - home) - Math.abs(other - home));
+      if (free.length) top = free[0] as number;
+    }
+    if (top === this.railTop) return;
+    this.railTop = top;
+    this.rail.style.top = `${top}px`;
+  }
+
+  /** Whether an element fills its line, so that what is beside it is not the rest of its sentence. */
+  private fillsLine(element: Element | null): boolean {
+    return !!element && !getComputedStyle(element).display.startsWith('inline');
+  }
+
   private place(): void {
     if (this.frames++ % 20 === 0) this.mount();
     this.showCursor(this.cursor);
     const width = window.innerWidth;
-    const height = window.innerHeight;
     const active = this.session.active;
     const moving = !this.pins.settled;
     if (this.wasMoving && !moving) this.hoverAgain();
@@ -1699,7 +1896,9 @@ class Editor {
       size(this.hoverOutline, hoverRect.width + 6, hoverRect.height + 6);
       this.hoverOutline.classList.toggle('locked', !!this.hoverInfo?.locked);
       this.pins.place(this.hoverPin, hover.block, hoverRect.left - 3, hoverRect.top - 3);
-      if (this.hoverInfo && !active) {
+      // The card for a note says what it is about; the label would only lie over it.
+      const noted = this.pop?.kind === 'note' && this.pop.element === hover.block;
+      if (this.hoverInfo && !active && !noted) {
         if (this.tag.dataset.text !== this.hoverInfo.text) {
           this.tag.dataset.text = this.hoverInfo.text;
           this.tag.replaceChildren(...(this.hoverInfo.locked ? [glyph('lock')] : []), this.hoverInfo.text);
@@ -1722,19 +1921,17 @@ class Editor {
     if (subject && subjectRect && subjectRect.width > 0 && subjectRect.height > 0) {
       size(this.activeOutline, subjectRect.width + 8, subjectRect.height + 8);
       this.pins.place(this.activePin, subject, subjectRect.left - 4, subjectRect.top - 4);
-      if (this.toolbar.childNodes.length) {
-        this.toolbarPin.show(true);
-        const box = this.toolbar.getBoundingClientRect();
-        const above = this.goesAbove('toolbar', subject, () => subjectRect.top - box.height - 10 > 6 || subjectRect.bottom + 10 + box.height > height - 70);
-        const top = above ? subjectRect.top - box.height - 10 : subjectRect.bottom + 10;
-        const left = Math.min(Math.max(6, subjectRect.left - 4), width - box.width - 6);
-        this.pins.place(this.toolbarPin, subject, Math.round(left), Math.round(top));
+      // While another card is open for the same text, this one makes way for it.
+      if (this.sheet.childNodes.length && !this.pop) {
+        this.sheetPin.show(true);
+        const at = this.beside('sheet', subject, subjectRect, this.sheet.getBoundingClientRect(), this.fillsLine(subject));
+        this.pins.place(this.sheetPin, subject, Math.round(at.left), Math.round(at.top));
       } else {
-        this.toolbarPin.show(false);
+        this.sheetPin.show(false);
       }
     } else {
       this.activePin.show(false);
-      this.toolbarPin.show(false);
+      this.sheetPin.show(false);
     }
 
     for (const marker of this.markers.values()) {
@@ -1758,12 +1955,14 @@ class Editor {
         this.closePopover();
       } else {
         this.popPin.show(true);
-        const box = this.popover.getBoundingClientRect();
-        const above = this.goesAbove('pop', pop, () => rect.bottom + 12 + box.height > height - 8 && rect.top - box.height - 12 > 8);
-        const top = above ? rect.top - box.height - 12 : rect.bottom + 12;
-        const left = Math.min(Math.max(8, rect.left), width - box.width - 8);
-        this.pins.place(this.popPin, pop.element?.isConnected ? pop.element : null, Math.round(left), Math.round(top));
+        const at = this.beside('pop', pop, rect, this.popover.getBoundingClientRect(), !!pop.wide);
+        this.pins.place(this.popPin, pop.element?.isConnected ? pop.element : null, Math.round(at.left), Math.round(at.top));
       }
+    }
+    // Not in the middle of a scroll: the tools would chase the text up and down the window.
+    if (!moving) {
+      const shown = (pin: Pin, part: HTMLElement): DOMRect | null => (pin.shown ? part.getBoundingClientRect() : null);
+      this.placeRail([subjectRect, shown(this.sheetPin, this.sheet), shown(this.popPin, this.popover)]);
     }
     this.pins.sweep();
   }

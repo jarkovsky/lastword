@@ -162,12 +162,13 @@ export class Runner {
   private take(): void {
     // An agent of the person's own that is listening, or is woken by a send, comes first.
     if (!this.ready() || this.store.externalTakes()) return;
+    // Only what nobody has in hand yet: what this agent took before, it is still running.
     if (!this.child) {
-      const { edits } = this.store.takeWork(AGENT, 'edits');
+      const { edits } = this.store.takeWork(AGENT, 'edits', Infinity, false);
       if (edits.length) void this.runEdits(edits);
     }
     while (this.wordings.size < MAX_WORDINGS_AT_ONCE) {
-      const [request] = this.store.takeWork(AGENT, 'variations', 1).variations;
+      const [request] = this.store.takeWork(AGENT, 'variations', 1, false).variations;
       if (!request) break;
       void this.runWording(request);
     }

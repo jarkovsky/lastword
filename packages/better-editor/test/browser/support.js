@@ -68,7 +68,7 @@ export async function point(locator, fx = 0.5, fy = 0.5) {
   // The editor redraws its own buttons now and then; a button that was just replaced is looked up again.
   let last = '';
   const box = await until(async () => {
-    // To the middle of the window: the editor's bar covers what is at the bottom of it.
+    // To the middle of the window: the editor's own cards lie over its edges.
     // The editor's own buttons are in a shadow root and hold their place in the window.
     await locator.evaluate((element) => element.getRootNode() === document && !element.closest('better-editor-root') && element.scrollIntoView({ block: 'center' })).catch(() => {});
     const now = await locator.boundingBox().catch(() => null);
@@ -89,12 +89,13 @@ export async function click(page, locator, fx = 0.5, fy = 0.5, count = 1) {
 /** Something the editor draws. Its parts are in shadow roots, which these selectors see through. */
 export const ui = (page, selector) => page.locator(`better-editor-root ${selector}`);
 export const typed = (page) => page.locator('[data-be-clone][contenteditable="true"]');
-export const tool = (page, title) => ui(page, `.toolbar .tool[title^="${title}"]`);
+/** Something to press on the card beside the text that is being retyped, by the words on it. */
+export const tool = (page, words) => ui(page, `.sheet.edit :is(button.do, .do > .go, .field):has-text("${words}")`);
 export const noteField = (page) => ui(page, 'textarea[aria-label="Note for the agent"]');
 
 /** Switches the editor to a mode from the keyboard. A tab remembers its mode from page to page, so it may be on already. */
 export async function switchOn(page, mode) {
-  const on = ui(page, `.bar .tool.toggle.on:has-text("${mode === 'note' ? 'Note' : 'Edit text'}")`);
+  const on = ui(page, `.rail .tool.on[data-mode="${mode}"]`);
   if (await on.count()) return;
   await page.keyboard.press(mode === 'note' ? 'Alt+N' : 'Alt+E');
   await on.waitFor();
@@ -279,7 +280,7 @@ export class Demo {
     const context = await this.#browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage();
     await page.goto(this.url + path);
-    await page.locator('better-editor-root .bar').waitFor();
+    await page.locator('better-editor-root .rail').waitFor();
     if (!this.#hub) {
       this.#hub = await page.evaluate(() => window.__betterEditor);
       this.#existing = new Set((await this.api('/api/state')).edits.map((edit) => edit.id));
@@ -287,7 +288,7 @@ export class Demo {
       // A test that failed half way left its edits behind.
       await this.discardEdits();
       await page.reload();
-      await page.locator('better-editor-root .bar').waitFor();
+      await page.locator('better-editor-root .rail').waitFor();
     }
     if (mode !== 'off') await switchOn(page, mode);
     return page;

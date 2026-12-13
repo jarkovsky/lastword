@@ -52,10 +52,10 @@ test('only the words can be changed: no formatting, no new line, and a text cann
   const page = await open();
   await click(page, page.locator('main h1'));
   await typed(page).waitFor();
-  // The toolbar has nothing to format with, or to delete and duplicate with.
+  // The card beside the text has nothing to format with, or to delete and duplicate with.
   assert.deepEqual(
-    await ui(page, '.toolbar .tool').evaluateAll((tools) => tools.map((item) => item.title.replace(/ \(.*$/, ''))),
-    ['Other ways to say it', 'Leave a note for the agent', 'Open in your code editor', 'Done'],
+    await ui(page, '.sheet.edit :is(.field, .do .label)').evaluateAll((items) => items.map((item) => item.textContent)),
+    ['What should change about this text?', 'See variations', 'Open in code editor', 'Done'],
   );
   await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.press('ControlOrMeta+B');
@@ -97,11 +97,11 @@ test('what is sent is made in the code by the agent, and the page shows it happe
     const [edit] = await recorded();
     assert.equal(edit.after, 'Start free');
 
-    await click(page, ui(page, '.bar .tool.primary'));
-    // While the agent has it: the marker turns, and the bar says what the agent is at.
+    await click(page, ui(page, '.dock .send'));
+    // While the agent has it: the marker turns, and the agent's card says what it is at.
     await until(async () => (await edits())[0].status === 'working', 'the agent to take the edit');
     await ui(page, '.marker .spinner').waitFor();
-    await ui(page, '.bar .agent.busy').waitFor();
+    await ui(page, '.dock .agent.busy').waitFor();
     const landed = await until(async () => {
       const [now] = await edits();
       return now.status === 'landed' ? now : null;
@@ -110,10 +110,10 @@ test('what is sent is made in the code by the agent, and the page shows it happe
     assert.match(read(source), /<Button>Start free<\/Button>/);
     assert.equal(await page.locator('.hero .actions button').first().textContent(), 'Start free');
     await ui(page, '.marker[data-tone="landed"]').waitFor();
-    await ui(page, '.bar .agent.ready').waitFor();
+    await ui(page, '.dock .agent.ready').waitFor();
 
     // The conversation is in the page: nothing has to be looked up in a terminal.
-    await click(page, ui(page, '.bar .agent'));
+    await click(page, ui(page, '.dock .agent'));
     await ui(page, '.feed .line.done').waitFor();
     const feed = await ui(page, '.feed .line').allTextContents();
     assert.deepEqual(feed.slice(0, 4), ['Started on 1 change.', 'Reading src/App.tsx', 'Changing src/App.tsx', 'The button says it shorter now.']);
@@ -127,17 +127,17 @@ test('with Live on, a change goes to the agent as soon as it is made', { skip, t
   plan({ mode: 'apply' });
   const page = await open();
   try {
-    await click(page, ui(page, '.bar .agent'));
-    const live = ui(page, '.panel .switch');
+    await click(page, ui(page, '.dock .agent'));
+    const live = ui(page, '.dock .switch');
     assert.equal(await live.getAttribute('aria-checked'), 'false');
     await click(page, live);
-    await ui(page, '.panel .switch[aria-checked="true"]').waitFor();
+    await ui(page, '.dock .switch[aria-checked="true"]').waitFor();
     await page.keyboard.press('Escape');
-    // The panel is closed, and the keyboard is back with the page at once: the mode keys work.
+    // The conversation is closed, and the keyboard is back with the page at once: the mode keys work.
     await page.keyboard.press('Alt+N');
-    await ui(page, '.bar .tool.toggle.on:has-text("Note")').waitFor();
+    await ui(page, '.rail .tool.on[data-mode="note"]').waitFor();
     await page.keyboard.press('Alt+E');
-    await ui(page, '.bar .tool.toggle.on:has-text("Edit text")').waitFor();
+    await ui(page, '.rail .tool.on[data-mode="edit"]').waitFor();
 
     await retype(page, page.locator('.features h2'), 'All in one place');
     // Send is never pressed.
@@ -153,10 +153,9 @@ test('a message written in the page is answered there, and the agent can be stop
   plan({ mode: 'apply' });
   const page = await open();
   try {
-    await click(page, ui(page, '.bar .agent'));
+    await click(page, ui(page, '.dock .agent'));
     const box = ui(page, 'textarea[aria-label="Message for the agent"]');
-    await box.waitFor();
-    // The box has the keyboard as soon as the panel opens.
+    // The box has the keyboard as soon as the conversation is opened: nothing typed right away is lost.
     await page.keyboard.type('Make the tone warmer');
     assert.equal(await box.inputValue(), 'Make the tone warmer');
     await page.keyboard.press('Enter');
@@ -171,14 +170,14 @@ test('a message written in the page is answered there, and the agent can be stop
     plan({ mode: 'hang' });
     await page.keyboard.type('Rewrite everything');
     await page.keyboard.press('Enter');
-    const stop = ui(page, '.panel .btn:has-text("Stop")');
+    const stop = ui(page, '.dock .btn:has-text("Stop")');
     await stop.waitFor();
     await click(page, stop);
     await until(async () => (await ui(page, '.feed .line').last().getAttribute('class')).includes('stopped'), 'the conversation to say it was stopped');
     await until(async () => !(await api('/api/state')).agent.own.running, 'the run to stop');
     // A stopped message is over: nothing of it is left to be sent again, by hand or by Live.
     assert.deepEqual((await api('/api/state')).edits.filter((edit) => edit.target.tag === 'page'), []);
-    assert.equal(await ui(page, '.bar .tool.primary').count(), 0);
+    assert.equal(await ui(page, '.dock .send').count(), 0);
   } finally {
     plan({ mode: 'apply' });
     await tidy(page);
@@ -192,7 +191,7 @@ test('other wordings are tried on in the text itself and stepped through with th
   const first = (await lead.textContent()).trim();
   await click(page, lead);
   await typed(page).waitFor();
-  await click(page, tool(page, 'Other ways'));
+  await click(page, tool(page, 'See variations'));
   const where = ui(page, '.wordings .where');
   await where.waitFor();
   const shown = () => page.locator('main .lead:visible').textContent();
@@ -213,7 +212,7 @@ test('other wordings are tried on in the text itself and stepped through with th
   await click(page, ui(page, '.wordings input'));
   await page.keyboard.type('shorter');
   await click(page, ui(page, '.wordings .stepper button[aria-label="Fewer"]'));
-  await click(page, ui(page, '.wordings .btn:has-text("Ask")'));
+  await click(page, ui(page, '.wordings .go:has-text("Ask again")'));
   await until(async () => (await where.textContent().catch(() => '')) === '1 / 3', 'three more wordings');
   assert.equal(await shown(), `shorter: ${first}, take 1`);
   await page.keyboard.press('ArrowRight');
@@ -327,7 +326,7 @@ test('text in a dialog is retyped with its marker held to it, and markers behind
 
   // The page opens its dialog itself, with the editor off.
   await page.keyboard.press('Escape');
-  await ui(page, '.bar .tool.toggle.on').waitFor({ state: 'detached' });
+  await ui(page, '.rail .tool.on[data-mode="off"]').waitFor();
   await click(page, page.locator('.dashboard > button', { hasText: 'Send reminders' }));
   await page.locator('.dialog').waitFor();
   await switchOn(page, 'edit');
@@ -374,7 +373,7 @@ test('what the pointer is over follows the page when it scrolls under a pointer 
   await tidy(page);
 });
 
-test('a place in the code opens in the code editor, from the keyboard and mouse and from the toolbar', { skip, timeout: TIMEOUT }, async () => {
+test('a place in the code opens in the code editor, from the keyboard and mouse and from the card beside the text', { skip, timeout: TIMEOUT }, async () => {
   const page = await open();
   const { x, y } = await point(page.locator('main h1'));
   await page.keyboard.down('Alt');
@@ -391,10 +390,91 @@ test('a place in the code opens in the code editor, from the keyboard and mouse 
   // Words that come from data open where they are written, in another file.
   await click(page, page.locator('.card h3').first());
   await typed(page).waitFor();
-  await click(page, tool(page, 'Open in your code editor'));
+  await click(page, tool(page, 'Open in code editor'));
   const second = await until(async () => lines('editor.jsonl')[1], 'the editor to be asked again');
   assert.match(second[0], /examples\/vite-demo\/src\/data\.ts:\d+:\d+$/);
   await page.keyboard.press('Escape');
+  await tidy(page);
+});
+
+test('a card goes beside a text that fills its line, under one that does not, and stays in sight on something taller than the window', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  const box = (locator) => locator.evaluate((element) => element.getBoundingClientRect().toJSON());
+  const sheet = ui(page, '.sheet.edit');
+
+  // A heading with room next to it: what stands under it can still be read.
+  await click(page, page.locator('main h1'));
+  await typed(page).waitFor();
+  await tool(page, 'See variations').waitFor();
+  let text = await box(typed(page));
+  let card = await until(async () => {
+    const now = await box(sheet);
+    return now.width > 0 && now.left >= text.right ? now : null;
+  }, 'the card to be beside the heading');
+  assert.ok(card.top < text.bottom && card.bottom > text.top, 'the card is level with the heading');
+  await page.keyboard.press('Escape');
+
+  // A link in the middle of a sentence: beside it is the rest of the sentence.
+  await click(page, page.locator('a[href="#docs"]'));
+  await typed(page).waitFor();
+  await tool(page, 'See variations').waitFor();
+  text = await box(typed(page));
+  card = await until(async () => {
+    const now = await box(sheet);
+    return now.width > 0 ? now : null;
+  }, 'the card for the sentence');
+  assert.ok(card.top >= text.bottom || card.bottom <= text.top, 'the card is under or over the sentence, not on it');
+  await page.keyboard.press('Escape');
+
+  // The page's content as a whole is taller than the window: there is no room around it.
+  await switchOn(page, 'note');
+  await page.evaluate(() => window.scrollTo(0, 300));
+  const main = await box(page.locator('main'));
+  assert.ok(main.height > 900, 'the demo page is taller than the window');
+  // Its left padding, where no text is.
+  await page.mouse.click(main.left + 4, 450);
+  await noteField(page).waitFor();
+  const note = await until(async () => {
+    const now = await box(ui(page, '.sheet.note'));
+    return now.width > 0 ? now : null;
+  }, 'the note card');
+  assert.ok(note.top >= 0 && note.bottom <= 900 && note.left >= 0 && note.right <= 1280, `the note card is in the window: ${JSON.stringify(note)}`);
+  await page.keyboard.press('Escape');
+  await tidy(page);
+});
+
+test('in a narrow window the tools move out of the way of the text that is being retyped', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  await page.setViewportSize({ width: 820, height: 620 });
+  const rail = ui(page, '.rail');
+  const box = (locator) => locator.evaluate((element) => element.getBoundingClientRect().toJSON());
+  // Half way down the window, once they have followed it to its new size.
+  const home = await until(async () => {
+    const now = await box(rail);
+    return Math.abs(now.top - (620 - now.height) / 2) < 1 ? now : null;
+  }, 'the tools to be half way down the narrow window');
+  // Scrolled so that the heading lies where the tools are.
+  const heading = page.locator('.features h2');
+  await heading.evaluate((element, y) => window.scrollBy(0, element.getBoundingClientRect().top - y), home.top + 30);
+  const { x, y } = await heading.evaluate((element) => {
+    const at = element.getBoundingClientRect();
+    return { x: at.left + 120, y: at.top + at.height / 2 };
+  });
+  await page.mouse.click(x, y);
+  await typed(page).waitFor();
+  const text = await box(typed(page));
+  assert.ok(text.left < home.right && text.bottom > home.top && text.top < home.bottom, 'the heading reaches under where the tools were');
+  // Aside from the text, and from the card that belongs to it, which lies at the same edge here.
+  const apart = (one, other) => one.bottom <= other.top || one.top >= other.bottom || one.right <= other.left || one.left >= other.right;
+  const moved = await until(async () => {
+    const now = await box(rail);
+    const card = await box(ui(page, '.sheet.edit'));
+    return card.width > 0 && apart(now, text) && apart(now, card) ? now : null;
+  }, 'the tools to step aside');
+  assert.ok(moved.top >= 0 && moved.bottom <= 620);
+  // Done with the text, they go back.
+  await page.keyboard.press('Escape');
+  await until(async () => Math.abs((await box(rail)).top - home.top) < 1, 'the tools to go back');
   await tidy(page);
 });
 
@@ -405,7 +485,7 @@ test('a button that is held down while the page changes still gets its click', {
 
   await click(page, page.locator('.features h2'));
   await typed(page).waitFor();
-  const { x, y } = await point(tool(page, 'Leave a note'));
+  const { x, y } = await point(tool(page, 'What should change'));
   await page.mouse.move(x, y);
   await page.mouse.down();
   // Anything that changes what the editor shows makes it draw again: here, an edit that goes away.
@@ -450,7 +530,7 @@ test("the editor's own fields take the typing on a page that traps focus and hid
   assert.equal(await page.evaluate(() => String(getSelection())), 'sales');
 
   // A note about the words that are picked.
-  await click(page, tool(page, 'Leave a note'));
+  await click(page, tool(page, 'What should change'));
   await noteField(page).waitFor();
   await page.keyboard.type('Name the person to talk to');
   assert.equal(await noteField(page).inputValue(), 'Name the person to talk to');
@@ -499,32 +579,32 @@ test('changes are kept from page to page, listed by page, and sent together', { 
     await retype(page, page.locator('main h1'), 'Pricing that fits');
     await recorded();
     await page.goto(demo.url);
-    await page.locator('better-editor-root .bar').waitFor();
+    await page.locator('better-editor-root .rail').waitFor();
     await switchOn(page, 'edit');
     await retype(page, page.locator('.features h2'), 'All in one place');
     await recorded(2);
 
-    // The bar counts what was changed on the other page as well.
-    const count = ui(page, '.bar .tool:has(.count)');
+    // The agent's card counts what was changed on the other page as well.
+    const count = ui(page, '.dock .changes');
     assert.equal((await count.textContent()).trim(), '2 to send');
     await click(page, count);
-    await ui(page, '.panel .list .row').first().waitFor();
-    assert.equal((await ui(page, '.panel .top').first().textContent()).replace(/Discard unsent.*/, '').trim(), '2 to send on 2 pages');
-    assert.deepEqual(await ui(page, '.panel .list .group').evaluateAll((groups) => groups.map((group) => group.textContent.replace(/Go to page/, '').replace(/\s+/g, ' ').trim())), [
+    await ui(page, '.dock .list .row').first().waitFor();
+    assert.equal((await ui(page, '.dock .top').textContent()).replace(/Discard unsent.*/, '').trim(), '2 to send on 2 pages');
+    assert.deepEqual(await ui(page, '.dock .list .group').evaluateAll((groups) => groups.map((group) => group.textContent.replace(/Go to page/, '').replace(/\s+/g, ' ').trim())), [
       'This page· 1',
       '/pricing· 1',
     ]);
     // Only this page's change has a marker here.
     assert.equal((await markers(page)).length, 1);
 
-    await click(page, ui(page, '.panel .list .group button:has-text("Go to page")'));
+    await click(page, ui(page, '.dock .list .group button:has-text("Go to page")'));
     await page.waitForURL(/\/pricing$/);
-    await page.locator('better-editor-root .bar').waitFor();
+    await page.locator('better-editor-root .rail').waitFor();
     await until(async () => (await markerOn(page, 'h1'))?.title === 'A text change. Not sent yet', 'the change to be shown on its page again');
     assert.equal(await page.locator('main h1:visible').textContent(), 'Pricing that fits');
 
     // One Send takes both, whichever page they were made on.
-    await click(page, ui(page, '.bar .tool.primary'));
+    await click(page, ui(page, '.dock .send'));
     await until(async () => (await edits()).every((edit) => edit.status === 'landed'), 'both edits to land');
     const code = read(source);
     assert.match(code, /<h1>Pricing that fits<\/h1>/);
@@ -540,7 +620,7 @@ test('when the agent cannot make a change, the marker says so and the change can
   try {
     await retype(page, page.locator('main h1'), 'Invoices that send themselves');
     await recorded();
-    await click(page, ui(page, '.bar .tool.primary'));
+    await click(page, ui(page, '.dock .send'));
     await until(async () => (await edits())[0].status === 'failed', 'the edit to fail');
     await ui(page, '.marker[data-tone="failed"]').waitFor();
     assert.equal(read(source), demo.original[source]);

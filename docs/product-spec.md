@@ -81,7 +81,7 @@ Suggestions follow these rules:
 
 ### What the agent is doing
 
-- A panel in the page shows the run as it happens: which files are read and changed, what the agent says, how long it took.
+- A card in the corner of the page shows the run as it happens: which files are read and changed, what the agent says, how long it took.
 - A run can be stopped from there. What it had not finished waits on the page again.
 - It is one conversation, so what you send next can refer to what came before.
 
@@ -176,4 +176,4 @@ On 13 December 2026 the person this is built for tried a working version on a re
 - **In:** the batch listed by page, since a copy pass covers a whole site before anything is sent.
 - **Changed:** the tool had no agent of its own and needed an MCP server set up and a terminal session told to watch. Now the dev server runs Claude Code itself, and the terminal session is the option.
 - **Changed:** the agent's work was only visible in its terminal. Now it is shown in the page, with a place to write to the agent and a live mode that sends each change as it is made.
-- **Changed:** the editor's colours, from purple accents to plain black on white with one blue for what is selected.
+- **Changed:** the editor's look. Purple accents gave way to black on white with one blue for what is selected. The bar across the bottom gave way to what design tools have: a few tools at the left edge, a card of things to do beside the text that is selected, and the conversation with the agent in a card at the bottom right, with the place to write to it always there.
