@@ -12,13 +12,24 @@ test('stamps host elements with file, line and column', () => {
   assert.match(result.code, /<h1 data-be="src\/Hero\.tsx:4:7" className="big">Hello<\/h1>/);
 });
 
-test('leaves components, fragments and member expressions alone', () => {
-  const code = 'const a = <><Card title="x" /><ui.Button>Go</ui.Button><p>Text</p></>;';
+test('stamps components and member expressions at their call site, and leaves fragments alone', () => {
+  const code = 'const a = <><Card title="x" /><ui.Button>Go</ui.Button><Fragment><p>Text</p></Fragment></>;';
   const result = stampSource(code, { file });
-  assert.equal(result.count, 1);
-  assert.match(result.code, /<Card title="x" \/>/);
-  assert.match(result.code, /<ui\.Button>Go<\/ui\.Button>/);
-  assert.match(result.code, /<p data-be="[^"]+">Text<\/p>/);
+  assert.equal(result.count, 3);
+  assert.match(result.code, /<Card data-be="src\/Hero\.tsx:1:13" title="x" \/>/);
+  assert.match(result.code, /<ui\.Button data-be="[^"]+">Go<\/ui\.Button>/);
+  assert.match(result.code, /<Fragment><p data-be="[^"]+">Text<\/p><\/Fragment>/);
+});
+
+test('stamps a generic component after its type arguments', () => {
+  const result = stampSource('const a = <Select<Option> value={v} />;', { file });
+  assert.match(result.code, /<Select<Option> data-be="[^"]+" value=\{v\} \/>/);
+});
+
+test('adds the loader to the body when asked', () => {
+  const code = 'export default function Layout({ children }) { return <html><body className="x">{children}</body></html>; }';
+  const result = stampSource(code, { file, bodyInsert: () => '<script id="be" />' });
+  assert.match(result.code, /<body data-be="[^"]+" className="x"><script id="be" \/>\{children\}<\/body>/);
 });
 
 test('skips elements that cannot hold text', () => {

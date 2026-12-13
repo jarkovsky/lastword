@@ -1,0 +1,390 @@
+/** DOM helpers for the in-page editor. Nothing here touches the hub. */
+
+export const STAMP_ATTR = 'data-be';
+/** Marks a copy of a block that the editor made. The page's framework does not know about it. */
+export const CLONE_ATTR = 'data-be-clone';
+/** Hides the framework's own block while a copy stands in for it. */
+export const HIDDEN_ATTR = 'data-be-hidden';
+/** Wraps data inside a copy so it cannot be typed into. */
+export const LOCKED_ATTR = 'data-be-locked';
+export const HOST_TAG = 'better-editor-root';
+/** How data is marked in the markup handed to an agent. */
+export const DATA_TAG = 'be-data';
+
+const SKIPPED_TAGS = new Set([
+  'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION', 'IFRAME', 'CANVAS', 'VIDEO', 'AUDIO',
+]);
+
+function isSkipped(element: Element): boolean {
+  return SKIPPED_TAGS.has(element.tagName) || element.localName === 'svg';
+}
+
+export function normalize(text: string): string {
+  return text.replace(/[\s\u00a0]+/g, ' ').trim();
+}
+
+/** True for nodes that belong to the editor's own interface. */
+export function inUi(node: Node | null): boolean {
+  for (let current: Node | null = node; current; current = current.parentNode) {
+    if (current instanceof Element && current.localName === HOST_TAG) return true;
+    if (current instanceof ShadowRoot) return current.host.localName === HOST_TAG;
+  }
+  return false;
+}
+
+/** The editor-made copy a node sits in, if any. */
+export function cloneOf(node: Node | null): HTMLElement | null {
+  const element = node instanceof Element ? node : node?.parentElement;
+  return element?.closest<HTMLElement>(`[${CLONE_ATTR}]`) ?? null;
+}
+
+interface Fiber {
+  return: Fiber | null;
+  memoizedProps: Record<string, unknown> | null;
+  _debugInfo?: { props?: Record<string, unknown> }[] | null;
+}
+
+function fiberOf(element: Element): Fiber | null {
+  for (const key of Object.keys(element)) {
+    if (key.startsWith('__reactFiber$')) return (element as unknown as Record<string, Fiber>)[key];
+  }
+  return null;
+}
+
+/** Whether React has taken charge of an element. Before that, changing its text breaks hydration. */
+export function hasFiber(element: Element): boolean {
+  return fiberOf(element) !== null;
+}
+
+/**
+ * The stamps of everything that rendered an element, nearest first: the element
+ * itself, then the components and elements around it. React knows the component
+ * call sites; without React the DOM ancestors are the best available.
+ */
+export function chainOf(element: Element): string[] {
+  const chain: string[] = [];
+  const push = (value: unknown): void => {
+    if (typeof value === 'string' && value && !chain.includes(value)) chain.push(value);
+  };
+  let fiber = fiberOf(element);
+  if (fiber) {
+    for (let depth = 0; fiber && depth < 80; depth++, fiber = fiber.return) {
+      push(fiber.memoizedProps?.[STAMP_ATTR]);
+      // Server components have no fiber of their own; React keeps their props here in dev.
+      const info = fiber._debugInfo;
+      if (Array.isArray(info)) {
+        for (let i = info.length - 1; i >= 0; i--) push(info[i]?.props?.[STAMP_ATTR]);
+      }
+    }
+  }
+  if (!chain.length) {
+    for (let current: Element | null = element; current; current = current.parentElement) {
+      push(current.getAttribute(STAMP_ATTR));
+    }
+  }
+  return chain;
+}
+
+export function sameChain(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+/** The file part of a stamp such as `src/App.tsx:12:5`. */
+export function stampFile(stamp: string): string {
+  return stamp.replace(/:\d+:\d+$/, '');
+}
+
+/** Text nodes with visible words, in document order. */
+export function textNodesIn(root: Node): Text[] {
+  const nodes: Text[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (!parent || isSkipped(parent) || parent.closest('svg')) continue;
+    if (normalize((node as Text).data)) nodes.push(node as Text);
+  }
+  return nodes;
+}
+
+export function directTextNodes(element: Element): Text[] {
+  const nodes: Text[] = [];
+  for (const child of element.childNodes) {
+    if (child.nodeType === Node.TEXT_NODE && normalize((child as Text).data)) nodes.push(child as Text);
+  }
+  return nodes;
+}
+
+function isInline(element: Element): boolean {
+  return getComputedStyle(element).display === 'inline';
+}
+
+/**
+ * The element a person means when they click a text: its parent, or, when that
+ * is a link or bold run inside a sentence, the element holding the whole sentence.
+ */
+export function blockFor(text: Text): HTMLElement | null {
+  let element = text.parentElement;
+  if (!element) return null;
+  while (element.parentElement && isInline(element) && directTextNodes(element.parentElement).length > 0) {
+    element = element.parentElement;
+  }
+  return element;
+}
+
+/** The text node at a point on screen, or null when the point is not on text. */
+export function textAt(x: number, y: number): { node: Text; offset: number } | null {
+  let node: Node | null = null;
+  let offset = 0;
+  const doc = document as Document & {
+    caretPositionFromPoint?(x: number, y: number): { offsetNode: Node; offset: number } | null;
+  };
+  if (doc.caretPositionFromPoint) {
+    const position = doc.caretPositionFromPoint(x, y);
+    if (position) {
+      node = position.offsetNode;
+      offset = position.offset;
+    }
+  } else if (document.caretRangeFromPoint) {
+    const range = document.caretRangeFromPoint(x, y);
+    if (range) {
+      node = range.startContainer;
+      offset = range.startOffset;
+    }
+  }
+  if (!node || node.nodeType !== Node.TEXT_NODE || !normalize((node as Text).data)) return null;
+  if (inUi(node)) return null;
+
+  // The caret snaps to the nearest text even from far away. Only accept a point inside the text's own boxes.
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  const inside = [...range.getClientRects()].some(
+    (rect) => x >= rect.left - 2 && x <= rect.right + 2 && y >= rect.top - 2 && y <= rect.bottom + 2,
+  );
+  return inside ? { node: node as Text, offset } : null;
+}
+
+/** Words that help a reader place an element: the closest heading above it. */
+export function contextFor(element: Element): string {
+  for (let current: Element | null = element; current && current !== document.body; current = current.parentElement) {
+    for (let sibling = current.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+      const heading = sibling.matches('h1,h2,h3,h4,h5,h6') ? sibling : sibling.querySelector('h1,h2,h3,h4,h5,h6');
+      if (heading && !heading.closest(`[${CLONE_ATTR}]`)) return normalize(heading.textContent ?? '').slice(0, 120);
+    }
+  }
+  return '';
+}
+
+export type RunItem = Text | HTMLElement;
+
+export interface Layout {
+  /** The block's elements in order, with `#` for each run of visible text. Words are left out. */
+  shape: string;
+  /** Each run of neighbouring text nodes. Locked data counts as part of the run it sits in. */
+  runs: RunItem[][];
+  /** Whether each run has any visible words. */
+  visible: boolean[];
+}
+
+/** Reads the structure of a block: which elements it has and where its text runs are. */
+export function layoutOf(root: Element): Layout {
+  const runs: RunItem[][] = [];
+  const tokens: (string | RunItem[])[] = [];
+  let current: RunItem[] | null = null;
+  const add = (item: RunItem): void => {
+    if (!current) {
+      current = [];
+      runs.push(current);
+      tokens.push(current);
+    }
+    current.push(item);
+  };
+  const visit = (parent: Node): void => {
+    for (const child of parent.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        add(child as Text);
+      } else if (child instanceof HTMLElement && child.hasAttribute(LOCKED_ATTR)) {
+        add(child);
+      } else if (child instanceof Element) {
+        // A copy the editor placed inside the framework's block is not part of the block.
+        if (child.hasAttribute(CLONE_ATTR)) continue;
+        current = null;
+        if (isSkipped(child)) {
+          tokens.push(`<${child.localName}/>`);
+        } else {
+          // A link's address is part of the structure: changing it is not a change of words.
+          tokens.push(child.localName === 'a' ? `<a ${child.getAttribute('href') ?? ''}>` : `<${child.localName}>`);
+          visit(child);
+          tokens.push('</>');
+        }
+        current = null;
+      }
+    }
+  };
+  visit(root);
+  const textOf = (run: RunItem[]): string =>
+    run.map((item) => (item instanceof Text ? item.data : (item.textContent ?? ''))).join('');
+  const visible = runs.map((run) => normalize(textOf(run)) !== '');
+  const shape = tokens
+    .map((token) => (typeof token === 'string' ? token : visible[runs.indexOf(token)] ? '#' : ''))
+    .join('');
+  return { shape, runs, visible };
+}
+
+/** A copy of a block for the person to type into, without anything the editor added to the original. */
+export function copyOf(block: HTMLElement, mark = ''): HTMLElement {
+  const copy = block.cloneNode(true) as HTMLElement;
+  for (const nested of [...copy.querySelectorAll(`[${CLONE_ATTR}]`)]) nested.remove();
+  for (const hidden of [...copy.querySelectorAll(`[${HIDDEN_ATTR}]`)]) hidden.removeAttribute(HIDDEN_ATTR);
+  for (const element of [...copy.querySelectorAll('[id]')]) element.removeAttribute('id');
+  copy.removeAttribute('id');
+  copy.removeAttribute(HIDDEN_ATTR);
+  copy.setAttribute(CLONE_ATTR, mark);
+  return copy;
+}
+
+function rename(element: Element, tag: string): void {
+  const replacement = document.createElement(tag);
+  for (const attribute of [...element.attributes]) replacement.setAttribute(attribute.name, attribute.value);
+  replacement.append(...element.childNodes);
+  element.replaceWith(replacement);
+}
+
+/** Turns the browser's bold and italic tags into the ones people write by hand. */
+export function semanticize(root: Element): void {
+  for (const bold of [...root.querySelectorAll('b')]) if (!bold.hasAttribute(STAMP_ATTR)) rename(bold, 'strong');
+  for (const italic of [...root.querySelectorAll('i')]) if (!italic.hasAttribute(STAMP_ATTR)) rename(italic, 'em');
+}
+
+/**
+ * Markup of a block with only what an agent needs to read it: tags, links,
+ * source stamps, and `<be-data>` around text that comes from data.
+ */
+export function cleanHtml(element: Element): string {
+  const copy = element.cloneNode(true) as Element;
+  for (const nested of [...copy.querySelectorAll(`[${CLONE_ATTR}]`)]) nested.remove();
+  for (const locked of [...copy.querySelectorAll(`[${LOCKED_ATTR}]`)]) rename(locked, DATA_TAG);
+  semanticize(copy);
+  const keep = new Set(['href', STAMP_ATTR]);
+  for (const node of [copy, ...copy.querySelectorAll('*')]) {
+    for (const attribute of [...node.attributes]) {
+      if (!keep.has(attribute.name)) node.removeAttribute(attribute.name);
+    }
+  }
+  // Bare spans and font tags are left behind by the browser's own editing.
+  for (const noise of [...copy.querySelectorAll('span, font')]) {
+    if (!noise.attributes.length) noise.replaceWith(...noise.childNodes);
+  }
+  copy.normalize();
+  return copy.outerHTML.replace(/\u00a0/g, ' ');
+}
+
+/** Markup with the source stamps and data marks taken out, for telling whether a block really changed. */
+export function withoutStamps(html: string): string {
+  return html.replace(new RegExp(` ${STAMP_ATTR}="[^"]*"`, 'g'), '').replace(new RegExp(`</?${DATA_TAG}>`, 'g'), '');
+}
+
+export function escapeAttribute(value: string): string {
+  return value.replace(/["\\]/g, '\\$&');
+}
+
+/** Every element on the page that carries a given stamp, leaving out the editor's own copies. */
+export function elementsWithStamp(stamp: string): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>(`[${STAMP_ATTR}="${escapeAttribute(stamp)}"]`)].filter(
+    (element) => !element.closest(`[${CLONE_ATTR}]`),
+  );
+}
+
+export function randomId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(9));
+  return [...bytes].map((byte) => byte.toString(36).padStart(2, '0')).join('').slice(0, 12);
+}
+
+/** How many characters into a block the caret sits, or null when it is somewhere else. */
+export function caretOffsetIn(root: Element): number | null {
+  const selection = document.getSelection();
+  if (!selection || !selection.rangeCount) return null;
+  const range = selection.getRangeAt(0);
+  if (!root.contains(range.startContainer)) return null;
+  const before = document.createRange();
+  before.selectNodeContents(root);
+  before.setEnd(range.startContainer, range.startOffset);
+  return before.toString().length;
+}
+
+/** Puts the caret a number of characters into a block, never inside locked data. */
+export function placeCaret(root: Element, offset: number): void {
+  const selection = document.getSelection();
+  if (!selection) return;
+  const range = document.createRange();
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let remaining = offset;
+  let last: Text | null = null;
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    last = node;
+    if (remaining <= node.data.length) {
+      const lock = node.parentElement?.closest(`[${LOCKED_ATTR}]`);
+      if (lock && root.contains(lock)) range.setStartAfter(lock);
+      else range.setStart(node, remaining);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return;
+    }
+    remaining -= node.data.length;
+  }
+  if (last) range.setStart(last, last.data.length);
+  else range.selectNodeContents(root);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+const BLOCK_TAGS = new Set(
+  'ADDRESS ARTICLE ASIDE BLOCKQUOTE BR BUTTON DD DIV DL DT FIELDSET FIGCAPTION FIGURE FOOTER FORM H1 H2 H3 H4 H5 H6 HEADER HR LI MAIN NAV OL P PRE SECTION TABLE TBODY TD TFOOT TH THEAD TR UL'.split(' '),
+);
+
+/**
+ * The words of a block, with a space wherever one block-level element ends and
+ * the next begins, so a heading does not run into the paragraph after it.
+ * `read` says what each text node holds; `skip` leaves elements out.
+ */
+export function wordsOf(
+  root: Node,
+  read: (node: Text) => string = (node) => node.data,
+  skip?: (element: Element) => boolean,
+): string {
+  let text = '';
+  const visit = (parent: Node): void => {
+    for (const child of parent.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        text += read(child as Text);
+      } else if (child instanceof Element) {
+        if (isSkipped(child) || skip?.(child)) continue;
+        const block = BLOCK_TAGS.has(child.tagName);
+        if (block) text += ' ';
+        visit(child);
+        if (block) text += ' ';
+      }
+    }
+  };
+  visit(root);
+  return text;
+}
+
+/** The words inside a piece of markup. */
+export function textOfHtml(html: string): string {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  return normalize(wordsOf(template.content));
+}
+
+/** Where something sits on screen, hugging its words where it has any. */
+export function rectOf(anchor: HTMLElement | Text): DOMRect | null {
+  if (!anchor.isConnected) return null;
+  if (anchor instanceof HTMLElement && anchor.getAttribute(CLONE_ATTR) === 'deleted') return anchor.getBoundingClientRect();
+  const range = document.createRange();
+  range.selectNodeContents(anchor);
+  const rect = range.getBoundingClientRect();
+  if (rect.width || rect.height) return rect;
+  return anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : null;
+}

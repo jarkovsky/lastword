@@ -70,12 +70,25 @@ export class Store extends EventEmitter {
 
   // ---- The page ----
 
-  /** Creates an edit or replaces one that has not been sent yet. */
+  /**
+   * Creates an edit, or replaces one that no agent has in hand: it goes back to
+   * waiting to be sent. An edit an agent is working on, or has finished, is left as it is.
+   */
   saveEdit(edit: Edit): Edit {
     const existing = this.edits.get(edit.id);
-    if (existing && existing.status !== 'pending') return existing;
+    if (existing && (existing.status === 'working' || existing.status === 'applied' || existing.status === 'landed')) {
+      return existing;
+    }
     const now = Date.now();
-    const saved: Edit = { ...edit, status: 'pending', createdAt: existing?.createdAt ?? now, updatedAt: now };
+    const saved: Edit = {
+      ...edit,
+      status: 'pending',
+      result: undefined,
+      confirmedBy: undefined,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    this.countsAtSend.delete(saved.id);
     this.edits.set(saved.id, saved);
     this.changed();
     return saved;
@@ -224,7 +237,9 @@ export class Store extends EventEmitter {
       if (!edit) return { id: result.id, status: 'unknown' as const };
       edit.result = result.note;
       edit.updatedAt = Date.now();
-      if (result.status === 'failed') {
+      if (edit.status === 'landed') {
+        // The page already showed the new text while the agent was still working.
+      } else if (result.status === 'failed') {
         edit.status = 'failed';
       } else if (this.confirmedInSource(edit)) {
         edit.status = 'landed';

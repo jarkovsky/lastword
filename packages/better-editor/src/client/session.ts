@@ -1,0 +1,1391 @@
+import type { Edit, EditTarget, HubState, Resolution, TextPart, VariationRequest } from '../shared/protocol.js';
+import type { HubClient } from './api.js';
+import {
+  CLONE_ATTR,
+  HIDDEN_ATTR,
+  LOCKED_ATTR,
+  STAMP_ATTR,
+  caretOffsetIn,
+  chainOf,
+  cleanHtml,
+  cloneOf,
+  contextFor,
+  copyOf,
+  directTextNodes,
+  elementsWithStamp,
+  escapeAttribute,
+  hasFiber,
+  inUi,
+  layoutOf,
+  normalize,
+  placeCaret,
+  randomId,
+  sameChain,
+  semanticize,
+  stampFile,
+  textNodesIn,
+  textOfHtml,
+  withoutStamps,
+  wordsOf,
+  type Layout,
+} from './dom.js';
+
+/** A text node that shows an edit instead of what the framework last rendered. */
+interface Override {
+  editId: string;
+  /** What the framework rendered: the text as it is in source. */
+  truth: string;
+}
+
+/** One stretch of a text node that mixes written words with data. */
+interface Piece {
+  fixed: boolean;
+  /** The text as the framework rendered it. */
+  text: string;
+  /** The text the page showed when editing began. */
+  shown: string;
+  lock?: HTMLElement;
+}
+
+/** One text node of the block being edited, and what stands for it in the copy. */
+interface Atom {
+  original: Text;
+  truth: string;
+  shown: string;
+  /** The copy's node. Null once it has been split into pieces. */
+  copy: Text | null;
+  pristine: Text | null;
+  kind: 'fixed' | 'data' | 'mixed';
+  lock?: HTMLElement;
+  pieces?: Piece[];
+}
+
+/** A block being edited right now. The person types into `clone`; `block` is hidden and untouched. */
+export interface ActiveEdit {
+  block: HTMLElement;
+  clone: HTMLElement;
+  /** A second copy that is never shown or typed into: the block as it is in source. */
+  pristine: HTMLElement | null;
+  /** The block's runs of text. Null when the copy is free-form and becomes a block edit. */
+  runs: Atom[][] | null;
+  /** The structure of the copy when editing began. */
+  shape: string;
+  /** Set when the copy is the preview of an edit that already exists. */
+  editId?: string;
+  /** Set when the copy is a new block that does not exist in source yet. */
+  added?: boolean;
+}
+
+/** A copy that stands in for a block until the code catches up. */
+interface Preview {
+  /** The framework's block. For an added block, the block the copy was placed after. */
+  block: HTMLElement;
+  clone: HTMLElement;
+  /** For an added block: how many elements the same line of source had rendered when the copy was made. */
+  count?: number;
+}
+
+/** A block hidden because the person deleted it, and the marker left in its place. */
+interface Removal {
+  block: HTMLElement;
+  placeholder: HTMLElement;
+  /** How many elements the same line of source had rendered when the block was hidden. */
+  count: number;
+}
+
+interface Change {
+  atom: Atom;
+  after: string;
+}
+
+export interface SessionHooks {
+  /** Something visible changed: edits, statuses, or where they sit on the page. */
+  changed(): void;
+  notify(message: string): void;
+}
+
+/** Statuses in which an edit can still be retyped or thrown away without asking the agent. */
+const REPLACEABLE = new Set<Edit['status']>(['pending', 'sent', 'failed', 'mismatch']);
+const SHOWN = new Set<Edit['status']>(['pending', 'sent', 'working', 'applied']);
+/** How long the page waits for a code change to show after the agent reports it. */
+const APPLIED_GRACE_MS = 8000;
+/** How long a mirrored text may keep showing an edit after the edit landed elsewhere on the page. */
+const LANDED_GRACE_MS = 3000;
+const OPTIMISTIC_MS = 5000;
+
+/**
+ * Owns the edits on this page: starts and finishes editing, keeps the page
+ * showing every unfinished edit, and watches the framework's own updates to
+ * learn when an edit has really landed.
+ */
+export class Session {
+  state: HubState = { edits: [], variations: [], agent: { connected: false, waiting: false } };
+  active: ActiveEdit | null = null;
+  /** False until the hub has answered, and again while it cannot be reached. */
+  online = false;
+
+  private overrides = new Map<Text, Override>();
+  private previews = new Map<string, Preview>();
+  private removals = new Map<string, Removal>();
+  /** Texts elsewhere on the page that come from the same place in source as an edit. */
+  private mirrors = new Map<string, Set<Text>>();
+  private resolutions = new WeakMap<Text, Resolution>();
+  private reported = new Map<string, string>();
+  private appliedSince = new Map<string, number>();
+  private widenedAt = new Map<string, number>();
+  /** Changes made here that the hub has not echoed back yet. */
+  private optimistic = new Map<string, { edit: Edit; at: number }>();
+  private tombstones = new Map<string, number>();
+  private trial: { node: Text; shown: string } | null = null;
+  private timers = new Set<string>();
+  private tasks = new Set<Promise<unknown>>();
+  private settled = false;
+  private observer: MutationObserver;
+  private reconcileTimer: number | null = null;
+
+  constructor(
+    private readonly api: HubClient,
+    private readonly hooks: SessionHooks,
+  ) {
+    this.observer = new MutationObserver((records) => this.observed(records));
+    this.observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+    const settle = (): void => {
+      window.setTimeout(() => {
+        this.settled = true;
+        this.refresh();
+      }, 1200);
+    };
+    if (document.readyState === 'complete') settle();
+    else window.addEventListener('load', settle, { once: true });
+  }
+
+  get page(): string {
+    return location.pathname;
+  }
+
+  edit(id: string): Edit | undefined {
+    return this.state.edits.find((edit) => edit.id === id);
+  }
+
+  /** Edits made on the page that is open now. */
+  pageEdits(): Edit[] {
+    return this.state.edits.filter((edit) => edit.page === this.page);
+  }
+
+  setState(remote: HubState): void {
+    const now = Date.now();
+    const remoteIds = new Set(remote.edits.map((edit) => edit.id));
+    for (const [id, at] of this.tombstones) {
+      if (!remoteIds.has(id) || now - at > OPTIMISTIC_MS) this.tombstones.delete(id);
+    }
+    let edits = remote.edits.filter((edit) => !this.tombstones.has(edit.id));
+    for (const [id, local] of this.optimistic) {
+      const theirs = remote.edits.find((edit) => edit.id === id);
+      if ((theirs && theirs.updatedAt >= local.edit.updatedAt) || now - local.at > OPTIMISTIC_MS) {
+        this.optimistic.delete(id);
+        continue;
+      }
+      edits = edits.filter((edit) => edit.id !== id);
+      edits.push(local.edit);
+    }
+    edits.sort((a, b) => a.createdAt - b.createdAt);
+    for (const edit of edits) {
+      if (edit.status === 'applied') {
+        if (!this.appliedSince.has(edit.id)) this.appliedSince.set(edit.id, now);
+      } else {
+        this.appliedSince.delete(edit.id);
+      }
+    }
+    this.state = { ...remote, edits };
+    this.online = true;
+    this.refresh();
+  }
+
+  setOffline(): void {
+    if (!this.online) return;
+    this.online = false;
+    this.hooks.changed();
+  }
+
+  private refresh(): void {
+    this.reconcile();
+    this.hooks.changed();
+  }
+
+  // ---- Looking things up ----
+
+  /** The stamps of an element and of everything that rendered it, nearest first. */
+  private fullChain(element: Element): string[] {
+    const chain = chainOf(element);
+    const own = element.getAttribute(STAMP_ATTR);
+    return own && chain[0] !== own ? [own, ...chain] : chain;
+  }
+
+  targetOf(element: Element): EditTarget {
+    const chain = this.fullChain(element);
+    const own = element.getAttribute(STAMP_ATTR) ?? undefined;
+    return {
+      parent: own,
+      callers: own ? chain.slice(1) : chain,
+      tag: element.localName,
+      context: contextFor(element),
+    };
+  }
+
+  /** Asks the hub where each text node comes from. Answers are remembered per node. */
+  async resolve(nodes: Text[]): Promise<Map<Text, Resolution>> {
+    const unknown = nodes.filter((node) => !this.resolutions.has(node) && node.parentElement);
+    if (unknown.length) {
+      const items = unknown.map((node) => {
+        const chain = this.fullChain(node.parentElement as Element);
+        const own = (node.parentElement as Element).getAttribute(STAMP_ATTR) ?? undefined;
+        return { text: this.truthOf(node), parent: own, callers: own ? chain.slice(1) : chain };
+      });
+      try {
+        const answers = await this.api.resolve(items);
+        unknown.forEach((node, index) => this.resolutions.set(node, answers[index]));
+      } catch {
+        // Without the hub nothing is known; the nodes stay unresolved and editable.
+      }
+    }
+    const result = new Map<Text, Resolution>();
+    for (const node of nodes) {
+      const resolution = this.resolutions.get(node);
+      if (resolution) result.set(node, resolution);
+    }
+    return result;
+  }
+
+  /** What is already known about a text node, without asking. */
+  known(node: Text): Resolution | undefined {
+    return this.resolutions.get(node);
+  }
+
+  /** The text the framework last rendered into a node, whatever the page shows now. */
+  truthOf(node: Text): string {
+    if (this.trial?.node === node && !this.overrides.has(node)) return this.trial.shown;
+    return this.overrides.get(node)?.truth ?? node.data;
+  }
+
+  /** The edit a text node is showing, if any. */
+  editOn(node: Text): Edit | undefined {
+    const override = this.overrides.get(node);
+    return override ? this.edit(override.editId) : undefined;
+  }
+
+  /** An edit the agent has in hand that touches a block. Such a block cannot be edited until the agent is done. */
+  busy(block: HTMLElement): Edit | null {
+    const inHand = (id: string): Edit | null => {
+      const edit = this.edit(id);
+      return edit && (edit.status === 'working' || edit.status === 'applied') ? edit : null;
+    };
+    for (const [node, override] of this.overrides) {
+      if (block.contains(node) && inHand(override.editId)) return inHand(override.editId);
+    }
+    for (const [id, preview] of this.previews) {
+      if ((preview.clone === block || preview.clone.contains(block)) && inHand(id)) return inHand(id);
+    }
+    return null;
+  }
+
+  /** How many other texts on the page are fed by the same place in source as this one, as far as the page can tell. */
+  shared(node: Text): number {
+    const parent = node.parentElement;
+    const own = parent?.getAttribute(STAMP_ATTR);
+    if (!parent || !own) return 0;
+    const chain = this.fullChain(parent);
+    const text = normalize(this.truthOf(node));
+    let count = 0;
+    for (const element of elementsWithStamp(own)) {
+      if (!sameChain(this.fullChain(element), chain)) continue;
+      for (const other of directTextNodes(element)) {
+        if (other !== node && normalize(this.truthOf(other)) === text) count++;
+      }
+    }
+    return count;
+  }
+
+  /** Whether everything in a block is data, so there is nothing to retype. */
+  async isAllData(block: HTMLElement): Promise<boolean> {
+    if (cloneOf(block)) return false;
+    const nodes = textNodesIn(block).filter((node) => !cloneOf(node));
+    if (!nodes.length) return false;
+    const resolutions = await this.resolve(nodes);
+    return nodes.every((node) => resolutions.get(node)?.kind === 'data');
+  }
+
+  /** Where an edit's elements may be, from the stamps it was made with. `loose` means the stamps no longer match. */
+  private elementsFor(edit: Edit): { elements: HTMLElement[]; loose: boolean } {
+    const { parent, callers, tag } = edit.target;
+    if (!parent) return { elements: [], loose: true };
+    const wanted = [parent, ...callers];
+    const stamped = elementsWithStamp(parent);
+    const exact = stamped.filter((element) => sameChain(this.fullChain(element), wanted));
+    if (exact.length) return { elements: exact, loose: false };
+    if (stamped.length) return { elements: stamped, loose: false };
+    // The code changed and lines moved. Look at every element of the same kind from the same file.
+    let elements: HTMLElement[] = [];
+    try {
+      const selector = `${tag}[${STAMP_ATTR}^="${escapeAttribute(stampFile(parent))}:"]`;
+      elements = [...document.querySelectorAll<HTMLElement>(selector)].filter((element) => !cloneOf(element));
+    } catch {
+      // An unusual tag name; nothing to find.
+    }
+    return { elements, loose: true };
+  }
+
+  /** The framework's text nodes an edit applies to: every place on the page fed by the same source. */
+  private locate(edit: Edit): Text[] {
+    const before = normalize(edit.before);
+    const after = normalize(edit.after);
+    const nodes = new Set<Text>();
+    const fits = (node: Text): boolean => {
+      const override = this.overrides.get(node);
+      if (override) return override.editId === edit.id;
+      const shown = normalize(node.data);
+      return shown === before || shown === after;
+    };
+    for (const [node, override] of this.overrides) {
+      if (override.editId === edit.id && node.isConnected) nodes.add(node);
+    }
+    for (const element of this.elementsFor(edit).elements) {
+      for (const node of directTextNodes(element)) if (fits(node)) nodes.add(node);
+    }
+    for (const node of this.mirrors.get(edit.id) ?? []) {
+      if (node.isConnected && fits(node)) nodes.add(node);
+    }
+    return [...nodes];
+  }
+
+  /** How many places on this page an edit changes. */
+  places(edit: Edit): number {
+    if (edit.kind !== 'text' || edit.page !== this.page) return 1;
+    return Math.max(1, this.locate(edit).length);
+  }
+
+  /** The elements an edit's indicator should sit on. */
+  anchors(edit: Edit): (HTMLElement | Text)[] {
+    if (edit.page !== this.page) return [];
+    const preview = this.previews.get(edit.id);
+    if (preview?.clone.isConnected) return [preview.clone];
+    const removal = this.removals.get(edit.id);
+    if (removal?.placeholder.isConnected) return [removal.placeholder];
+    if (edit.kind === 'text') {
+      return this.locate(edit).filter((node) => !node.parentElement?.closest(`[${HIDDEN_ATTR}]`));
+    }
+    const block = this.findBlock(edit);
+    return block ? [block] : [];
+  }
+
+  /** The framework's block a block-level edit or a note points at. */
+  private findBlock(edit: Edit): HTMLElement | null {
+    const { elements, loose } = this.elementsFor(edit);
+    if (!elements.length) return null;
+    const wanted =
+      edit.kind === 'add'
+        ? [textOfHtml(edit.beforeHtml ?? '')]
+        : [normalize(edit.before), normalize(edit.after)].filter(Boolean);
+    const matches = (element: HTMLElement): boolean => {
+      const text = normalize(this.truthText(element));
+      return wanted.includes(edit.kind === 'note' ? text.slice(0, 400) : text);
+    };
+    const match = elements.find(matches);
+    if (match) return match;
+    return !loose && elements.length === 1 ? elements[0] : null;
+  }
+
+  /** The words of a block as the framework rendered them. */
+  private truthText(block: Element): string {
+    return wordsOf(
+      block,
+      (node) => this.truthOf(node),
+      (element) => element.hasAttribute(CLONE_ATTR),
+    );
+  }
+
+  /** The markup of a block as the framework rendered it. */
+  private truthHtml(block: HTMLElement): string {
+    const copy = copyOf(block);
+    const originals = layoutOf(block).runs.flat();
+    const copies = layoutOf(copy).runs.flat();
+    originals.forEach((node, index) => {
+      const twin = copies[index];
+      if (node instanceof Text && twin instanceof Text) twin.data = this.truthOf(node);
+    });
+    return cleanHtml(copy);
+  }
+
+  private previewOf(element: HTMLElement): [string, Preview] | null {
+    const clone = cloneOf(element);
+    for (const entry of this.previews) {
+      if (entry[1].clone === element || (clone && entry[1].clone === clone)) return entry;
+    }
+    return null;
+  }
+
+  // ---- Editing ----
+
+  /**
+   * Starts editing a block. The person types into a copy placed right after the
+   * block, so the framework's own nodes are never touched by the browser's editing.
+   */
+  begin(block: HTMLElement): ActiveEdit {
+    if (this.active) this.commit();
+    this.tryOn(null);
+
+    // A block that already shows a preview is edited further in that same copy.
+    const existing = this.previewOf(block);
+    if (existing) {
+      const [editId, preview] = existing;
+      preview.clone.contentEditable = 'true';
+      const added = this.edit(editId)?.kind === 'add';
+      this.active = { block: preview.block, clone: preview.clone, pristine: null, runs: null, shape: '', editId, added };
+      return this.active;
+    }
+
+    const clone = copyOf(block);
+    const pristine = clone.cloneNode(true) as HTMLElement;
+    const original = layoutOf(block);
+    const copy = layoutOf(clone);
+    const clean = layoutOf(pristine);
+    const aligned =
+      original.runs.length === copy.runs.length && original.runs.every((run, i) => run.length === copy.runs[i].length);
+    let runs: Atom[][] | null = null;
+    if (aligned) {
+      runs = [];
+      original.runs.forEach((run, i) => {
+        if (!original.visible[i]) return;
+        runs?.push(
+          run.map((node, j): Atom => {
+            const text = node as Text;
+            const truth = this.truthOf(text);
+            const twin = clean.runs[i][j] as Text;
+            twin.data = truth;
+            return { original: text, truth, shown: text.data, copy: copy.runs[i][j] as Text, pristine: twin, kind: 'fixed' };
+          }),
+        );
+      });
+    }
+
+    block.after(clone);
+    block.setAttribute(HIDDEN_ATTR, '');
+    clone.contentEditable = 'true';
+    clone.spellcheck = false;
+
+    this.active = { block, clone, pristine, runs, shape: copy.shape };
+    void this.lockData(this.active);
+    return this.active;
+  }
+
+  /** Makes the data inside the copy impossible to type into. */
+  private async lockData(active: ActiveEdit): Promise<void> {
+    if (!active.runs) return;
+    const atoms = active.runs.flat().filter((atom) => normalize(atom.truth));
+    const resolutions = await this.resolve(atoms.map((atom) => atom.original));
+    if (this.active !== active) return;
+    const caret = caretOffsetIn(active.clone);
+    let locked = false;
+    for (const atom of atoms) {
+      const resolution = resolutions.get(atom.original);
+      if (!resolution || !atom.copy?.isConnected) continue;
+      if (resolution.kind === 'data') {
+        lockWhole(atom, 'data');
+        locked = true;
+      } else if (resolution.kind === 'mixed') {
+        if (!lockParts(atom, resolution.parts)) lockWhole(atom, 'mixed');
+        locked = true;
+      }
+    }
+    if (!locked) return;
+    if (caret !== null) placeCaret(active.clone, caret);
+    this.hooks.changed();
+  }
+
+  cancel(): void {
+    const active = this.active;
+    if (!active) return;
+    this.active = null;
+    if (active.editId) {
+      // The copy is an existing preview: put its saved content back.
+      const edit = this.edit(active.editId);
+      if (edit?.afterHtml) fillPreview(active.clone, edit.afterHtml);
+      active.clone.contentEditable = 'false';
+    } else {
+      active.clone.remove();
+      active.block.removeAttribute(HIDDEN_ATTR);
+    }
+    this.observer.takeRecords();
+    this.hooks.changed();
+  }
+
+  /** Finishes editing and turns what changed into edits. */
+  commit(): void {
+    const active = this.active;
+    if (!active) return;
+    this.active = null;
+    semanticize(active.clone);
+
+    if (active.editId) {
+      this.commitPreview(active);
+    } else {
+      const layout = layoutOf(active.clone);
+      const changes = layout.shape === active.shape ? textChanges(active, layout) : null;
+      if (changes) this.commitText(active, changes);
+      else this.commitBlock(active);
+    }
+    this.refresh();
+  }
+
+  /** The structure is unchanged: each retyped text becomes its own edit. */
+  private commitText(active: ActiveEdit, changes: Change[]): void {
+    active.clone.remove();
+    active.block.removeAttribute(HIDDEN_ATTR);
+    for (const change of changes) this.setTextEdit(change.atom.original, change.after);
+  }
+
+  /** The structure changed: the whole block becomes one edit, shown by the copy. */
+  private commitBlock(active: ActiveEdit): void {
+    const beforeHtml = active.pristine ? cleanHtml(active.pristine) : this.truthHtml(active.block);
+    const afterHtml = cleanHtml(active.clone);
+    const restore = (): void => {
+      active.clone.remove();
+      active.block.removeAttribute(HIDDEN_ATTR);
+    };
+    if (afterHtml === beforeHtml) {
+      restore();
+      return;
+    }
+    if (!normalize(wordsOf(active.clone)) && normalize(this.truthText(active.block))) {
+      // Every word was removed: that is a deletion.
+      restore();
+      this.deleteBlock(active.block);
+      return;
+    }
+    this.dropTextEditsIn(active.block);
+    unlock(active.clone);
+    active.clone.contentEditable = 'false';
+    const now = Date.now();
+    const edit: Edit = {
+      id: randomId(),
+      kind: 'block',
+      page: this.page,
+      target: this.targetOf(active.block),
+      before: normalize(this.truthText(active.block)),
+      after: normalize(wordsOf(active.clone)),
+      beforeHtml,
+      afterHtml,
+      reach: 0,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.previews.set(edit.id, { block: active.block, clone: active.clone });
+    this.putEdit(edit);
+    this.save(edit);
+  }
+
+  /** The copy belonged to an edit that already exists: update that edit. */
+  private commitPreview(active: ActiveEdit): void {
+    const edit = active.editId ? this.edit(active.editId) : undefined;
+    active.clone.contentEditable = 'false';
+    if (!edit) return;
+    const afterHtml = cleanHtml(active.clone);
+    const after = normalize(wordsOf(active.clone));
+    if ((edit.kind === 'add' && !after) || (edit.kind === 'block' && afterHtml === edit.beforeHtml)) {
+      this.discard(edit.id);
+      return;
+    }
+    if (afterHtml === edit.afterHtml) return;
+    const updated: Edit = { ...edit, after, afterHtml, status: 'pending', result: undefined, updatedAt: Date.now() };
+    this.putEdit(updated);
+    this.save(updated);
+  }
+
+  /** Records that one text should read differently, and shows it wherever that text appears. */
+  private setTextEdit(node: Text, typed: string): void {
+    const parent = node.parentElement;
+    if (!parent) return;
+    const truth = this.truthOf(node);
+    const existing = this.overrides.get(node);
+    const previous = existing ? this.edit(existing.editId) : undefined;
+
+    if (normalize(typed) === normalize(truth)) {
+      // Typed back to what the code says: there is nothing left to change.
+      if (existing) this.discard(existing.editId);
+      return;
+    }
+    // A new edit replaces an earlier one on the same text that did not work out.
+    for (const other of this.pageEdits()) {
+      if (other.kind !== 'text' || (other.status !== 'failed' && other.status !== 'mismatch')) continue;
+      if (this.locate(other).includes(node)) this.discard(other.id);
+    }
+
+    const reuse = previous && REPLACEABLE.has(previous.status) ? previous : undefined;
+    if (existing && !reuse) this.release(existing.editId, true);
+    const resolution = this.resolutions.get(node);
+    const now = Date.now();
+    const edit: Edit = {
+      id: reuse?.id ?? randomId(),
+      kind: 'text',
+      page: this.page,
+      target: this.targetOf(parent),
+      before: truth,
+      after: keepEdgeSpace(truth, typed),
+      resolution: resolution?.kind === 'data' ? undefined : resolution,
+      reach: 0,
+      status: 'pending',
+      createdAt: reuse?.createdAt ?? now,
+      updatedAt: now,
+    };
+    this.putEdit(edit);
+
+    this.flush();
+    this.overrides.set(node, { editId: edit.id, truth });
+    if (this.trial?.node === node) this.trial = null;
+    node.data = edit.after;
+    this.observer.takeRecords();
+    edit.reach = Math.max(0, this.applyText(edit) - 1);
+    this.track(this.finishTextEdit(edit, node));
+  }
+
+  private async finishTextEdit(edit: Edit, node: Text): Promise<void> {
+    if (!edit.resolution) {
+      try {
+        const [resolution] = await this.api.resolve([
+          { text: edit.before, parent: edit.target.parent, callers: edit.target.callers },
+        ]);
+        if (resolution.kind !== 'data') edit.resolution = resolution;
+        this.resolutions.set(node, resolution);
+      } catch {
+        // Saved without a resolution; the agent will search.
+      }
+    }
+    await this.widen(edit, true);
+    if (this.edit(edit.id) !== edit) return;
+    edit.reach = Math.max(0, this.applyText(edit) - 1);
+    this.save(edit);
+    this.hooks.changed();
+  }
+
+  /**
+   * Looks for the same text elsewhere on the page and checks whether it comes from
+   * the same place in source. If so, those places change with the edit.
+   */
+  private async widen(edit: Edit, force = false): Promise<void> {
+    const source = edit.resolution?.kind === 'literal' ? edit.resolution.source : null;
+    if (!source) return;
+    const now = Date.now();
+    if (!force && now - (this.widenedAt.get(edit.id) ?? 0) < 2000) return;
+    this.widenedAt.set(edit.id, now);
+
+    const before = normalize(edit.before);
+    const known = new Set(this.locate(edit));
+    const candidates = textNodesIn(document.body).filter(
+      (node) => !known.has(node) && !this.overrides.has(node) && !inUi(node) && !cloneOf(node) && normalize(node.data) === before,
+    );
+    if (!candidates.length) return;
+    const resolutions = await this.resolve(candidates);
+    const mirrors = this.mirrors.get(edit.id) ?? new Set<Text>();
+    let found = false;
+    for (const node of candidates) {
+      const resolution = resolutions.get(node);
+      if (resolution?.kind !== 'literal') continue;
+      if (resolution.source.file !== source.file || resolution.source.start !== source.start) continue;
+      mirrors.add(node);
+      found = true;
+    }
+    if (!found) return;
+    this.mirrors.set(edit.id, mirrors);
+    if (!force) this.refresh();
+  }
+
+  // ---- Block actions ----
+
+  /** Removes a block from the page and asks for it to be removed from the code. */
+  deleteBlock(block: HTMLElement): void {
+    if (this.active) this.commit();
+    const preview = this.previewOf(block);
+    if (preview) {
+      // Deleting a preview: an added block simply goes away; a changed block is deleted as it is in source.
+      const [editId, { block: original }] = preview;
+      const added = this.edit(editId)?.kind === 'add';
+      this.discard(editId);
+      if (added) return;
+      block = original;
+    }
+    this.dropTextEditsIn(block);
+    const now = Date.now();
+    const edit: Edit = {
+      id: randomId(),
+      kind: 'delete',
+      page: this.page,
+      target: this.targetOf(block),
+      before: normalize(this.truthText(block)),
+      after: '',
+      beforeHtml: this.truthHtml(block),
+      afterHtml: '',
+      reach: 0,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.putEdit(edit);
+    this.hide(edit, block);
+    this.save(edit);
+    this.observer.takeRecords();
+    this.hooks.changed();
+  }
+
+  /**
+   * Throws away text edits that only live inside a block that is being replaced
+   * or removed. An edit that also shows somewhere else on the page stays.
+   */
+  private dropTextEditsIn(block: HTMLElement): void {
+    const ids = new Set<string>();
+    for (const [node, override] of this.overrides) if (block.contains(node)) ids.add(override.editId);
+    for (const id of ids) {
+      const elsewhere = [...this.overrides].some(([node, override]) => override.editId === id && !block.contains(node));
+      const edit = this.edit(id);
+      if (!elsewhere && edit && REPLACEABLE.has(edit.status)) this.discard(id);
+    }
+  }
+
+  /** Adds a copy of a block right after it and starts editing the copy. */
+  duplicateBlock(block: HTMLElement): ActiveEdit {
+    if (this.active) this.commit();
+    const preview = this.previewOf(block);
+    const source = preview ? preview[1].block : block;
+    // The new block goes after whatever the page shows for the block it was made from.
+    const standIn = [...this.previews.values()].find(
+      (other) => other.block === source && other.clone.getAttribute(CLONE_ATTR) !== 'added',
+    );
+    const after = preview ? preview[1].clone : (standIn?.clone ?? block);
+    const clone = copyOf(block, 'added');
+    unlock(clone);
+    after.after(clone);
+
+    const now = Date.now();
+    const edit: Edit = {
+      id: randomId(),
+      kind: 'add',
+      page: this.page,
+      target: this.targetOf(source),
+      before: '',
+      after: normalize(wordsOf(clone)),
+      beforeHtml: this.truthHtml(source),
+      afterHtml: cleanHtml(clone),
+      reach: 0,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.previews.set(edit.id, { block: source, clone, count: instancesOf(source) });
+    this.putEdit(edit);
+    this.save(edit);
+
+    clone.contentEditable = 'true';
+    this.active = { block: source, clone, pristine: null, runs: null, shape: '', editId: edit.id, added: true };
+    this.observer.takeRecords();
+    this.hooks.changed();
+    return this.active;
+  }
+
+  /** Pins a request in words to a block, or rewords one that is already there. */
+  setNote(block: HTMLElement, note: string, existingId?: string): void {
+    const previous = existingId ? this.edit(existingId) : undefined;
+    const target = this.previewOf(block)?.[1].block ?? block;
+    const now = Date.now();
+    const edit: Edit = {
+      id: previous?.id ?? randomId(),
+      kind: 'note',
+      page: this.page,
+      target: previous?.target ?? this.targetOf(target),
+      before: previous?.before ?? normalize(this.truthText(target)).slice(0, 400),
+      after: '',
+      note,
+      reach: 0,
+      status: 'pending',
+      createdAt: previous?.createdAt ?? now,
+      updatedAt: now,
+    };
+    this.putEdit(edit);
+    this.save(edit);
+    this.hooks.changed();
+  }
+
+  /** Replaces the words of one text with a suggestion, as an edit waiting to be sent. */
+  applySuggestion(node: Text, text: string): void {
+    this.tryOn(null);
+    if (!node.isConnected) return;
+    this.setTextEdit(node, text);
+    this.refresh();
+  }
+
+  /** Shows a text in place without recording anything, to try a suggestion on. Null puts the page back. */
+  tryOn(node: Text | null, text?: string): void {
+    if (!this.trial && !node) return;
+    this.flush();
+    if (this.trial && this.trial.node !== node) {
+      if (this.trial.node.isConnected) this.trial.node.data = this.trial.shown;
+      this.trial = null;
+    }
+    if (node && text !== undefined) {
+      if (!this.trial) this.trial = { node, shown: node.data };
+      node.data = text;
+    }
+    this.observer.takeRecords();
+  }
+
+  // ---- Sending and undoing ----
+
+  async send(): Promise<void> {
+    if (this.active) this.commit();
+    // Edits made a moment ago may still be on their way to the hub.
+    while (this.tasks.size) await Promise.allSettled([...this.tasks]);
+    const pending = this.state.edits.filter((edit) => edit.status === 'pending');
+    if (!pending.length) return;
+    for (const edit of pending) this.putEdit({ ...edit, status: 'sent', updatedAt: Date.now() });
+    this.hooks.changed();
+    try {
+      await this.api.send(pending.map((edit) => edit.id));
+    } catch {
+      this.hooks.notify('Could not send. Is the dev server still running?');
+    }
+  }
+
+  /** Throws an edit away and puts the page back. */
+  discard(id: string): void {
+    this.dropEdit(id);
+    this.release(id, true);
+    void this.api.deleteEdit(id).catch(() => undefined);
+    this.hooks.changed();
+  }
+
+  /** Clears finished edits from the page. The code is not touched. */
+  dismiss(ids: string[]): void {
+    for (const id of ids) {
+      this.dropEdit(id);
+      this.release(id, false);
+    }
+    void this.api.dismiss(ids).catch(() => undefined);
+    this.hooks.changed();
+  }
+
+  /** Sends an edit again after it failed. */
+  async retry(id: string): Promise<void> {
+    const edit = this.edit(id);
+    if (!edit) return;
+    this.reported.delete(id);
+    this.putEdit({ ...edit, status: 'sent', result: undefined, updatedAt: Date.now() });
+    this.refresh();
+    await this.api.send([id]).catch(() => this.hooks.notify('Could not send. Is the dev server still running?'));
+  }
+
+  /** Asks the agent to put back what an edit replaced. */
+  async revert(id: string): Promise<void> {
+    await this.api
+      .revert(id, randomId())
+      .catch(() => this.hooks.notify('Could not revert. Is the dev server still running?'));
+  }
+
+  requestVariations(request: VariationRequest): Promise<VariationRequest> {
+    return this.api.requestVariations(request);
+  }
+
+  cancelVariations(id: string): void {
+    void this.api.cancelVariations(id).catch(() => undefined);
+  }
+
+  // ---- Keeping the page in step ----
+
+  private save(edit: Edit): void {
+    this.track(
+      this.api.saveEdit(edit).catch(() => this.hooks.notify('Could not save the edit. Is the dev server still running?')),
+    );
+  }
+
+  /** Remembers work that has to reach the hub before a send makes sense. */
+  private track(task: Promise<unknown>): void {
+    this.tasks.add(task);
+    void task.finally(() => this.tasks.delete(task));
+  }
+
+  private putEdit(edit: Edit): void {
+    this.optimistic.set(edit.id, { edit, at: Date.now() });
+    this.tombstones.delete(edit.id);
+    this.state = { ...this.state, edits: [...this.state.edits.filter((other) => other.id !== edit.id), edit] };
+  }
+
+  private dropEdit(id: string): void {
+    this.optimistic.delete(id);
+    this.tombstones.set(id, Date.now());
+    this.state = { ...this.state, edits: this.state.edits.filter((edit) => edit.id !== id) };
+  }
+
+  /** Stops showing an edit. With `restore`, texts go back to what the framework rendered. */
+  private release(id: string, restore: boolean): void {
+    this.flush();
+    for (const [node, override] of this.overrides) {
+      if (override.editId !== id) continue;
+      if (restore && node.isConnected) node.data = override.truth;
+      this.overrides.delete(node);
+    }
+    const preview = this.previews.get(id);
+    if (preview) {
+      preview.clone.remove();
+      this.previews.delete(id);
+      const stillCovered =
+        [...this.previews.values()].some((other) => other.block === preview.block && other.clone.getAttribute(CLONE_ATTR) !== 'added') ||
+        [...this.removals.values()].some((removal) => removal.block === preview.block);
+      if (!stillCovered) preview.block.removeAttribute(HIDDEN_ATTR);
+    }
+    const removal = this.removals.get(id);
+    if (removal) {
+      removal.placeholder.remove();
+      removal.block.removeAttribute(HIDDEN_ATTR);
+      this.removals.delete(id);
+    }
+    this.mirrors.delete(id);
+    this.reported.delete(id);
+    this.observer.takeRecords();
+  }
+
+  /** Whether an element's text can be changed without getting in the framework's way. */
+  private ready(element: Element | null): boolean {
+    return !!element && (this.settled || hasFiber(element));
+  }
+
+  /** Shows a text edit in every place fed by the same source. Returns how many places. */
+  private applyText(edit: Edit): number {
+    const nodes = this.locate(edit);
+    this.flush();
+    const before = normalize(edit.before);
+    let count = 0;
+    for (const node of nodes) {
+      const override = this.overrides.get(node);
+      if (override) {
+        if (node.data !== edit.after) node.data = edit.after;
+        count++;
+      } else if (normalize(node.data) === before && this.ready(node.parentElement)) {
+        this.overrides.set(node, { editId: edit.id, truth: node.data });
+        node.data = edit.after;
+        count++;
+      }
+    }
+    this.observer.takeRecords();
+    return count;
+  }
+
+  private hide(edit: Edit, block: HTMLElement): void {
+    const placeholder = document.createElement('span');
+    placeholder.setAttribute(CLONE_ATTR, 'deleted');
+    placeholder.style.cssText = 'display:block;height:0;overflow:visible;';
+    block.setAttribute(HIDDEN_ATTR, '');
+    block.after(placeholder);
+    this.removals.set(edit.id, { block, placeholder, count: instancesOf(block) });
+  }
+
+  /** Handles framework updates that were queued before the editor writes to the page itself. */
+  private flush(): void {
+    const records = this.observer.takeRecords();
+    if (records.length) this.observed(records);
+  }
+
+  private observed(records: MutationRecord[]): void {
+    let foreign = false;
+    for (const record of records) {
+      if (inUi(record.target)) continue;
+      if (cloneOf(record.target)) continue;
+      foreign = true;
+      if (record.type !== 'characterData') continue;
+      const node = record.target as Text;
+      if (this.trial?.node === node) this.trial = null;
+      const override = this.overrides.get(node);
+      if (!override) continue;
+      // The framework wrote to a text the editor had changed: the page now shows what the code says.
+      this.overrides.delete(node);
+      this.resolutions.delete(node);
+      this.report(override.editId, node.data);
+    }
+    if (foreign) this.scheduleReconcile();
+  }
+
+  private scheduleReconcile(): void {
+    if (this.reconcileTimer !== null) return;
+    this.reconcileTimer = window.setTimeout(() => {
+      this.reconcileTimer = null;
+      this.refresh();
+    }, 60);
+  }
+
+  /** Runs `reconcile` once after a delay, however often it is asked for under the same key. */
+  private later(key: string, ms: number): void {
+    if (this.timers.has(key)) return;
+    this.timers.add(key);
+    window.setTimeout(() => {
+      this.timers.delete(key);
+      this.refresh();
+    }, Math.max(50, ms));
+  }
+
+  /** Tells the hub what the page really shows for an edit, once per distinct answer. */
+  private report(id: string, shows: string): void {
+    const edit = this.edit(id);
+    if (!edit || edit.status === 'pending' || edit.status === 'sent') return;
+    const key = `${edit.status}:${shows}`;
+    if (this.reported.get(id) === key) return;
+    this.reported.set(id, key);
+    void this.api.observe(id, shows).catch(() => undefined);
+  }
+
+  /**
+   * Brings the page in line with the edits: shows the unfinished ones, removes
+   * what is finished or gone, and reports what the page shows for the ones an agent has applied.
+   */
+  reconcile(): void {
+    if (this.active) return;
+    const known = new Set(this.state.edits.map((edit) => edit.id));
+
+    for (const [node, override] of [...this.overrides]) {
+      if (!node.isConnected) this.overrides.delete(node);
+      else if (!known.has(override.editId)) this.release(override.editId, true);
+    }
+    for (const id of [...this.previews.keys(), ...this.removals.keys()]) {
+      if (!known.has(id)) this.release(id, false);
+    }
+
+    for (const edit of this.pageEdits()) {
+      if (edit.kind === 'text') this.reconcileText(edit);
+      else if (edit.kind === 'block') this.reconcileBlock(edit);
+      else if (edit.kind === 'delete') this.reconcileDelete(edit);
+      else if (edit.kind === 'add') this.reconcileAdd(edit);
+    }
+    this.observer.takeRecords();
+  }
+
+  /** True once the agent has said "done" for long enough that the page should have caught up. */
+  private overdue(edit: Edit): boolean {
+    if (edit.status !== 'applied') return false;
+    const since = this.appliedSince.get(edit.id) ?? Date.now();
+    const left = APPLIED_GRACE_MS - (Date.now() - since);
+    if (left <= 0) return true;
+    this.later(`applied:${edit.id}`, left + 50);
+    return false;
+  }
+
+  private reconcileText(edit: Edit): void {
+    if (edit.status === 'failed' || edit.status === 'mismatch') {
+      this.release(edit.id, true);
+      return;
+    }
+    if (SHOWN.has(edit.status)) {
+      const shown = this.applyText(edit);
+      void this.widen(edit);
+      if (edit.status === 'pending' || edit.status === 'sent') return;
+      // An agent has it or says it is done. A text that reads the new way by itself is the proof.
+      const after = normalize(edit.after);
+      for (const node of this.locate(edit)) {
+        if (!this.overrides.has(node) && normalize(node.data) === after) this.report(edit.id, node.data);
+      }
+      if (shown > 0 && this.overdue(edit)) {
+        // The agent said it is done, but the framework never rendered the new text.
+        this.release(edit.id, true);
+        this.report(edit.id, edit.before);
+      }
+      return;
+    }
+    // Landed. Texts the framework has not rewritten are still showing the edit by hand.
+    const held = [...this.overrides.values()].some((override) => override.editId === edit.id);
+    if (!held || edit.confirmedBy !== 'page') return;
+    const left = LANDED_GRACE_MS - (Date.now() - edit.updatedAt);
+    if (left <= 0) this.release(edit.id, true);
+    else this.later(`landed:${edit.id}`, left + 50);
+  }
+
+  private reconcileBlock(edit: Edit): void {
+    const preview = this.previews.get(edit.id);
+    if (!SHOWN.has(edit.status)) {
+      if (preview) this.release(edit.id, false);
+      return;
+    }
+    const block = preview?.block.isConnected ? preview.block : this.findBlock(edit);
+    if (!block) {
+      if (preview) this.release(edit.id, false);
+      return;
+    }
+    const inHand = edit.status === 'working' || edit.status === 'applied';
+    const text = normalize(this.truthText(block));
+    const changed = withoutStamps(this.truthHtml(block)) !== withoutStamps(edit.beforeHtml ?? '');
+    if (inHand && changed && text === normalize(edit.after)) {
+      this.release(edit.id, false);
+      this.report(edit.id, text);
+      return;
+    }
+    if (!preview || !preview.clone.isConnected || preview.block !== block) {
+      if (preview) this.release(edit.id, false);
+      const clone = copyOf(block);
+      fillPreview(clone, edit.afterHtml ?? '');
+      block.after(clone);
+      block.setAttribute(HIDDEN_ATTR, '');
+      this.previews.set(edit.id, { block, clone });
+    }
+    if (this.overdue(edit)) {
+      this.release(edit.id, false);
+      this.report(edit.id, text);
+    }
+  }
+
+  private reconcileDelete(edit: Edit): void {
+    const removal = this.removals.get(edit.id);
+    if (!SHOWN.has(edit.status)) {
+      if (removal) this.release(edit.id, false);
+      return;
+    }
+    // The hidden block is gone when the framework took it out, or took out another
+    // element from the same line of source and moved the words along.
+    const held = removal?.block.isConnected ? removal : null;
+    const fewer = !!held && instancesOf(held.block) < held.count;
+    const block = held ? (fewer ? null : held.block) : this.findBlock(edit);
+    const inHand = edit.status === 'working' || edit.status === 'applied';
+    if (!block) {
+      if (removal) this.release(edit.id, false);
+      if (inHand) this.report(edit.id, '');
+      return;
+    }
+    if (!removal || !removal.placeholder.isConnected || removal.block !== block) {
+      if (removal) this.release(edit.id, false);
+      this.hide(edit, block);
+    }
+    if (this.overdue(edit)) {
+      this.release(edit.id, false);
+      this.report(edit.id, edit.before);
+    }
+  }
+
+  private reconcileAdd(edit: Edit): void {
+    const preview = this.previews.get(edit.id);
+    if (!SHOWN.has(edit.status)) {
+      if (preview) this.release(edit.id, false);
+      return;
+    }
+    const block = preview?.block.isConnected ? preview.block : this.findBlock(edit);
+    if (!block?.parentElement) {
+      if (preview) this.release(edit.id, false);
+      return;
+    }
+    // The new block has landed when a real neighbour carries its words, or when
+    // the line of source that rendered the original now renders one more element.
+    const after = normalize(edit.after);
+    const inHand = edit.status === 'working' || edit.status === 'applied';
+    const real = [...block.parentElement.children].some(
+      (sibling) => !sibling.hasAttribute(CLONE_ATTR) && sibling !== block && normalize(this.truthText(sibling)) === after,
+    );
+    const grew = preview?.count !== undefined && instancesOf(block) > preview.count;
+    if (inHand && (real || grew)) {
+      this.release(edit.id, false);
+      this.report(edit.id, edit.after);
+      return;
+    }
+    if (!preview || !preview.clone.isConnected) {
+      if (preview) this.release(edit.id, false);
+      const clone = copyOf(block, 'added');
+      fillPreview(clone, edit.afterHtml ?? '');
+      block.after(clone);
+      this.previews.set(edit.id, { block, clone, count: instancesOf(block) });
+    }
+    if (this.overdue(edit)) {
+      this.release(edit.id, false);
+      this.report(edit.id, '');
+    }
+  }
+}
+
+/** How many elements on the page were rendered by the same line of source as this one. */
+function instancesOf(element: HTMLElement): number {
+  const stamp = element.getAttribute(STAMP_ATTR);
+  return stamp ? elementsWithStamp(stamp).length : 1;
+}
+
+function makeLock(kind: 'data' | 'mixed'): HTMLElement {
+  const lock = document.createElement('span');
+  lock.setAttribute(LOCKED_ATTR, kind);
+  lock.contentEditable = 'false';
+  return lock;
+}
+
+/** Wraps a whole text of the copy so it cannot be typed into. */
+function lockWhole(atom: Atom, kind: 'data' | 'mixed'): void {
+  const wrap = (text: Text): HTMLElement => {
+    const lock = makeLock(kind);
+    text.replaceWith(lock);
+    lock.append(text);
+    return lock;
+  };
+  if (!atom.copy) return;
+  if (atom.copy.data !== atom.shown) atom.copy.data = atom.shown;
+  atom.lock = wrap(atom.copy);
+  if (atom.pristine) wrap(atom.pristine);
+  atom.kind = 'data';
+}
+
+/**
+ * Splits a text of the copy into the words that are written in the code, which
+ * stay editable, and the data between them, which is locked. Returns false when
+ * the parts do not add up to the text.
+ */
+function lockParts(atom: Atom, parts: TextPart[]): boolean {
+  if (!atom.copy) return false;
+  const trimmed = atom.truth.trim();
+  if (parts.map((part) => part.text).join('') !== trimmed || !parts.some((part) => part.fixed)) return false;
+  const lead = atom.truth.slice(0, atom.truth.indexOf(trimmed));
+  const trail = atom.truth.slice(lead.length + trimmed.length);
+  const pieces = parts.map((part) => ({ ...part }));
+  if (lead) {
+    if (pieces[0].fixed) pieces[0].text = lead + pieces[0].text;
+    else pieces.unshift({ text: lead, fixed: true });
+  }
+  if (trail) {
+    const last = pieces[pieces.length - 1];
+    if (last.fixed) last.text += trail;
+    else pieces.push({ text: trail, fixed: true });
+  }
+
+  const shown = atom.shown === atom.truth ? pieces.map((piece) => piece.text) : splitByData(atom.shown, pieces);
+  if (!shown) return false;
+
+  const build = (target: Text, texts: string[]): (HTMLElement | undefined)[] => {
+    const nodes: Node[] = [];
+    const locks = pieces.map((piece, index) => {
+      if (piece.fixed) {
+        nodes.push(document.createTextNode(texts[index]));
+        return undefined;
+      }
+      const lock = makeLock('data');
+      lock.textContent = piece.text;
+      nodes.push(lock);
+      return lock;
+    });
+    target.replaceWith(...nodes);
+    return locks;
+  };
+  const locks = build(atom.copy, shown);
+  if (atom.pristine) build(atom.pristine, pieces.map((piece) => piece.text));
+  atom.pieces = pieces.map((piece, index) => ({ fixed: piece.fixed, text: piece.text, shown: shown[index], lock: locks[index] }));
+  atom.copy = null;
+  atom.pristine = null;
+  atom.kind = 'mixed';
+  return true;
+}
+
+/** Finds what each piece of a mixed text shows now, given that the data in it has not changed. */
+function splitByData(shown: string, pieces: TextPart[]): string[] | null {
+  const result: string[] = [];
+  let position = 0;
+  for (let i = 0; i < pieces.length; i++) {
+    const piece = pieces[i];
+    if (!piece.fixed) {
+      if (!shown.startsWith(piece.text, position)) return null;
+      result.push(piece.text);
+      position += piece.text.length;
+      continue;
+    }
+    const next = pieces.slice(i + 1).find((other) => !other.fixed);
+    const end = next ? shown.indexOf(next.text, position) : shown.length;
+    if (end < 0) return null;
+    result.push(shown.slice(position, end));
+    position = end;
+  }
+  return result;
+}
+
+type Token = { lock: HTMLElement; text: string } | { atom: Atom; piece: number; shown: string };
+
+/**
+ * Compares the copy with the block it was made from, text run by text run.
+ * Returns the texts that were retyped, or null when the change cannot be told
+ * as retyped texts and has to be handed over as a changed block.
+ */
+function textChanges(active: ActiveEdit, layout: Layout): Change[] | null {
+  const runs = layout.runs.filter((_, index) => layout.visible[index]);
+  if (!active.runs || runs.length !== active.runs.length) return null;
+  const changes: Change[] = [];
+
+  for (let i = 0; i < runs.length; i++) {
+    const tokens: Token[] = [];
+    for (const atom of active.runs[i]) {
+      if (atom.kind === 'data') {
+        if (!atom.lock) return null;
+        tokens.push({ lock: atom.lock, text: atom.truth });
+      } else if (atom.kind === 'mixed' && atom.pieces) {
+        atom.pieces.forEach((piece, index) =>
+          tokens.push(piece.lock ? { lock: piece.lock, text: piece.text } : { atom, piece: index, shown: piece.shown }),
+        );
+      } else {
+        tokens.push({ atom, piece: -1, shown: atom.shown });
+      }
+    }
+
+    // What the copy holds now: typed text between the locks.
+    const typed: string[] = [''];
+    const locks: HTMLElement[] = [];
+    for (const item of runs[i]) {
+      if (item instanceof HTMLElement) {
+        locks.push(item);
+        typed.push('');
+      } else {
+        typed[typed.length - 1] += item.data;
+      }
+    }
+    const expected = tokens.filter((token): token is { lock: HTMLElement; text: string } => 'lock' in token);
+    if (locks.length !== expected.length) return null;
+    if (locks.some((lock, index) => lock !== expected[index].lock || lock.textContent !== expected[index].text)) return null;
+
+    const stretches: Exclude<Token, { lock: HTMLElement }>[][] = [[]];
+    for (const token of tokens) {
+      if ('lock' in token) stretches.push([]);
+      else stretches[stretches.length - 1].push(token);
+    }
+
+    const retyped = new Map<Atom, Map<number, string>>();
+    for (let k = 0; k < typed.length; k++) {
+      const text = typed[k].replace(/ /g, ' ');
+      const stretch = stretches[k];
+      if (normalize(text) === normalize(stretch.map((token) => token.shown).join(''))) continue;
+      // Words typed where none were, or across two separate texts, or a text emptied out.
+      if (stretch.length !== 1 || !normalize(text)) return null;
+      const token = stretch[0];
+      const pieces = retyped.get(token.atom) ?? new Map<number, string>();
+      pieces.set(token.piece, token.piece < 0 ? text : keepEdgeSpace(token.shown, text));
+      retyped.set(token.atom, pieces);
+    }
+    for (const [atom, pieces] of retyped) {
+      const after =
+        atom.kind === 'mixed' && atom.pieces
+          ? atom.pieces.map((piece, index) => pieces.get(index) ?? (piece.lock ? piece.text : piece.shown)).join('')
+          : (pieces.get(-1) ?? atom.shown);
+      changes.push({ atom, after });
+    }
+  }
+  return changes;
+}
+
+function fillPreview(clone: HTMLElement, html: string): void {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const source = template.content.firstElementChild;
+  if (!source) return;
+  for (const data of [...source.querySelectorAll('be-data')]) data.replaceWith(...data.childNodes);
+  clone.replaceChildren(...source.childNodes);
+}
+
+function unlock(root: Element): void {
+  for (const locked of [...root.querySelectorAll(`[${LOCKED_ATTR}]`)]) locked.replaceWith(...locked.childNodes);
+  root.normalize();
+}
+
+/** Keeps the spaces at the ends of the original text, which join it to its neighbours. */
+function keepEdgeSpace(before: string, typed: string): string {
+  const lead = /^\s*/.exec(before)?.[0] ?? '';
+  const trail = /\s*$/.exec(before)?.[0] ?? '';
+  return lead + typed.trim() + trail;
+}
