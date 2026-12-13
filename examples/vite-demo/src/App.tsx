@@ -7,6 +7,13 @@ import { features } from './data';
 export function App() {
   return (
     <main>
+      <nav className="nav">
+        <strong>Ledgerly</strong>
+        <a href="#features">Features</a>
+        <a href="#activity">Activity</a>
+        <a href="#dashboard">Dashboard</a>
+      </nav>
+
       <header className="hero">
         <span className="eyebrow">Introducing Ledgerly 2.0</span>
         <h1>Unlock the power of seamless invoicing</h1>
@@ -34,6 +41,20 @@ export function App() {
 
       <section className="prose">
         <WhatsNew />
+      </section>
+
+      <section className="activity" id="activity">
+        <h2>Recent activity</h2>
+        <ul className="activity-list">
+          <li>Invoice 1042 was paid in full</li>
+          <li>A reminder went out to Northwind</li>
+          <li>Three recurring invoices were created</li>
+          <li>Invoice 1038 is seven days overdue</li>
+          <li>Your accountant was invited to the workspace</li>
+          <li>The March report is ready to download</li>
+          <li>Invoice 1035 was viewed by the customer</li>
+          <li>A new payment method was added</li>
+        </ul>
       </section>
 
       <Dashboard />

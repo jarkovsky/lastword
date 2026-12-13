@@ -2,17 +2,22 @@ import { EventEmitter } from 'node:events';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ProjectIndex, normalizeText } from '../core/project.js';
-import type {
-  AgentPresence,
-  AgentWork,
-  Edit,
-  EditResult,
-  HubState,
-  VariationRequest,
+import {
+  type AgentActivity,
+  type AgentPresence,
+  type AgentWork,
+  type Edit,
+  type EditResult,
+  type HubState,
+  type OwnAgent,
+  PAGE_TAG,
+  type VariationRequest,
 } from '../shared/protocol.js';
 
 const AGENT_TIMEOUT_MS = 15_000;
 const MAX_FINISHED_EDITS = 200;
+const MAX_ACTIVITY = 60;
+const KINDS = new Set<Edit['kind']>(['text', 'block', 'note']);
 
 interface Persisted {
   edits: Edit[];
@@ -33,8 +38,14 @@ export class Store extends EventEmitter {
   /** How many connections each bridge holds open right now. */
   private links = new Map<string, number>();
   private waiting = new Set<string>();
+  /** Bridges that wake their agent when edits are sent: what is sent is left for them. */
+  private wakers = new Set<string>();
   /** Which agent has each edit or variation request in hand. */
   private taken = new Map<string, string>();
+  /** The agent the hub runs by itself, when it has one. */
+  private own: OwnAgent | undefined;
+  private activity: AgentActivity[] = [];
+  private activityId = 0;
   private saveTimer: NodeJS.Timeout | null = null;
   private readonly file: string;
 
@@ -54,6 +65,8 @@ export class Store extends EventEmitter {
     try {
       const saved = JSON.parse(readFileSync(this.file, 'utf8')) as Persisted;
       for (const edit of saved.edits ?? []) {
+        // Kinds of edit that an earlier version made and this one no longer has.
+        if (!KINDS.has(edit.kind)) continue;
         // An agent that held an edit when the hub stopped is gone: offer the edit again.
         if (edit.status === 'working') edit.status = 'sent';
         this.edits.set(edit.id, edit);
@@ -71,12 +84,41 @@ export class Store extends EventEmitter {
       edits: [...this.edits.values()].sort((a, b) => a.createdAt - b.createdAt),
       variations: [...this.variations.values()],
       agent: this.presence(),
+      activity: this.activity,
     };
   }
 
   presence(): AgentPresence {
     this.sweep();
-    return { connected: this.agents.size > 0, waiting: [...this.waiting].some((id) => this.agents.has(id)) };
+    return {
+      connected: this.agents.size > 0,
+      waiting: [...this.waiting].some((id) => this.agents.has(id)),
+      ...(this.own ? { own: this.own } : {}),
+    };
+  }
+
+  /** Whether an agent of the person's own will take what is sent: one is waiting for it, or is woken by it. */
+  externalTakes(): boolean {
+    this.sweep();
+    return [...this.waiting, ...this.wakers].some((id) => this.agents.has(id));
+  }
+
+  /** Says how the hub's own agent is doing. */
+  setOwn(own: Partial<OwnAgent>): void {
+    const next = { enabled: true, running: false, model: '', ...this.own, ...own };
+    if (JSON.stringify(next) === JSON.stringify(this.own)) return;
+    this.own = next;
+    this.emit('change');
+  }
+
+  /** Adds a line to what the person can follow of the agent's work. */
+  log(kind: AgentActivity['kind'], text: string): void {
+    const line = text.replace(/\s+/g, ' ').trim().slice(0, 600);
+    if (!line) return;
+    const last = this.activity[this.activity.length - 1];
+    if (last && last.kind === kind && last.text === line && (kind === 'step' || kind === 'say')) return;
+    this.activity = [...this.activity, { id: ++this.activityId, at: Date.now(), kind, text: line }].slice(-MAX_ACTIVITY);
+    this.emit('change');
   }
 
   /**
@@ -166,6 +208,8 @@ export class Store extends EventEmitter {
       edit.confirmedBy = undefined;
       edit.updatedAt = Date.now();
       this.countForCheck(edit);
+      // A message about the page is part of the conversation the person follows.
+      if (edit.kind === 'note' && edit.target.tag === PAGE_TAG) this.log('person', edit.note ?? '');
       count++;
     }
     if (count) this.changed();
@@ -261,6 +305,35 @@ export class Store extends EventEmitter {
     this.changed();
   }
 
+  /** A bridge that wakes its agent when edits are sent. */
+  agentWakes(id: string): void {
+    this.wakers.add(id);
+  }
+
+  /** Puts back what an agent took and will not finish, without the agent itself having left. */
+  giveBack(id: string): void {
+    this.returnTaken(id);
+    this.changed();
+  }
+
+  /**
+   * Looks in the code for the edits an agent has in hand, while it is still at work.
+   * One that is found there has landed; the agent's report later does not undo that.
+   */
+  confirmTaken(id: string): void {
+    let landed = false;
+    this.index.refresh(true);
+    for (const [item, agent] of this.taken) {
+      const edit = this.edits.get(item);
+      if (agent !== id || edit?.status !== 'working' || !this.confirmedInSource(edit)) continue;
+      edit.status = 'landed';
+      edit.confirmedBy = 'source';
+      edit.updatedAt = Date.now();
+      landed = true;
+    }
+    if (landed) this.changed();
+  }
+
   setWaiting(id: string, waiting: boolean): void {
     const before = this.presence().waiting;
     if (waiting) this.waiting.add(id);
@@ -273,6 +346,11 @@ export class Store extends EventEmitter {
     this.agents.delete(id);
     this.links.delete(id);
     this.waiting.delete(id);
+    this.wakers.delete(id);
+    this.returnTaken(id);
+  }
+
+  private returnTaken(id: string): void {
     for (const [item, agent] of this.taken) {
       if (agent !== id) continue;
       this.taken.delete(item);
@@ -301,12 +379,50 @@ export class Store extends EventEmitter {
     return agent !== undefined && item.status === 'working' && this.taken.get(item.id) === agent;
   }
 
-  /** Gives the agent everything that is waiting, and what it left unreported, and marks it as being worked on. */
-  takeWork(agent = 'agent'): AgentWork {
+  /** How much is waiting for an agent to take. */
+  waitingWork(): { edits: number; variations: number } {
+    let edits = 0;
+    let variations = 0;
+    for (const edit of this.edits.values()) if (edit.status === 'sent') edits++;
+    for (const request of this.variations.values()) if (request.status === 'waiting') variations++;
+    return { edits, variations };
+  }
+
+  /**
+   * Takes back what an agent had in hand, so it waits on the page again, unsent.
+   * A message about the page is not a change that waits there: taken back, it is over.
+   * Returns how many edits wait on the page again.
+   */
+  recallTaken(agent: string): number {
+    let back = 0;
+    for (const [item, holder] of [...this.taken]) {
+      if (holder !== agent) continue;
+      this.taken.delete(item);
+      const edit = this.edits.get(item);
+      if (edit?.status !== 'working') continue;
+      this.countsAtSend.delete(item);
+      if (edit.kind === 'note' && edit.target.tag === PAGE_TAG) {
+        this.edits.delete(item);
+        continue;
+      }
+      edit.status = 'pending';
+      edit.updatedAt = Date.now();
+      back++;
+    }
+    this.changed();
+    return back;
+  }
+
+  /**
+   * Gives the agent everything that is waiting, and what it left unreported, and marks it as being worked on.
+   * `only` narrows that to edits or to requests for variations, and `limit` to so many of them.
+   */
+  takeWork(agent = 'agent', only?: 'edits' | 'variations', limit = Infinity): AgentWork {
     const work: AgentWork = { edits: [], variations: [], root: this.root };
     const again: string[] = [];
     let fresh = false;
     for (const edit of this.edits.values()) {
+      if (only === 'variations' || work.edits.length >= limit) break;
       if (this.leftBy(agent, edit)) again.push(edit.id);
       else if (edit.status !== 'sent') continue;
       else {
@@ -318,6 +434,7 @@ export class Store extends EventEmitter {
       work.edits.push(edit);
     }
     for (const request of this.variations.values()) {
+      if (only === 'edits' || work.variations.length >= limit) break;
       if (this.leftBy(agent, request)) again.push(request.id);
       else if (request.status !== 'waiting') continue;
       else {
@@ -342,6 +459,14 @@ export class Store extends EventEmitter {
       // Taken back by the person, or already finished: the report changes nothing.
       if (edit.status !== 'working' && edit.status !== 'sent' && edit.status !== 'landed') {
         return { id: edit.id, status: edit.status };
+      }
+      if (edit.kind === 'note' && edit.target.tag === PAGE_TAG) {
+        // A message about the page lives on in the conversation, not in the list of changes.
+        if (result.status === 'failed') this.log('failed', result.note || 'The agent could not do that.');
+        else if (result.note) this.log('say', result.note);
+        this.edits.delete(edit.id);
+        this.countsAtSend.delete(edit.id);
+        return { id: edit.id, status: result.status === 'failed' ? ('failed' as const) : ('landed' as const) };
       }
       edit.result = result.note;
       edit.updatedAt = Date.now();

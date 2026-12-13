@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { ensureHub } from './hub/ensure.js';
+import { type HubChoices, ensureHub } from './hub/ensure.js';
 
 /** The parts of a Next.js config this wrapper reads or writes. */
 interface LooseConfig {
@@ -20,7 +20,7 @@ type ConfigFunction<Config> = (phase: string, context: Context) => Config | Prom
 
 const DEVELOPMENT = 'phase-development-server';
 
-export interface BetterEditorOptions {
+export interface BetterEditorOptions extends HubChoices {
   /** The project folder. Defaults to the folder `next dev` runs in. */
   root?: string;
 }
@@ -39,7 +39,7 @@ export function withBetterEditor<Config extends object = Record<string, unknown>
 
     const root = options.root ?? process.cwd();
     try {
-      await ensureHub(root);
+      await ensureHub(root, options);
     } catch (error) {
       console.error(String(error));
       return resolved;

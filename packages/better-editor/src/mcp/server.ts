@@ -57,7 +57,7 @@ function version(): string {
 }
 
 export async function runBridge(options: BridgeOptions): Promise<void> {
-  const hubs = new Hubs(options.root);
+  const hubs = new Hubs(options.root, options.channel);
   const queue: Queued[] = [];
   /** Which dev server each edit or request came from, by its project folder. */
   const origin = new Map<string, string>();

@@ -52,11 +52,36 @@ export async function dependOn(hub: Pick<HubInfo, 'port' | 'token'>, pid: number
   }
 }
 
+/** What a project can set about the hub, through the options of the plugin or the environment. */
+export interface HubChoices {
+  /**
+   * False keeps the dev server from running Claude Code by itself: what you send then waits
+   * for an agent you connect. An object picks the model it asks for, or the command that starts it.
+   */
+  agent?: boolean | { model?: string; command?: string };
+  /** The command that opens a file in your code editor, such as "cursor" or "code". Found by itself when left out. */
+  editor?: string;
+}
+
+/** The arguments that carry those choices to the hub's process. */
+export function hubArguments(choices: HubChoices = {}): string[] {
+  const args: string[] = [];
+  const agent = choices.agent;
+  const off = agent === false || /^(off|false|0|no)$/i.test(process.env.BETTER_EDITOR_AGENT ?? '');
+  if (off) args.push('--agent', 'off');
+  const model = (typeof agent === 'object' ? agent.model : undefined) ?? process.env.BETTER_EDITOR_MODEL;
+  if (model) args.push('--model', model);
+  const command = typeof agent === 'object' ? agent.command : undefined;
+  if (command) args.push('--claude', command);
+  if (choices.editor) args.push('--editor', choices.editor);
+  return args;
+}
+
 /**
  * Returns the hub of a project, starting one when none is running.
  * The hub is a child process that stops by itself once the processes that asked for it are gone.
  */
-export async function ensureHub(root: string): Promise<HubInfo> {
+export async function ensureHub(root: string, choices: HubChoices = {}): Promise<HubInfo> {
   // A hub stops once its dev servers are gone, and one that is asked while it is
   // stopping says no or does not answer. It is gone a moment later; then a new one starts.
   for (let attempt = 0; attempt < 30; attempt++) {
@@ -67,7 +92,7 @@ export async function ensureHub(root: string): Promise<HubInfo> {
   }
 
   const main = fileURLToPath(new URL('./main.js', import.meta.url));
-  const child = spawn(process.execPath, [main, '--root', root, '--parent', String(process.pid)], {
+  const child = spawn(process.execPath, [main, '--root', root, '--parent', String(process.pid), ...hubArguments(choices)], {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
 

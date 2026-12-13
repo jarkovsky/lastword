@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { startHub } from '../dist/hub/server.js';
 
 let hub;
@@ -253,4 +254,40 @@ test('edits are kept on disk', async () => {
   hub.store.save();
   const saved = JSON.parse(readFileSync(join(root, '.better-editor/state.json'), 'utf8'));
   assert.ok(saved.edits.length >= 3);
+});
+
+test('a place in the code is opened in the person\'s editor, and only inside the project', async () => {
+  // A script stands in for the editor, so no real one is opened.
+  const editor = fileURLToPath(new URL('./fixtures/fake-editor.mjs', import.meta.url));
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'be-open-')));
+  mkdirSync(join(project, 'src'));
+  writeFileSync(join(project, 'src/App.tsx'), 'export function App() {\n  return <h1>Old words</h1>;\n}\n');
+  const outside = join(realpathSync(mkdtempSync(join(tmpdir(), 'be-open-outside-'))), 'secret.txt');
+  writeFileSync(outside, 'not part of the project');
+  const opened = join(project, 'opened.jsonl');
+  process.env.FAKE_EDITOR_LOG = opened;
+  const other = await startHub(project, { editor });
+  const open = async (place) => {
+    const response = await fetch(`http://127.0.0.1:${other.port}/api/open`, {
+      method: 'POST',
+      headers: { 'x-better-editor-token': other.token, 'content-type': 'application/json' },
+      body: JSON.stringify({ place }),
+    });
+    return response.json();
+  };
+  try {
+    assert.deepEqual(await open('src/App.tsx:2:14'), { opened: true, place: 'src/App.tsx:2:14', detail: 'fake-editor.mjs' });
+    assert.deepEqual(JSON.parse(readFileSync(opened, 'utf8').trim()), [`${join(project, 'src/App.tsx')}:2:14`]);
+
+    for (const place of [`${outside}:1:1`, '../secret.txt:1:1', 'src/Missing.tsx:1:1', '']) {
+      const refused = await open(place);
+      assert.equal(refused.opened, false, place);
+    }
+    assert.match((await open(`${outside}:1:1`)).detail, /not part of this project/);
+    assert.equal(readFileSync(opened, 'utf8').trim().split('\n').length, 1);
+    assert.ok(existsSync(outside));
+  } finally {
+    delete process.env.FAKE_EDITOR_LOG;
+    await other.close();
+  }
 });

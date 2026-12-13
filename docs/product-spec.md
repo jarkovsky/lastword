@@ -1,6 +1,6 @@
 # Better Editor: product spec
 
-Working title. Draft from a product interview on 12 December 2026.
+Working title. Draft from a product interview on 12 December 2026, revised on 13 December after the first trial of a working version. What that trial changed is listed at the end.
 Prior art is in [research/inline-copy-editing-prior-art.md](research/inline-copy-editing-prior-art.md).
 
 ## Problem
@@ -21,13 +21,13 @@ Developers who build with coding agents end up with pages whose copy the agent w
 
 Retyping text on a page and handing the result to an agent already exists. Grok Build (formerly Cursor) has it for its own agent, and about a dozen small free browser extensions do it for any agent. Those tools send the old and new strings and leave the agent to search for them.
 
-This product knows where every text comes from before you send. Everything that sets it apart follows from that: it can show how far an edit reaches, lock the part of a text that is data, confirm that each edit landed, and offer real editing instead of plain-text swaps.
+This product knows where every text comes from before you send. Everything that sets it apart follows from that: it can show how far an edit reaches, lock the part of a text that is data, confirm that each edit landed, and open the right line in your code editor.
 
 ## Principles
 
 1. **You decide the words.** The tool proposes wording only when you ask, and nothing it proposes reaches the code until you pick it and send.
-2. **You watch the page, not the chat.** Everything you need to know about an edit is shown on the element you edited.
-3. **Any agent.** It connects to the agent you already run and has none of its own.
+2. **You watch the page, not the chat.** Everything you need to know about an edit is shown on the element you edited, and what the agent is doing is shown in the page as it happens. You never have to go to a terminal.
+3. **Nothing to connect.** The dev server runs the Claude Code you already have for what you send. An agent session of your own can connect instead, and then takes the work.
 4. **Every change goes through the agent.** The tool never writes source files.
 5. **It teaches the agent.** It ships its own instructions, so any agent that connects does the job properly.
 6. **Free and open source, built to the standard of a paid product.**
@@ -36,19 +36,17 @@ This product knows where every text comes from before you send. Everything that 
 
 ### Editing on the page
 
-With the project running in dev mode, every text on the page is editable in place. Four kinds of edit are supported, and all four are required for the first version:
+With the project running in dev mode, two things can be done to the page, each in its own mode:
 
-- **Retype** text that is already there.
-- **Delete** a block: a paragraph, a bullet, a card, a section.
-- **Add** a block: a new paragraph, one more bullet, a copy of an item with different text.
-- **Format** inside a sentence: bold, italics, turning words into a link, changing where a link goes.
+- **Retype** a text that is already there. Only the words change.
+- **Pin a note** to any element, for everything that is not a change of words: remove this, add one more, make it bold, link it, move it. Notes travel in the same batch.
 
 Two rules cover text that is not a simple string in one place:
 
 - **Text that mixes in data.** In "Welcome back, Sam" or "3 projects", only the fixed part is editable. The data part is visibly locked.
 - **Shared text.** When the text you edit also renders elsewhere, the element shows the reach before you send ("also changes 8 other places"). Sending changes all of them. You can back out.
 
-You can also pin a plain note to any element, for a change that is not a copy edit. Notes travel in the same batch.
+The file a text is written in is not shown on the page. One click opens it in your code editor, on that line.
 
 ### Suggestions on request
 
@@ -59,34 +57,44 @@ Select a text and the tool can propose wording for it. There are two ways to ask
 
 Suggestions follow these rules:
 
-- They are previewed in place on the page, so you judge them where they will sit.
+- They are shown in the text itself, one at a time, and you step through them, so you judge each where it will sit.
 - The one you keep becomes an ordinary pending edit, which you can still retype.
 - Nothing changes in the code until you send.
 - They are written from the surrounding page and your instruction. There is no learned voice and no voice guide.
 
 ### Batch and send
 
-- Edits and notes collect into one batch.
-- One Send button hands the batch to the agent session already open on the project. You do not switch to the chat.
+- Edits and notes collect into one batch, across every page of the app. The batch is listed by page.
+- One Send button hands the batch to the agent. You do not leave the browser.
+- A live mode sends each change as soon as you have made it.
+- You can write to the agent about the page as a whole, from the page, and read its answer there.
 
 ### Status on every element
 
-- Each edited element carries a small indicator: pending, then sent, then landed or could not apply.
+- Each element you changed or pinned a note to carries one marker, which says whether it holds a text change, a note or both, and how far along they are: pending, sent, being worked on, landed or could not be done.
+- The marker belongs to its element: it stays on it however the page or a panel inside it scrolls.
 - The page shows the new version as soon as it lands in the code.
 - The tool compares the reloaded page with what you typed and flags any edit that does not match.
 - When the agent could not apply an edit, the reason is shown on the element.
-- Each indicator has a before and after view.
+- Each marker has a before and after view.
 - Each landed edit has a Revert, which sends the old text back through the agent like any other edit.
+
+### What the agent is doing
+
+- A panel in the page shows the run as it happens: which files are read and changed, what the agent says, how long it took.
+- A run can be stopped from there. What it had not finished waits on the page again.
+- It is one conversation, so what you send next can refer to what came before.
 
 ### Agent connection
 
-- The tool runs an MCP server. Any agent that speaks MCP can connect.
+- The dev server starts Claude Code for each batch, without a window, in the project's folder, with the person's own login. It gives it the tools to read, search and change files, and no others.
+- The tool also runs an MCP server, for a person who wants a session of their own to do the work. While such a session is listening, the dev server leaves the work to it.
 - For each edit the agent receives the old text, the new text, the kind of edit, the source file and line, which part is data, and the reach.
 - The instructions it ships tell the agent how to apply an edit and how to report the result for each one.
 
 ### Setup
 
-- One dev-only plugin per project, which the agent can install.
+- One dev-only plugin per project, added by one command. There is nothing else to install or connect.
 - The plugin does two jobs: it records which file and line each text comes from, and it adds the editor to the page in dev mode.
 - Because the editor is part of the page, it appears in every browser, including the browser panes inside agent workspaces. There is no extension and no separate window.
 - Nothing is added to production builds.
@@ -107,7 +115,8 @@ Ruled out in the interview:
 - **No learned voice.** Suggestions do not learn from your edits and do not follow a voice guide.
 - **No direct writes.** The tool does not edit source files itself, even for a plain string.
 - **No style or layout editing.** Spacing, colors and layout stay with other tools.
-- **No coding agent of its own.**
+- **No formatting and no editing of blocks by hand.** Bold, italics, links, and deleting or adding a block were in the first working version and were taken out after trying it. Retyping changes words; the rest is asked for with a note.
+- **No model of its own.** It runs the Claude Code the person already has. It has no API key, no account and no hosted service.
 - **Not a paid product.**
 
 Not in the first version:
@@ -129,17 +138,17 @@ These were not asked in the interview and are written in as defaults:
 - You can keep editing while the agent works. New edits join the next batch.
 - The tool never commits. Landed edits are ordinary uncommitted changes.
 - No accounts and no hosted service.
-- Suggestions are written by the connected agent. The tool has no model of its own and needs no API key.
+- Suggestions are written by Claude Code, the same way changes are made. The tool has no model of its own and needs no API key.
 - A suggestion covers one text at a time.
 
 ## Open questions
 
 Product:
 
-1. **A Mac app later?** The first version lives in the page. A standalone app with its own window, which could run a background agent instead of using the open session, stays an option. The in-page core is needed either way.
+1. **A Mac app later?** The first version lives in the page, and the dev server now runs the background agent such an app would have run. A standalone app with its own window stays an option.
 2. **Demand.** The existing tools have almost no users. That may mean they are weak, or that few people want this enough to install something. How this tool gets found is undecided.
 3. **Native competition.** Agent workspaces may add in-place retyping to their own browsers, as Grok Build did. Source knowledge and confirmation are the parts they are least likely to copy quickly.
-4. **Where direct editing ends.** How much adding and restructuring can be done by hand on the page before it is better expressed as a note.
+4. **Where direct editing ends.** Answered by the first trial: at the words. Adding, removing and restructuring are notes.
 5. **Text you cannot get on screen.** Error messages, toasts and empty states are only editable when you can make them appear.
 6. **Notes and instructions.** Both are a sentence attached to an element: a note asks the agent for a code change when you send, an instruction asks for new wording now. Whether they are one field or two.
 7. **Suggestions for a block.** Whether variations can cover several texts together, such as a card's heading and its description.
@@ -147,10 +156,24 @@ Product:
 
 Technical questions, and how the first version answers them:
 
-9. **How Send reaches an open session.** The agent waits on a tool call (`wait_for_edits`) and gets the batch the moment you send. A push channel for Claude Code wakes a session that is not waiting; it was tried with a real session, and rests on a research preview of Claude Code.
-10. **How fast suggestions are.** They are written by the connected agent, so they need an agent that is watching. In a trial with Claude Code, four options arrived in about three seconds.
+9. **How Send reaches an agent.** The dev server starts Claude Code itself, so nothing has to be open or watching. A session of the person's own waits on a tool call (`wait_for_edits`) and gets the batch the moment they send. A push channel for Claude Code wakes a session that is not waiting; it was tried with a real session, and rests on a research preview of Claude Code.
+10. **How fast it is.** In trials with Claude Code on a small app, four suggested wordings arrived in three to six seconds, and a batch of two changes was in the code and on the page in about ten.
 11. **How reach is computed.** A place is a text on the current page that comes from the same position in the source. Other routes are not counted.
 12. **Markdown and MDX.** Rendered text is found by searching the Markdown files for its words, which gives the file, line and column. Typography a renderer adds (curled quotes, joined dashes) is evened out before comparing.
 13. **Next.js server components.** They can be mapped. In development React keeps the props of server components, which is where the plugin's marks are read from.
 14. **React 19.** The plugin marks every JSX element with its file, line and column itself.
 15. **Other places that quote the old text**, such as tests. Still open: the agent is told to change only what the edit asks, and such places do not count toward the reach.
+
+## What the first trial changed
+
+On 13 December 2026 the person this is built for tried a working version on a real page. These decisions came out of it and are written into the sections above:
+
+- **Out:** formatting inside a sentence, and deleting, adding and duplicating blocks. Editing the words turned out to be enough, and a note covers the rest.
+- **Out:** showing the file and line of a text on the page. Opening it in the code editor replaces that.
+- **In:** a mode of its own for pinning notes to any part of the page.
+- **In:** suggested wordings shown in the text itself and stepped through, instead of a list beside it.
+- **In:** one marker per element that stays on the element, and that shows a text change and a note together.
+- **In:** the batch listed by page, since a copy pass covers a whole site before anything is sent.
+- **Changed:** the tool had no agent of its own and needed an MCP server set up and a terminal session told to watch. Now the dev server runs Claude Code itself, and the terminal session is the option.
+- **Changed:** the agent's work was only visible in its terminal. Now it is shown in the page, with a place to write to the agent and a live mode that sends each change as it is made.
+- **Changed:** the editor's colours, from purple accents to plain black on white with one blue for what is selected.

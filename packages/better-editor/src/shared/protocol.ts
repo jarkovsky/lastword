@@ -33,12 +33,13 @@ export interface ResolveQuery {
 
 /**
  * - `text`: the words of one text were retyped.
- * - `block`: a block was changed in a way plain text cannot express: formatting, links, added or removed children.
- * - `delete`: a block was removed.
- * - `add`: a block was added next to an existing one.
- * - `note`: a request in words, pinned to an element.
+ * - `block`: the words of a block were retyped across its inner elements, so that no single text holds the change.
+ * - `note`: a request in words, pinned to an element or, with the tag `page`, meant for the page as a whole.
  */
-export type EditKind = 'text' | 'block' | 'delete' | 'add' | 'note';
+export type EditKind = 'text' | 'block' | 'note';
+
+/** The tag of a note that is not pinned to anything: a message about the page. */
+export const PAGE_TAG = 'page';
 
 /**
  * - `pending`: made on the page, not sent.
@@ -69,15 +70,17 @@ export interface Edit {
   /** Path of the page the edit was made on. */
   page: string;
   target: EditTarget;
-  /** The rendered text before the edit. Empty for an added block. */
+  /** The rendered text before the edit. For a note, the words of the element it is pinned to. */
   before: string;
-  /** The text the person wants. Empty for a deleted block. */
+  /** The text the person wants. Empty for a note. */
   after: string;
-  /** Markup of the block before and after, for `block`, `delete` and `add`. */
+  /** Markup of the block before and after, for `block`. */
   beforeHtml?: string;
   afterHtml?: string;
   /** The request, for a note. */
   note?: string;
+  /** For a note: the words the person had selected when they wrote it. */
+  quote?: string;
   resolution?: Resolution;
   /** How many other texts on the page come from the same place in source. */
   reach: number;
@@ -115,17 +118,58 @@ export interface VariationRequest {
   createdAt: number;
 }
 
+/** The agent the dev server runs by itself: Claude Code, started without a terminal for each send. */
+export interface OwnAgent {
+  /** False when the project switched it off. */
+  enabled: boolean;
+  /** Whether the command that starts it was found. Unknown until the first look. */
+  available?: boolean;
+  /** Why it cannot run, in words for the person. */
+  reason?: string;
+  /** It is making changes right now. */
+  running: boolean;
+  /** The model it was told to use. Empty means whatever the person's Claude Code uses. */
+  model: string;
+}
+
 export interface AgentPresence {
   /** An agent's MCP server is connected to the hub. */
   connected: boolean;
   /** An agent is waiting for work right now, so a send is picked up at once. */
   waiting: boolean;
+  /** The agent the dev server runs by itself. Absent in a hub that has none. */
+  own?: OwnAgent;
+}
+
+/**
+ * One line of what the agent is doing, for the person to follow on the page.
+ * - `person`: a message the person sent from the page.
+ * - `start`, `step`: a run began; a file is being read or changed.
+ * - `say`: the agent's own words.
+ * - `done`, `failed`, `stopped`: how a run ended.
+ */
+export interface AgentActivity {
+  id: number;
+  at: number;
+  kind: 'person' | 'start' | 'step' | 'say' | 'done' | 'failed' | 'stopped';
+  text: string;
 }
 
 export interface HubState {
   edits: Edit[];
   variations: VariationRequest[];
   agent: AgentPresence;
+  /** The latest lines of what the agent did, oldest first. */
+  activity: AgentActivity[];
+}
+
+/** What the hub answers when the page asks to open a place of the code in the person's editor. */
+export interface OpenResult {
+  opened: boolean;
+  /** The place, as `file:line:column` from the project folder. */
+  place: string;
+  /** The editor that was started, or why none was. */
+  detail: string;
 }
 
 /** Work handed to an agent in one go. */

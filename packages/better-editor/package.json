@@ -38,7 +38,7 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
     "test": "tsc -p tsconfig.json && node --test \"test/*.test.js\"",
-    "test:browser": "tsc -p tsconfig.json && node --test \"test/browser/*.test.js\""
+    "test:browser": "tsc -p tsconfig.json && node --test --test-concurrency=1 \"test/browser/*.test.js\""
   },
   "dependencies": {
     "@babel/parser": "^8.1.7",

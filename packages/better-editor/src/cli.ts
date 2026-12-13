@@ -8,15 +8,18 @@ import type { HubState } from './shared/protocol.js';
 const HELP = `better-editor: edit the copy on your running page and hand the changes to your coding agent.
 
 Usage
-  better-editor setup     Add the plugin to this project's Vite or Next.js config and
-                          connect your coding agent (writes .mcp.json).
-  better-editor status    Show the running dev servers, whether an agent is connected,
-                          and the edits that are waiting.
+  better-editor setup     Add Better Editor to this project's Vite or Next.js config.
+                          The dev server then runs Claude Code for what you send from
+                          the page: there is nothing else to connect.
+  better-editor status    Show the running dev servers, their agent, and the edits that
+                          are waiting.
   better-editor mcp       Run the agent bridge. Your agent's app starts this; you don't.
 
 Options
+  setup --mcp             Also connect an agent session of your own (writes .mcp.json).
+                          While it listens, what you send goes to it.
+  setup --channel         The same, and edits wake an idle Claude Code session (experimental).
   setup --agent-dir <dir> Where your agent is started, if not the root of the git repository.
-  setup --channel         Let edits wake an idle Claude Code session (experimental).
   setup --no-config       Leave the Vite or Next.js config alone.
   --root <dir>            The project folder, if not the current one.
   --help, --version
@@ -47,8 +50,12 @@ function gitRoot(dir: string): string | null {
 
 const shown = (from: string, to: string): string => relative(from, to).split(sep).join('/') || '.';
 
-/** The command that starts the bridge, written so it works for everyone who clones the project. */
-function bridgeCommand(project: string, agentDir: string, channel: boolean): { command: string; args: string[] } {
+/**
+ * The command that starts the bridge, written so it works for everyone who clones the project.
+ * Null when the package is not installed in the project: a command that fetched it by name
+ * would run whatever a registry holds under that name.
+ */
+function bridgeCommand(project: string, agentDir: string, channel: boolean): { command: string; args: string[] } | null {
   const extra = channel ? ['--channel'] : [];
   for (let dir = project; ; dir = dirname(dir)) {
     const script = join(dir, 'node_modules', 'better-editor', 'dist', 'cli.js');
@@ -57,7 +64,7 @@ function bridgeCommand(project: string, agentDir: string, channel: boolean): { c
     }
     if (dir === agentDir || dir === dirname(dir)) break;
   }
-  return { command: 'npx', args: ['-y', 'better-editor', 'mcp', ...extra] };
+  return null;
 }
 
 const NEW_NEXT_CONFIG = `import { withBetterEditor } from 'better-editor/next';
@@ -75,11 +82,26 @@ function usesNext(project: string): boolean {
   }
 }
 
+/** Whether Better Editor can be loaded from the project: the config that setup writes imports it. */
+function installed(project: string): boolean {
+  for (let dir = project; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, 'node_modules', 'better-editor', 'package.json'))) return true;
+    if (dir === dirname(dir)) return false;
+  }
+}
+
 async function setup(): Promise<void> {
   const project = resolve(option('root') ?? process.cwd());
   const agentDir = resolve(option('agent-dir') ?? gitRoot(project) ?? project);
   const say = (line: string): void => void process.stdout.write(`${line}\n`);
   const steps: string[] = [];
+
+  // 0. The package itself: the config below imports it. Installing is left to the person,
+  // who knows where their copy comes from; nothing is fetched from a registry here.
+  if (!installed(project)) {
+    say('Better Editor is not installed in this project yet.');
+    steps.push('Add Better Editor to the dev dependencies of this project, then run this again.');
+  }
 
   // 1. The dev server's config.
   const configs: [string, 'vite' | 'next'][] = [
@@ -117,20 +139,31 @@ async function setup(): Promise<void> {
     }
   }
 
-  // 2. The agent.
+  // 2. The agent. The dev server runs Claude Code by itself; a session of the person's own is theirs to ask for.
   const mcpFile = join(agentDir, '.mcp.json');
+  const own = flag('mcp') || flag('channel');
   let config: { mcpServers?: Record<string, unknown> } = {};
+  if (!own) {
+    steps.push('Start your dev server and open the app. "Edit text" (Alt+E, Option+E on a Mac) retypes any text; "Note" (Alt+N) pins a request to anything.');
+    steps.push('Press Send. The dev server runs Claude Code for you, and the page shows what it does. This needs Claude Code installed and signed in.');
+    steps.push('To have a Claude Code session of your own take the edits instead, run this again with --mcp.');
+    say('\nNext:');
+    steps.forEach((step, index) => say(`${index + 1}. ${step}`));
+    return;
+  }
   if (existsSync(mcpFile)) {
     try {
       config = JSON.parse(readFileSync(mcpFile, 'utf8')) as typeof config;
     } catch {
       say(`${shown(project, mcpFile)} is not valid JSON, so it was left alone. Add this server to it yourself:`);
-      say(JSON.stringify({ mcpServers: { 'better-editor': bridgeCommand(project, agentDir, flag('channel')) } }, null, 2));
+      say(JSON.stringify({ mcpServers: { 'better-editor': bridgeCommand(project, agentDir, flag('channel')) ?? '(install Better Editor first)' } }, null, 2));
       config = { mcpServers: undefined };
     }
   }
-  if (config.mcpServers !== undefined || !existsSync(mcpFile)) {
-    const entry = bridgeCommand(project, agentDir, flag('channel'));
+  const entry = bridgeCommand(project, agentDir, flag('channel'));
+  if (!entry) {
+    say(`${shown(project, mcpFile)} was left alone: the bridge is started from the installed package, and it is not installed yet.`);
+  } else if (config.mcpServers !== undefined || !existsSync(mcpFile)) {
     const before = JSON.stringify(config.mcpServers?.['better-editor']);
     config.mcpServers = { ...config.mcpServers, 'better-editor': entry };
     if (before === JSON.stringify(entry)) {
@@ -141,7 +174,7 @@ async function setup(): Promise<void> {
     }
   }
 
-  steps.push('Start your dev server and open the app. Press Alt+E (Option+E on a Mac) or the "Edit text" button to edit.');
+  steps.push('Start your dev server and open the app. "Edit text" (Alt+E, Option+E on a Mac) retypes any text; "Note" (Alt+N) pins a request to anything.');
   const where = agentDir === project ? 'this folder' : agentDir;
   // Claude Code starts on "Continue without using this MCP server": say which choice is the right one.
   const approve = 'When it asks about the better-editor server, choose "Use this MCP server".';
@@ -174,9 +207,20 @@ async function status(): Promise<void> {
     const counts = new Map<string, number>();
     for (const edit of state.edits) counts.set(edit.status, (counts.get(edit.status) ?? 0) + 1);
     // This command shows up as an agent for a moment; it does not count.
-    const agent = state.agent.waiting ? 'listening' : 'not listening';
+    const built = state.agent.own;
+    const agent = state.agent.waiting
+      ? 'your agent is listening'
+      : !built?.enabled
+        ? 'no agent listening'
+        : built.running
+          ? 'Claude Code is working'
+          : built.available
+            ? 'Claude Code ready'
+            : built.available === false
+              ? 'Claude Code not found'
+              : 'looking for Claude Code';
     const summary = [...counts].map(([name, count]) => `${count} ${name}`).join(', ') || 'no edits';
-    process.stdout.write(`${shown(root, link.info.root)}  port ${link.info.port}  agent ${agent}  ${summary}\n`);
+    process.stdout.write(`${shown(root, link.info.root)}  port ${link.info.port}  ${agent}  ${summary}\n`);
   }
   await hubs.close();
 }

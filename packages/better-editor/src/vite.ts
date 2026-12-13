@@ -1,14 +1,14 @@
 import { relative, sep } from 'node:path';
 import type { Plugin } from 'vite';
 import { stampSource } from './core/stamp.js';
-import { type HubInfo, ensureHub } from './hub/ensure.js';
+import { type HubChoices, type HubInfo, ensureHub } from './hub/ensure.js';
 import { loaderSnippet } from './inject.js';
 
 /**
  * Vite plugin for Better Editor. In dev it stamps every JSX element with its
  * source location and adds the editor to the page. It does nothing in a build.
  */
-export default function betterEditor(): Plugin {
+export default function betterEditor(options: HubChoices = {}): Plugin {
   let root = process.cwd();
   let hub: Promise<HubInfo> | null = null;
 
@@ -22,7 +22,7 @@ export default function betterEditor(): Plugin {
     },
 
     configureServer() {
-      hub = ensureHub(root);
+      hub = ensureHub(root, options);
       hub.catch((error: unknown) => console.error(String(error)));
     },
 
@@ -49,3 +49,4 @@ export default function betterEditor(): Plugin {
 }
 
 export { betterEditor };
+export type { HubChoices as BetterEditorOptions };

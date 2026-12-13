@@ -1,21 +1,21 @@
 # Better Editor
 
-Edit the copy on your running app, in the browser. Your coding agent makes the change in the code.
+Edit the copy on your running app, in the browser. Claude Code makes the change in the code, and you watch it happen on the page.
 
-Copy written by an agent reads that way, and fixing it through chat is slow: you have to describe which text you mean, you can't judge wording in a chat box, and every small change is a prompt and a wait. Better Editor puts an editor in the page while you develop. You click a text and retype it where it sits. One button hands all your changes to the agent you already have open, and each edit shows on the page whether it landed.
+Copy written by an agent reads that way, and fixing it through chat is slow: you have to describe which text you mean, you can't judge wording in a chat box, and every small change is a prompt and a wait. Better Editor puts an editor in the page while you develop. You click a text and retype it where it sits, or pin a note to anything that should change. One button sends it all. The dev server runs Claude Code for you, the page shows what it is doing, and each change says whether it landed. You never leave the browser.
 
 It is free and open source. It works with React on Vite and on Next.js.
 
 ## How it works
 
 - **A dev-only plugin** marks every JSX element with the file and line it was written on. So the page knows where each text comes from before you send anything: a string in a component, a prop passed from another file, a list in a data file, a line in a Markdown or MDX file, or data that is written nowhere in the code.
-- **An editor in the page** lets you retype text, delete or add blocks, make words bold, italic or a link, and pin a note to any element. Edits collect until you send them, and survive a reload.
-- **Your agent applies them.** Better Editor never writes your source files. It connects to your coding agent over MCP and tells it what changed, where, and how to do the job.
-- **Every edit reports back on the page.** An edit is marked as landed when the page itself renders the new text, or when the new text is found in the code. If the agent says "done" and the page shows something else, the edit says so, and you can send it again.
+- **An editor in the page** lets you retype any text and pin a note to any element. Changes collect across every page of your app until you send them, and survive a reload.
+- **Claude Code makes the changes.** Better Editor never writes your source files. When you send, the dev server starts Claude Code on your machine, with your login, and hands it what changed, where, and how to do the job. If you would rather use an agent session of your own, connect it and it takes the work instead.
+- **Everything reports back on the page.** A panel shows what the agent is reading and changing as it goes, and what it says. A change is marked as landed when the page itself renders the new text, or when the new text is found in the code. If the agent says "done" and the page shows something else, the change says so, and you can send it again.
 
 ## Set up
 
-Better Editor is not on npm yet. Build it from a clone of this repository, then install it into your app from that folder:
+Better Editor is not on npm yet. The name `better-editor` there belongs to an unrelated package, so do not install it by name. Build it from a clone of this repository, then install it into your app from that folder:
 
 ```sh
 # in the clone
@@ -24,13 +24,14 @@ pnpm build
 
 # in the folder of your app
 npm install -D /path/to/better-editor/packages/better-editor
-npx better-editor setup
+npx --no better-editor setup
 ```
 
-`setup` does two things:
+`--no` keeps `npx` from fetching anything: it runs the copy you just installed, or stops.
 
-1. It adds the plugin to your `vite.config` or `next.config`, written the way the file is written. A Next.js app without a config file gets a `next.config.mjs`. If it does not recognise the shape of the file, it leaves it alone and prints the lines to add.
-2. It adds the agent bridge to `.mcp.json` in the root of your repository, which is where Claude Code and other agents look for it.
+`setup` adds the plugin to your `vite.config` or `next.config`, written the way the file is written. A Next.js app without a config file gets a `next.config.mjs`. If it does not recognise the shape of the file, it leaves it alone and prints the lines to add. That is all there is to set up: start your dev server, open the app, and press <kbd>Alt</kbd>+<kbd>E</kbd>.
+
+You need [Claude Code](https://code.claude.com) installed and signed in for anything to be carried out. Without it you can still collect changes; the Agent tab of the editor says what is missing.
 
 To add the plugin by hand:
 
@@ -50,58 +51,85 @@ import { withBetterEditor } from 'better-editor/next';
 export default withBetterEditor(nextConfig);
 ```
 
-Then:
+Both take options, as the argument of `betterEditor(...)` and the second argument of `withBetterEditor(config, ...)`:
 
-1. Start your dev server and open the app.
-2. Start Claude Code in your repository, and restart it if it was already running. When it asks about the `better-editor` server, choose "Use this MCP server".
-3. Tell it: **"Watch for Better Editor edits."**
+| Option | What it does |
+|---|---|
+| `agent: false` | The dev server does not run Claude Code. What you send waits for an agent you connect yourself. |
+| `agent: { model: 'sonnet' }` | The model Claude Code is asked for. You can also pick it in the editor. |
+| `agent: { command: '/path/to/claude' }` | The command that starts Claude Code, if it is not `claude` on your `PATH`. |
+| `editor: 'cursor'` | The command that opens a file in your code editor. Left out, a running editor is found by itself. |
 
-The bar at the bottom of the page shows whether an agent is connected and whether it is listening.
+The same can be set for one run with `BETTER_EDITOR_AGENT=off`, `BETTER_EDITOR_MODEL`, `BETTER_EDITOR_CLAUDE` and `BETTER_EDITOR_EDITOR`.
 
 ## Editing
 
-Press <kbd>Alt</kbd>+<kbd>E</kbd> (<kbd>Option</kbd>+<kbd>E</kbd> on a Mac), or the **Edit text** button, to switch editing on and off. While it is on, clicks edit the page instead of using it, and the page does not react to the pointer.
+The bar at the bottom of the page has two modes. Each is switched on and off with its button or its shortcut, and <kbd>Esc</kbd> switches it off. While one is on, clicks work on the page instead of using it, and the page does not react to the pointer.
 
-To edit the text of a dialog, a menu or a popover, open it first and then switch editing on: it stays open while you edit. When the cursor is in one of your app's own fields, the shortcut is left to that field, so use the button.
+- **Edit text**, <kbd>Alt</kbd>+<kbd>E</kbd> (<kbd>Option</kbd>+<kbd>E</kbd> on a Mac): click a text and retype it.
+- **Note**, <kbd>Alt</kbd>+<kbd>N</kbd>: click anything, a text, a card, a whole section, and say what should change there.
+
+To work on a dialog, a menu or a popover, open it first and then switch a mode on: it stays open meanwhile. When the cursor is in one of your app's own fields, the shortcuts are left to that field, so use the buttons.
 
 | To | Do this |
 |---|---|
-| Retype a text | Click it and type. <kbd>Enter</kbd> when done, <kbd>Esc</kbd> to cancel. |
+| Retype a text | In **Edit text**, click it and type. <kbd>Enter</kbd> when done, <kbd>Esc</kbd> to cancel. |
 | Go to the next or previous text | <kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd> |
-| Make words bold, italic or a link | Select them, then <kbd>⌘B</kbd>, <kbd>⌘I</kbd>, <kbd>⌘K</kbd> (<kbd>Ctrl</kbd> on Windows and Linux) |
-| Break a line | <kbd>Shift</kbd>+<kbd>Enter</kbd> |
-| Delete a block, or add one like it | Click the block's edge or padding, then use the toolbar. <kbd>Backspace</kbd> also deletes it. |
-| Ask for a change that is not a copy edit | Pick a block or a text, press the note button and say what you want |
-| See other ways to word a text | Click the text, press the sparkle button, optionally say what should change |
-| Send everything | **Send** in the bar, or <kbd>⌘</kbd>+<kbd>Enter</kbd> |
+| See other ways to say a text | Click the text, then **Variations**. They are shown in the text itself, one at a time: <kbd>←</kbd> <kbd>→</kbd> step through them, <kbd>Enter</kbd> takes the one you see, <kbd>Esc</kbd> puts the text back. Ask for something in particular, such as "shorter", in the field under them. |
+| Ask for any other change | In **Note**, click the element and write what you want. <kbd>Enter</kbd> adds the note, <kbd>⌘</kbd>+<kbd>Enter</kbd> sends it at once. While retyping a text, the **Note** button in the toolbar does the same for that text, and for the words you have selected in it. |
+| Open the code behind a text | <kbd>Alt</kbd>+click it, or the **<>** button. It opens in your code editor, on the line. |
+| Send everything | **Send** in the bar, or <kbd>⌘</kbd>+<kbd>Enter</kbd> (<kbd>Ctrl</kbd> on Windows and Linux) |
+| Write to the agent about the page as a whole | Open the **Agent** tab and type in the box at the bottom. |
+
+Editing changes words and nothing else. Making text bold, turning it into a link, removing a block or adding one are things to ask for with a note.
 
 What the editor tells you before you send:
 
-- **Where the text is written**, as a file and line, when you hover it.
 - **Shared text.** If the text you are changing also shows elsewhere on the page from the same place in the code, the toolbar says how many places will change.
-- **Data.** Text that comes from a database or an API is not written in your code, so it is locked. In a text that mixes words with data, such as "3 invoices are due", you can change the words and the data stays locked. You can still pin a note to it.
+- **Data.** Text that comes from a database or an API is not written in your code, so it cannot be retyped. In a text that mixes words with data, such as "3 invoices are due", you can change the words and the data stays as it is. You can still pin a note to it, or open the place it is rendered.
 
-Every edit carries a small badge. Click it to see the text before and after, where it lives, and what the agent said.
+### Markers
 
-| Badge | Meaning |
+Each element you changed or pinned a note to carries one marker at its corner, and the marker stays on the element however the page scrolls. A pencil in it stands for a text change, a speech bubble for a note; an element with both shows both. Click it to see the text before and after, your notes, what the agent said, and what you can do next.
+
+| A change says | Meaning |
 |---|---|
-| Not sent yet | Waiting for you to send. |
-| Sent | Waiting for an agent to pick it up. You can take it back. |
-| Working | Your agent has it. |
+| Not sent yet | Waiting for you to send. You can change it again or discard it. |
+| Sent | Waiting for the agent to pick it up. You can take it back. |
+| The agent is working on it | The marker turns until it is done. |
 | Changed in the code | The agent says it is done. The page has not shown it yet. If the page does not update by itself, as when content is read from disk for each request, the editor asks the server for the page again and reloads once the change is in it. |
-| Landed | Confirmed: the page shows the new text, or the code holds it. You can revert it, which sends the old text back through the agent. |
-| The page shows something else | The agent said done, but the page disagrees. The badge shows what the page says. Send it again and the agent is told what went wrong. |
-| Could not be applied | The agent's reason is on the badge. |
+| Landed | Confirmed: the page shows the new text, or the code holds it. You can hold a button to see the text as it was, or revert it, which sends the old text back through the agent. For a note, the agent's word is all there is: "Done, says the agent". |
+| The page shows something else | The agent said done, but the page disagrees. Send it again and the agent is told what went wrong. |
+| Could not be done | The agent's reason is shown with it. |
 
-## Working with your agent
+### Every page, one list
 
-Better Editor has no agent or model of its own. Everything, including suggested wordings, is done by the agent you connect.
+Changes are kept for the whole app, not for the page you are on. Go from page to page, change what you like, and send it all at the end. The count in the bar opens the list of everything, grouped by page, with a button to go to each page. One **Send** takes all of it.
 
-- **Watch.** "Watch for Better Editor edits" keeps the agent waiting for what you send, so edits are picked up at once. Stop it the way you stop any task.
-- **Once.** "Apply my Better Editor edits" handles what is waiting and stops.
-- **Suggestions** are written by the same agent, so they only arrive while it is watching.
+## The agent
 
-The agent gets three tools: `wait_for_edits`, `report_edits` and `submit_variations`. With them comes guidance on how to do the job: put the text in exactly as typed, change nothing else, find the text again before changing it, and report an edit as failed with a reason when it cannot be done, instead of guessing.
+### The one the dev server runs
+
+When you send, the dev server starts Claude Code without a window, in your project's folder, and gives it your changes. The **Agent** tab shows what happens as it happens: which files it reads and changes, what it says, how long it took. It is one conversation: what you send next continues it, so "make that shorter again" means something.
+
+- **Stop** ends a run. Changes it had not finished wait on the page again, unsent.
+- **Live: send as I go** sends each change a moment after you make it, so you edit and watch the code follow without pressing Send.
+- **The model** is the one your Claude Code uses, until you pick Haiku, Sonnet or Opus in the Agent tab. Haiku is the quickest for plain copy.
+- **Variations** are written the same way, by a short run that has no tools at all.
+
+It is your Claude Code: your login, your plan or API billing, and its sessions appear in Claude Code's own history. `npx --no better-editor status` shows the running dev servers, their agent, and the changes that are waiting.
+
+### A session of your own instead
+
+If you already have Claude Code, or another agent, open on the project and want it to do the work, with your context and your approvals, connect it:
+
+```sh
+npx --no better-editor setup --mcp
+```
+
+That adds the bridge to `.mcp.json` in the root of your repository. Restart the agent, choose "Use this MCP server" when Claude Code asks about `better-editor`, and tell it **"Watch for Better Editor edits."** While it is listening, what you send goes to it and the dev server does not start Claude Code. "Apply my Better Editor edits" handles what is waiting once and stops. To use only your own session, set `agent: false`.
+
+The agent gets three tools: `wait_for_edits`, `report_edits` and `submit_variations`. With them comes guidance on how to do the job: put the text in exactly as typed, change nothing else, find the text again before changing it, and report a change as failed with a reason when it cannot be done, instead of guessing.
 
 Any agent that reads `.mcp.json` or can start a stdio MCP server can connect:
 
@@ -118,11 +146,9 @@ Any agent that reads `.mcp.json` or can start a stdio MCP server can connect:
 
 The bridge finds the dev servers running under the folder the agent works in, so one agent at the root of a monorepo serves every app in it.
 
-**Approvals in Claude Code.** The first time, Claude Code asks whether to use the server it found in `.mcp.json`. Choose "Use this MCP server": the choice it starts on is to continue without it. It then asks before the first use of each tool; "Yes, and don't ask again" for `wait_for_edits` and `report_edits` keeps a watching agent from stopping at a prompt. Unless you let it accept edits, it goes on asking before every change to a file. While it waits for your answer, the page shows "Agent connected" instead of "Agent listening", and the edit stays with the agent. An edit whose change you refuse also stays with the agent: take it back on the page, or tell the agent to go on, and it is handed the edit again.
+**Approvals in Claude Code.** The first time, Claude Code asks whether to use the server it found in `.mcp.json`. Choose "Use this MCP server": the choice it starts on is to continue without it. It then asks before the first use of each tool; "Yes, and don't ask again" for `wait_for_edits` and `report_edits` keeps a watching agent from stopping at a prompt. Unless you let it accept edits, it goes on asking before every change to a file. While it waits for your answer, the page shows "Agent connected" instead of "Your agent is listening", and the change stays with the agent. A change you refuse in the terminal also stays with the agent: take it back on the page, or tell the agent to go on, and it is handed the change again.
 
-**Waking an idle session (experimental).** Claude Code has a research preview called channels, which lets a tool push a message into a session. Run `npx better-editor setup --channel`, then start Claude Code with `claude --dangerously-load-development-channels server:better-editor` and confirm that it is for local development. An edit you send then starts the agent without you asking it to watch: it applies what is waiting and stops until you send the next one. It still stops at every approval prompt. A session started without that flag never gets the message, and works as it does without a channel. This was tried with Claude Code 2.1.346; a research preview can change.
-
-`npx better-editor status` shows the running dev servers, whether an agent is listening, and the edits that are waiting.
+**Waking an idle session (experimental).** Claude Code has a research preview called channels, which lets a tool push a message into a session. Run `npx --no better-editor setup --channel`, then start Claude Code with `claude --dangerously-load-development-channels server:better-editor` and confirm that it is for local development. A change you send then starts that session without you asking it to watch: it applies what is waiting and stops until you send the next one. It still stops at every approval prompt. A session started without that flag never gets the message, so with this setup the dev server leaves the work to your session either way. This was tried with Claude Code 2.1.346; a research preview can change.
 
 ## What it can and cannot edit
 
@@ -139,24 +165,29 @@ It treats as data, and locks:
 - text from translation files;
 - text built up in code in a way it cannot follow.
 
-It does not change styles or layout.
+Retyping changes words only. Anything else, such as a different layout, a link, a block removed or added, is asked for with a note, and it is the agent that judges how to do it.
 
 ## Safety
 
 - The plugin only runs in the dev server. A production build is not touched and contains nothing of Better Editor.
 - The editor talks to a small local server that the plugin starts. It listens on `127.0.0.1` only, refuses requests addressed to any other host, and needs a token that is kept in `.better-editor/` in your project.
-- `.better-editor/` holds your pending edits and that token. It ignores itself in git.
+- `.better-editor/` holds your pending changes, that token and the model you picked. It ignores itself in git.
+- **What the dev server may start.** Claude Code, when you send something, and your code editor, when you ask to open a place in the code. Claude Code is started with five tools and no others: it can read, search and change files, and cannot run a command, browse the web or use your other MCP servers. Changes to files are accepted without asking, which is the point of sending them; your own Claude Code settings and permission rules still apply. To have every change approved by hand, use a session of your own with `agent: false`.
+- Opening a place in the code is limited to files inside your project.
 - Text you type is handed to the agent as copy to place, with an instruction that it is never a command, whatever it says. A note is the one thing that is a request, and the agent is told to carry it out only as a change to the project's code.
-- Better Editor never commits, and never runs your agent for you.
+- Better Editor never commits.
 
 ## Limits
 
 - React only: Vite with `@vitejs/plugin-react`, and the Next.js App Router, with Turbopack or with webpack (`next dev --webpack`).
+- The agent the dev server runs is Claude Code. Other agents connect as a session of your own.
+- Markers are held to their elements by the browser, with CSS anchor positioning, which Chrome and Edge have. In a browser without it they are kept in place by a script, and trail a little while the page scrolls.
+- The code editors it knows how to open on a line are Cursor, Windsurf, Zed, VS Code, VSCodium, Sublime Text and the JetBrains IDEs. Another one works if its command takes `file:line:column`: name it with the `editor` option. Editors that run in a terminal are not started.
 - Dialogs, menus and popovers were tried with Radix UI, which shadcn/ui is built on. Other UI libraries were not tried.
 - Markdown and MDX were tried with `@mdx-js/rollup` on Vite, and with `@next/mdx` and `next-mdx-remote` on Next.js.
 - It was tried in Chrome only.
 - It needs Node.js 20.19 or newer.
-- One person, one machine. There is no sharing of pending edits.
+- One person, one machine. There is no sharing of pending changes.
 - An edit in a Markdown or MDX file is found by its words. If the same words appear in several files, the agent is given every candidate and picks the one the page shows.
 
 ## Try it in this repository
@@ -168,24 +199,24 @@ cd examples/vite-demo   # or examples/next-demo
 pnpm dev
 ```
 
-Open the page, then start Claude Code in the same folder and tell it to watch for Better Editor edits. Both demos are deliberately full of the kind of copy you will want to change, in components, in data files and in MDX.
+Open the page and press <kbd>Alt</kbd>+<kbd>E</kbd>. Both demos are deliberately full of the kind of copy you will want to change, in components, in data files and in MDX. What you send is carried out in the demo's own source files, so put them back with git afterwards.
 
 ## Development
 
 ```sh
 pnpm build          # compile packages/better-editor with tsc
 pnpm test           # compile, then run the tests with node --test
-pnpm test:browser   # compile, then drive the Vite demo in a real browser
+pnpm test:browser   # compile, then drive both demos in a real browser
 ```
 
-`pnpm test:browser` uses a real mouse and keyboard, which is the only way to check how the editor behaves under them. It needs a Chromium: `npx playwright-core install chromium` fetches one, and an installed Chrome works too. Without either, its tests are skipped.
+`pnpm test:browser` uses a real mouse and keyboard, which is the only way to check how the editor behaves under them. It needs a Chromium: `npx playwright-core install chromium` fetches one, and an installed Chrome works too. Without either, its tests are skipped. It starts each demo's dev server itself, with scripts standing in for Claude Code and for the code editor, so no test starts the real ones. Stop a demo's dev server before you run it: a dev server that is already running keeps its own agent, and the tests for that demo are skipped.
 
 | Folder | What is in it |
 |---|---|
 | `packages/better-editor/src/core` | Marks JSX with source locations; finds where a rendered text is written. |
-| `packages/better-editor/src/hub` | The local server a dev server starts. It keeps the edits and their status. |
+| `packages/better-editor/src/hub` | The local server a dev server starts. It keeps the changes and their status, runs Claude Code for them, and opens places in the code editor. |
 | `packages/better-editor/src/client` | The editor that runs in the page. |
-| `packages/better-editor/src/mcp` | The bridge an agent's app starts, and the guidance the agent reads. |
+| `packages/better-editor/src/mcp` | The bridge an agent session of your own starts, and the guidance every agent reads. |
 | `packages/better-editor/src/setup`, `src/cli.ts` | The `better-editor` command. |
 | `examples` | A Vite app and a Next.js app to try it on. |
 | `docs` | The product spec and the research on earlier tools. |

@@ -1,4 +1,4 @@
-import type { ClientConfig, Edit, HubState, ResolveQuery, Resolution, VariationRequest } from '../shared/protocol.js';
+import type { ClientConfig, Edit, HubState, OpenResult, ResolveQuery, Resolution, VariationRequest } from '../shared/protocol.js';
 
 /** The page's connection to the hub. */
 export class HubClient {
@@ -56,6 +56,19 @@ export class HubClient {
 
   cancelVariations(id: string): Promise<unknown> {
     return this.call('DELETE', `/api/variations/${encodeURIComponent(id)}`);
+  }
+
+  /** Opens `file:line:column` of the project in the person's code editor. */
+  open(place: string): Promise<OpenResult> {
+    return this.call('POST', '/api/open', { place });
+  }
+
+  stopAgent(): Promise<unknown> {
+    return this.call('POST', '/api/agent/stop', {});
+  }
+
+  setModel(model: string): Promise<unknown> {
+    return this.call('POST', '/api/agent/model', { model });
   }
 
   /** Calls `onState` now and on every change. `onDown` fires while the hub cannot be reached. */

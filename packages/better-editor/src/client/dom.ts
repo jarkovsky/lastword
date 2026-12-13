@@ -8,6 +8,10 @@ export const HIDDEN_ATTR = 'data-be-hidden';
 /** Wraps data inside a copy so it cannot be typed into. */
 export const LOCKED_ATTR = 'data-be-locked';
 export const HOST_TAG = 'better-editor-root';
+/** A piece of the editor's interface that is attached to an element of the page. It sits inside the host. */
+export const PIN_TAG = 'better-editor-pin';
+/** Names an element of the page so that a pin can be attached to it. */
+export const PIN_ATTR = 'data-be-pin';
 /** How data is marked in the markup handed to an agent. */
 export const DATA_TAG = 'be-data';
 
@@ -25,9 +29,8 @@ export function normalize(text: string): string {
 
 /** True for nodes that belong to the editor's own interface. */
 export function inUi(node: Node | null): boolean {
-  for (let current: Node | null = node; current; current = current.parentNode) {
-    if (current instanceof Element && current.localName === HOST_TAG) return true;
-    if (current instanceof ShadowRoot) return current.host.localName === HOST_TAG;
+  for (let current: Node | null = node; current; current = current instanceof ShadowRoot ? current.host : current.parentNode) {
+    if (current instanceof Element && (current.localName === HOST_TAG || current.localName === PIN_TAG)) return true;
   }
   return false;
 }
@@ -249,7 +252,9 @@ export function copyOf(block: HTMLElement, mark = ''): HTMLElement {
   for (const nested of [...copy.querySelectorAll(`[${CLONE_ATTR}]`)]) nested.remove();
   for (const hidden of [...copy.querySelectorAll(`[${HIDDEN_ATTR}]`)]) hidden.removeAttribute(HIDDEN_ATTR);
   for (const element of [...copy.querySelectorAll('[id]')]) element.removeAttribute('id');
+  for (const named of [...copy.querySelectorAll(`[${PIN_ATTR}]`)]) named.removeAttribute(PIN_ATTR);
   copy.removeAttribute('id');
+  copy.removeAttribute(PIN_ATTR);
   copy.removeAttribute(HIDDEN_ATTR);
   copy.setAttribute(CLONE_ATTR, mark);
   return copy;
@@ -394,7 +399,6 @@ export function textOfHtml(html: string): string {
 /** Where something sits on screen, hugging its words where it has any. */
 export function rectOf(anchor: HTMLElement | Text): DOMRect | null {
   if (!anchor.isConnected) return null;
-  if (anchor instanceof HTMLElement && anchor.getAttribute(CLONE_ATTR) === 'deleted') return anchor.getBoundingClientRect();
   const range = document.createRange();
   range.selectNodeContents(anchor);
   const rect = range.getBoundingClientRect();

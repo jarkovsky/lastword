@@ -261,6 +261,8 @@ test('with a channel, an agent that is not watching is told once when edits are 
     assert.equal(idle.getInstructions(), `${INSTRUCTIONS}\n\n${CHANNEL_INSTRUCTIONS}`);
     // The bridge needs a moment to find the dev server.
     await pause(600);
+    // An agent that a send wakes is one the dev server leaves the edits to.
+    assert.equal(hub.store.externalTakes(), true);
 
     await page('POST', '/api/edits', edit('m6', 'Missing words', 'Other words'));
     await page('POST', '/api/send', { ids: ['m6'] });
@@ -279,4 +281,28 @@ test('with a channel, an agent that is not watching is told once when edits are 
   } finally {
     await idle.close();
   }
+});
+
+test('a note reaches the agent with the words it is about, and a message about the page with no element', async () => {
+  const note = (id, extra) => ({ ...edit(id, 'Old words', ''), kind: 'note', note: 'Make this friendlier', ...extra });
+  await page('POST', '/api/edits', note('m7', { quote: 'Old' }));
+  await page('POST', '/api/edits', note('m8', { before: '', target: { callers: [], tag: 'page' } }));
+  await page('POST', '/api/send', { ids: ['m7', 'm8'] });
+  const work = JSON.parse(textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 5 } })).match(/\{[\s\S]*\}/)[0]);
+  const [pinned, message] = ['m7', 'm8'].map((id) => work.edits.find((item) => item.id === id));
+  assert.equal(pinned.quote, 'Old');
+  assert.equal(pinned.text, 'Old words');
+  assert.equal(pinned.element.at, 'apps/web/src/App.tsx:2:10');
+  assert.equal(message.about, 'the whole page');
+  assert.equal(message.element, undefined);
+
+  await client.callTool({
+    name: 'report_edits',
+    arguments: { results: [{ id: 'm7', status: 'applied', note: 'Reworded it.' }, { id: 'm8', status: 'applied', note: 'Done across the page.' }] },
+  });
+  const state = await page('GET', '/api/state');
+  // The pinned note stays with its element; the message lives on in the conversation.
+  assert.equal(state.edits.find((item) => item.id === 'm7').status, 'landed');
+  assert.equal(state.edits.find((item) => item.id === 'm8'), undefined);
+  assert.deepEqual(state.activity.map((line) => `${line.kind}: ${line.text}`).slice(-2), ['person: Make this friendlier', 'say: Done across the page.']);
 });

@@ -1,4 +1,4 @@
-import type { ClientConfig, Edit, HubState, Resolution, VariationRequest } from '../shared/protocol.js';
+import { type AgentActivity, type ClientConfig, type Edit, type HubState, PAGE_TAG, type VariationRequest } from '../shared/protocol.js';
 import { HubClient } from './api.js';
 import {
   CLONE_ATTR,
@@ -16,6 +16,7 @@ import {
   textNodesIn,
 } from './dom.js';
 import { HOVER_EVENTS, cancelsDefault } from './events.js';
+import { type Pin, Pins } from './pins.js';
 import { Session } from './session.js';
 import { css, icon, pageCss } from './styles.js';
 
@@ -45,6 +46,8 @@ function h<K extends keyof HTMLElementTagNameMap>(
   for (const child of children) if (child !== null && child !== undefined && child !== false) element.append(child);
   return element;
 }
+
+const solid = (children: Child[]): (Node | string)[] => children.filter((child): child is Node | string => !!child);
 
 /** A toolbar button. It never takes focus, so the caret stays where the person is typing. */
 function tool(label: string, content: Child[], action: () => void, extra = '', disabled = false): HTMLButtonElement {
@@ -78,65 +81,52 @@ function pressedBySpace(): boolean {
 }
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = isMac ? '⌘' : 'Ctrl ';
-
-function shortFile(file: string): string {
-  return file.split('/').slice(-2).join('/');
-}
+const ALT = isMac ? '⌥' : 'Alt+';
 
 function clip(text: string, length = 60): string {
   const flat = normalize(text);
   return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat;
 }
 
-/** What to tell the person about where a text comes from. */
-function describe(resolution: Resolution | undefined): { text: string; locked: boolean } {
-  if (!resolution) return { text: 'Looking up where this is written…', locked: false };
-  switch (resolution.kind) {
-    case 'literal':
-      return { text: `${shortFile(resolution.source.file)}:${resolution.source.line}`, locked: false };
-    case 'ambiguous':
-      return { text: `Written in ${resolution.candidates.length} places`, locked: false };
-    case 'mixed':
-      return { text: `${shortFile(resolution.source.file)}:${resolution.source.line} · part data`, locked: false };
-    case 'data':
-      return { text: 'Data, not written in your code', locked: true };
-  }
-}
+/** Whether a note is a message about the page, pinned to nothing. */
+const aboutPage = (edit: Edit): boolean => edit.target.tag === PAGE_TAG;
 
 function statusLine(edit: Edit, agent: HubState['agent']): string {
   switch (edit.status) {
     case 'pending':
       return 'Not sent yet';
     case 'sent':
-      return agent.waiting ? 'Sent. Your agent is picking it up' : agent.connected ? 'Sent. Waiting for your agent' : 'Sent. No agent is listening';
+      if (agent.waiting) return 'Sent. Your agent is picking it up';
+      if (agent.own?.enabled && agent.own.available) return 'Sent. Claude Code is starting';
+      return agent.connected ? 'Sent. Waiting for your agent' : 'Sent. No agent is there to take it';
     case 'working':
-      return 'Your agent is working on it';
+      return 'The agent is working on it';
     case 'applied':
       return 'Changed in the code. Checking the page';
     case 'landed':
-      if (edit.confirmedBy === 'agent') return 'Done, says your agent';
+      if (edit.confirmedBy === 'agent') return 'Done, says the agent';
       return edit.confirmedBy === 'page' ? 'Landed. The page shows it' : 'Landed. Found in the code';
     case 'failed':
-      return 'Could not be applied';
+      return 'Could not be done';
     case 'mismatch':
       return 'The page shows something else';
   }
 }
 
 function summary(edit: Edit): Child[] {
-  switch (edit.kind) {
-    case 'note':
-      return [`Note: ${clip(edit.note ?? '')}`];
-    case 'delete':
-      return ['Delete ', h('s', null, clip(edit.before, 48))];
-    case 'add':
-      return [`Add “${clip(edit.after, 48)}”`];
-    default:
-      if (edit.kind === 'block' && normalize(edit.before) === normalize(edit.after)) {
-        return [`Formatting or link in “${clip(edit.before, 40)}”`];
-      }
-      return [h('s', null, clip(edit.before, 28)), ` → ${clip(edit.after, 34)}`];
-  }
+  if (edit.kind === 'note') return [clip(edit.note ?? '')];
+  if (normalize(edit.before) === normalize(edit.after)) return [`Changed inside “${clip(edit.before, 40)}”`];
+  return [h('s', null, clip(edit.before, 28)), ` → ${clip(edit.after, 34)}`];
+}
+
+/** The state that says most about a group of edits: what went wrong first, then what is on its way. */
+function toneOf(edits: Edit[]): Edit['status'] {
+  const has = (...statuses: Edit['status'][]): boolean => edits.some((edit) => statuses.includes(edit.status));
+  if (has('failed', 'mismatch')) return 'failed';
+  if (has('working', 'applied')) return 'working';
+  if (has('sent')) return 'sent';
+  if (has('pending')) return 'pending';
+  return 'landed';
 }
 
 /** Marks the words that differ between two texts. */
@@ -167,6 +157,18 @@ function diff(before: string, after: string): { before: Child[]; after: Child[] 
   return { before: left, after: right };
 }
 
+/** Sets the size of a box, leaving the page alone when nothing changed. */
+function size(box: HTMLElement, width: number, height: number): void {
+  const next = `${Math.round(width)}x${Math.round(height)}`;
+  if (box.dataset.size === next) return;
+  box.dataset.size = next;
+  box.style.width = `${Math.round(width)}px`;
+  box.style.height = `${Math.round(height)}px`;
+}
+
+/** What the editor does with a click: nothing, retype the text, or pin a note. */
+type Mode = 'off' | 'edit' | 'note';
+
 interface Target {
   block: HTMLElement;
   /** The framework's text node the person pointed at, when there is one. */
@@ -174,46 +176,106 @@ interface Target {
 }
 
 interface Pop {
-  kind: 'edit' | 'note' | 'link' | 'variations';
-  editId?: string;
-  anchor: () => DOMRect | null;
+  kind: 'items' | 'note' | 'wordings';
+  /** The element the popover is attached to. Null puts it above the bar. */
+  element: Element | null;
+  /** Where on screen what it is about is. Null closes it. */
+  rect: () => DOMRect | null;
   /** Called when edits or agent state change while the popover is open. */
   update?: () => void;
   close?: () => void;
+  /** Called when the person clicks somewhere else, before it closes. */
+  leave?: () => void;
+  /** Keys pressed while the caret is nowhere in the editor. Returns whether the key was used. */
+  key?: (event: KeyboardEvent) => boolean;
+  below?: boolean;
 }
+
+/** One marker on the page: everything changed or noted on one element. */
+interface Marker {
+  key: Element;
+  pin: Pin;
+  button: HTMLButtonElement;
+  nodes: (HTMLElement | Text)[];
+  ids: string[];
+  sig: string;
+}
+
+const MODELS: [string, string][] = [
+  ['', 'Default model'],
+  ['haiku', 'Haiku, fastest'],
+  ['sonnet', 'Sonnet'],
+  ['opus', 'Opus'],
+];
 
 class Editor {
   private readonly session: Session;
   private readonly host = document.createElement(HOST_TAG);
   private readonly root: ShadowRoot;
+  private readonly pins: Pins;
+
   private readonly hoverOutline = h('div', { class: 'outline hover' });
   private readonly activeOutline = h('div', { class: 'outline active' });
   private readonly tag = h('div', { class: 'tag' });
-  private readonly badges = h('div');
   private readonly toolbar = h('div', { class: 'surface toolbar' });
   private readonly popover = h('div', { class: 'surface popover' });
+  private readonly hoverPin: Pin;
+  private readonly activePin: Pin;
+  private readonly tagPin: Pin;
+  private readonly toolbarPin: Pin;
+  private readonly popPin: Pin;
+
   private readonly bar = h('div', { class: 'surface bar' });
-  private readonly panel = h('div', { class: 'surface panel' });
+  private readonly tabs = h('div', { class: 'tabs' });
+  private readonly changesTop = h('div', { class: 'top' });
+  private readonly changesList = h('div', { class: 'list' });
+  private readonly changesPane = h('div', { class: 'pane' }, this.changesTop, this.changesList);
+  private readonly agentState = h('div', { class: 'top' });
+  private readonly agentControls = h('div', { class: 'top' });
+  private readonly feed = h('div', { class: 'feed' });
+  private readonly help = h('div', { class: 'help' });
+  private readonly message = h('textarea', { placeholder: 'Ask for a change on this page…', rows: 1, 'aria-label': 'Message for the agent' });
+  private readonly composer = h('div', { class: 'composer' }, this.message, button('Send', () => this.sendMessage(), 'primary', [glyph('send')]));
+  private readonly agentPane = h('div', { class: 'pane' }, this.agentState, this.agentControls, this.feed, this.help, this.composer);
+  private readonly panel = h('div', { class: 'surface panel' }, this.tabs, this.changesPane, this.agentPane);
   private readonly toastBox = h('div', { class: 'surface toast' });
 
-  private on = false;
+  private mode: Mode = 'off';
   private hover: Target | null = null;
   private hoverInfo: { text: string; locked: boolean } | null = null;
-  /** An element picked without typing into it. */
+  /** A text that cannot be retyped, picked to leave a note on or to look up. */
   private selected: HTMLElement | null = null;
   /** The framework's text node the person is working on. */
   private focusText: Text | null = null;
   private pop: Pop | null = null;
   private panelOpen = false;
-  private helpOpen = false;
-  private badgeAnchors = new Map<HTMLElement, HTMLElement | Text>();
+  private tab: 'changes' | 'agent' = 'changes';
+  private markers = new Map<Element, Marker>();
+  /** Whether each change goes to the agent as soon as it is made. */
+  private live = false;
+  private liveTimer = 0;
+  /** Edits the person took back, which sending by itself leaves alone. */
+  private held = new Set<string>();
+  private sigs: Record<string, string> = {};
+  private idents = new WeakMap<object, number>();
+  private identCount = 0;
+  /** Set when the box for writing to the agent should take the caret once it is on screen. */
+  private wantsMessage = false;
+  private above: Record<string, boolean | undefined> = {};
+  private aboveFor: Record<string, unknown> = {};
   private toastTimer = 0;
   private looping = false;
   private pressed = false;
   private stale = false;
   private pressTimer = 0;
-  private pointer: { x: number; y: number } | null = null;
   private frames = 0;
+  /** What the page's root element should say the pointer does, or null for nothing. */
+  private cursor: string | null = null;
+  /** Where the pointer was last seen, while it is over the page. */
+  private pointer: { x: number; y: number } | null = null;
+  /** Whether the page was moving the last time things were placed. */
+  private wasMoving = false;
+  private moves = 0;
   private clicks = 0;
 
   constructor(config: ClientConfig) {
@@ -221,20 +283,29 @@ class Editor {
     this.session = new Session(api, { changed: () => this.render(), notify: (message) => this.toast(message) });
 
     this.root = this.host.attachShadow({ mode: 'open' });
-    this.root.append(
-      h('style', null, css),
-      this.hoverOutline,
-      this.activeOutline,
-      this.tag,
-      this.badges,
-      this.toolbar,
-      this.popover,
-      this.panel,
-      this.toastBox,
-      this.bar,
-    );
+    // An element the editor made is its own to name. One of the page's is, once React has it.
+    this.pins = new Pins(this.host, css, (element) => !!cloneOf(element) || this.session.settledFor(element));
+    this.pins.style(this.root);
+    // Pins are children of the editor's element, and show through this slot.
+    this.root.append(h('slot'), this.panel, this.toastBox, this.bar);
+    this.hoverPin = this.pins.create(1, true);
+    this.activePin = this.pins.create(2, true);
+    this.tagPin = this.pins.create(3, true);
+    this.toolbarPin = this.pins.create(5);
+    this.popPin = this.pins.create(6);
+    this.hoverPin.root.append(this.hoverOutline);
+    this.activePin.root.append(this.activeOutline);
+    this.tagPin.root.append(this.tag);
+    this.toolbarPin.root.append(this.toolbar);
+    this.popPin.root.append(this.popover);
     document.head.append(h('style', { 'data-be-style': true }, pageCss));
     this.mount();
+
+    this.message.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+      event.preventDefault();
+      this.sendMessage();
+    });
 
     // The page must not react to what happens inside the editor's own interface.
     const own = ['keydown', 'keyup', 'keypress', 'input', 'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'wheel', 'focusin', ...HOVER_EVENTS];
@@ -265,6 +336,7 @@ class Editor {
       );
     }
     window.addEventListener('mousemove', (event) => this.onMove(event), capture);
+    document.documentElement.addEventListener('mouseleave', () => (this.pointer = null));
     // While the editor is on, the page holds still under the pointer. A menu that moves focus
     // to the item the pointer is over, or a tooltip that closes when the pointer leaves it,
     // would otherwise take the text away from the person typing it.
@@ -292,18 +364,37 @@ class Editor {
       () => this.session.setOffline(),
     );
     try {
-      if (sessionStorage.getItem('better-editor:on') === '1') this.setMode(true);
+      this.live = localStorage.getItem('better-editor:live') === '1';
+      const mode = sessionStorage.getItem('better-editor:mode');
+      if (mode === 'edit' || mode === 'note') this.setMode(mode);
     } catch {
       // Storage can be blocked; the editor then starts switched off.
     }
     this.render();
   }
 
-  /** Keeps the interface in the page, and above a modal dialog when one is open. */
+  private get on(): boolean {
+    return this.mode !== 'off';
+  }
+
+  /** Keeps the interface in the page: above a modal dialog when one is open, and after everything else. */
   private mount(): void {
     const modals = [...document.querySelectorAll('dialog[open]')].filter((dialog) => dialog.matches(':modal'));
     const parent = modals[modals.length - 1] ?? document.body;
-    if (this.host.parentNode !== parent) parent.append(this.host);
+    if (this.host.parentNode !== parent) {
+      parent.append(this.host);
+      this.pins.retry();
+      return;
+    }
+    // A layer the page adds after the editor's element, as UI libraries do for a menu or a dialog,
+    // can only hold a pin when the editor's element comes after it. Moving the element takes the
+    // caret out of it, so it stays put while the person is typing in it.
+    let later = this.host.nextElementSibling;
+    while (later && /^(script|style|link|template|noscript)$/.test(later.localName)) later = later.nextElementSibling;
+    if (!later || this.pressed || this.moves >= 40 || this.host.contains(document.activeElement)) return;
+    this.moves++;
+    parent.append(this.host);
+    this.pins.retry();
   }
 
   private keepReachable(): void {
@@ -314,23 +405,35 @@ class Editor {
 
   // ---- Mode ----
 
-  private setMode(on: boolean): void {
-    if (this.on === on) return;
-    this.on = on;
+  private setMode(mode: Mode): void {
+    if (this.mode === mode) return;
+    this.mode = mode;
     try {
-      sessionStorage.setItem('better-editor:on', on ? '1' : '0');
+      sessionStorage.setItem('better-editor:mode', mode);
     } catch {
       // Not remembered across reloads, nothing else is lost.
     }
-    if (!on) {
-      this.session.commit();
-      this.hover = null;
-      this.selected = null;
-      this.focusText = null;
-      if (this.pop?.kind !== 'edit') this.closePopover();
-      document.documentElement.removeAttribute('data-be-mode');
-    }
+    this.session.commit();
+    this.hover = null;
+    this.hoverInfo = null;
+    this.selected = null;
+    this.focusText = null;
+    if (this.pop && this.pop.kind !== 'items') this.closePopover();
+    this.showCursor(mode === 'off' ? null : mode === 'note' ? 'note' : 'pick');
     this.render();
+  }
+
+  /**
+   * Says on the page's root element what the pointer would do, which the page's style sheet
+   * turns into a cursor. On a page the server rendered, React hydrates that element too,
+   * so the mark waits for it like every other: `place()` asks again each frame.
+   */
+  private showCursor(cursor: string | null): void {
+    this.cursor = cursor;
+    const root = document.documentElement;
+    if (root.getAttribute('data-be-mode') === cursor) return;
+    if (cursor === null) root.removeAttribute('data-be-mode');
+    else if (this.session.settledFor(root)) root.setAttribute('data-be-mode', cursor);
   }
 
   // ---- Pointing ----
@@ -363,8 +466,8 @@ class Editor {
   }
 
   private onMove(event: MouseEvent): void {
-    if (!this.on) return;
     this.pointer = { x: event.clientX, y: event.clientY };
+    if (!this.on) return;
     if (inUi(event.target as Node) || this.session.active?.clone.contains(event.target as Node)) {
       this.setHover(null);
       return;
@@ -372,38 +475,70 @@ class Editor {
     this.setHover(this.targetAt(event.clientX, event.clientY));
   }
 
-  private setHover(target: Target | null): void {
+  /** After a scroll the pointer is over something else, though it did not move and no event says so. */
+  private hoverAgain(): void {
+    if (!this.on || !this.pointer) return;
+    const { x, y } = this.pointer;
+    const under = document.elementFromPoint(x, y);
+    if (!under || inUi(under) || this.session.active?.clone.contains(under)) this.setHover(null);
+    else this.setHover(this.targetAt(x, y));
+  }
+
+  /**
+   * Whether something that stays put while the page scrolls, such as a header
+   * that sticks or a dialog's backdrop, lies over a point of an element.
+   */
+  private covered(anchor: Element, x: number, y: number): boolean {
+    if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return false;
+    const top = document.elementsFromPoint(x, y).find((element) => !inUi(element));
+    if (!top || top === anchor || top.contains(anchor) || anchor.contains(top)) return false;
+    for (let element: Element | null = top; element && !element.contains(anchor); element = element.parentElement) {
+      const position = getComputedStyle(element).position;
+      if (position === 'fixed' || position === 'sticky') return true;
+    }
+    return false;
+  }
+
+  private setHover(found: Target | null): void {
+    // Retyping is for text. Anything can carry a note.
+    const target = found && this.mode === 'edit' && !this.isText(found) ? null : found;
     const same = target?.block === this.hover?.block && target?.node === this.hover?.node;
     if (same) return;
     this.hover = target;
     this.hoverInfo = null;
-    const root = document.documentElement;
-    if (!target || target.block === this.selected) {
-      root.setAttribute('data-be-mode', 'pick');
+    if (this.mode === 'note') {
+      this.showCursor('note');
+      if (target) this.hoverInfo = { text: `Note on ${target.block.localName}`, locked: false };
       return;
     }
-    root.setAttribute('data-be-mode', this.isText(target) ? 'text' : 'pick');
-    if (target.node) {
-      const node = target.node;
-      const show = (resolution: Resolution | undefined): void => {
-        if (this.hover?.node !== node) return;
-        this.hoverInfo = describe(resolution);
-        if (this.hoverInfo.locked) root.setAttribute('data-be-mode', 'locked');
-      };
-      const known = this.session.known(node);
-      if (known) show(known);
-      else void this.session.resolve([node]).then((found) => show(found.get(node)));
-    } else if (target.block.hasAttribute(CLONE_ATTR)) {
-      this.hoverInfo = { text: target.block.getAttribute(CLONE_ATTR) === 'added' ? 'New block' : 'Changed block', locked: false };
-    } else {
-      const stamp = target.block.getAttribute(STAMP_ATTR) ?? '';
-      const [file, line] = [stamp.replace(/:\d+:\d+$/, ''), /:(\d+):\d+$/.exec(stamp)?.[1]];
-      this.hoverInfo = { text: `<${target.block.localName}> ${file ? `${shortFile(file)}:${line}` : ''}`.trim(), locked: false };
+    if (!target || target.block === this.selected) {
+      this.showCursor('pick');
+      return;
     }
+    this.showCursor('text');
+    const node = target.node;
+    if (!node) return;
+    const show = (kind: string | undefined): void => {
+      if (this.hover?.node !== node || kind !== 'data') return;
+      this.hoverInfo = { text: 'Data, not written in your code', locked: true };
+      this.showCursor('locked');
+    };
+    const known = this.session.known(node);
+    if (known) show(known.kind);
+    else void this.session.resolve([node]).then((found) => show(found.get(node)?.kind));
   }
 
   private onDown(event: MouseEvent): void {
-    if (!this.on || inUi(event.target as Node)) return;
+    if (inUi(event.target as Node)) return;
+    if (!this.on) {
+      // A popover left open from a marker closes when the person goes back to the page.
+      if (this.pop) {
+        this.pop.leave?.();
+        this.closePopover();
+        this.render();
+      }
+      return;
+    }
     const active = this.session.active;
     if (active?.clone.contains(event.target as Node)) {
       // The browser places the caret; the page hears nothing.
@@ -414,17 +549,27 @@ class Editor {
     event.stopPropagation();
     event.preventDefault();
     if (event.button !== 0) return;
+    this.pop?.leave?.();
     this.closePopover();
     this.panelOpen = false;
     const target = this.targetAt(event.clientX, event.clientY);
     if (active) this.session.commit();
     this.selected = null;
     this.focusText = null;
-    if (target) void this.activate(target, { x: event.clientX, y: event.clientY });
-    else this.render();
+    if (!target) {
+      this.render();
+    } else if (event.altKey) {
+      this.openInEditor(target.node ?? target.block);
+      this.render();
+    } else if (this.mode === 'note') {
+      this.openNote(target.block);
+      this.render();
+    } else {
+      void this.activate(target, { x: event.clientX, y: event.clientY });
+    }
   }
 
-  /** In edit mode the page does not get clicks: links do not navigate and buttons do not fire. */
+  /** While the editor is on, the page does not get clicks: links do not navigate and buttons do not fire. */
   private onBlocked(event: Event): void {
     if (!this.on || inUi(event.target as Node)) return;
     event.stopPropagation();
@@ -432,18 +577,16 @@ class Editor {
     if (cancelsDefault(event.type, typing)) event.preventDefault();
   }
 
-  /** Starts editing what was clicked, or picks it when it has no words of its own to retype. */
+  /** Starts retyping what was clicked, or picks it when it is data that cannot be retyped. */
   private async activate(target: Target, point?: { x: number; y: number }): Promise<void> {
     const turn = ++this.clicks;
     const { block, node } = target;
-    const busy = this.session.busy(block);
-    if (busy) {
-      this.toast('Your agent is working on this. You can change it again once it has landed.');
+    if (!this.isText(target)) {
       this.render();
       return;
     }
-    if (!this.isText(target)) {
-      this.selected = block;
+    if (this.session.busy(block)) {
+      this.toast('The agent is working on this. You can change it again once it has landed.');
       this.render();
       return;
     }
@@ -469,47 +612,58 @@ class Editor {
   // ---- Keys ----
 
   private onKey(event: KeyboardEvent): void {
-    if (inUi(event.target as Node)) return;
+    if (inUi(event.target as Node)) {
+      // A button of the editor's that has the focus does not take the mode keys away. A field of its does: there they type.
+      const from = event.composedPath()[0];
+      const field = from instanceof HTMLElement && (from.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(from.tagName));
+      const mode = event.altKey && !event.metaKey && !event.ctrlKey && (event.code === 'KeyE' || event.code === 'KeyN');
+      if (field || !mode) return;
+    }
     const typingElsewhere =
       event.target instanceof HTMLElement &&
       !cloneOf(event.target) &&
       (event.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName));
-    if (event.altKey && !event.metaKey && !event.ctrlKey && event.code === 'KeyE' && !typingElsewhere) {
+    if (event.altKey && !event.metaKey && !event.ctrlKey && (event.code === 'KeyE' || event.code === 'KeyN') && !typingElsewhere) {
       event.preventDefault();
       event.stopPropagation();
-      this.setMode(!this.on);
+      const mode = event.code === 'KeyE' ? 'edit' : 'note';
+      this.setMode(this.mode === mode ? 'off' : mode);
       return;
     }
-    if (!this.on) return;
     const mod = event.metaKey || event.ctrlKey;
     const active = this.session.active;
 
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && (this.on || this.pop || this.panelOpen)) {
       event.preventDefault();
       event.stopPropagation();
       if (this.pop) this.closePopover();
       else if (active) this.session.cancel();
       else if (this.selected) this.selected = null;
       else if (this.panelOpen) this.panelOpen = false;
-      else this.setMode(false);
+      else this.setMode('off');
       this.render();
       return;
     }
+    if (this.pop?.key && !active && !typingElsewhere && this.pop.key(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (!this.on) return;
     if (active) {
       event.stopPropagation();
-      if (event.key === 'Enter' && event.shiftKey) {
+      if (event.key === 'Enter') {
+        // Text is retyped, not laid out: there are no line breaks to add.
         event.preventDefault();
-        document.execCommand('insertLineBreak');
-      } else if (event.key === 'Enter') {
-        event.preventDefault();
+        if (event.shiftKey) return;
         this.session.commit();
         if (mod) void this.send();
       } else if (event.key === 'Tab') {
         event.preventDefault();
         this.step(event.shiftKey ? -1 : 1);
-      } else if (mod && event.key.toLowerCase() === 'k') {
+      } else if (mod && !event.altKey && ['b', 'i', 'u', 'k'].includes(event.key.toLowerCase())) {
+        // Nor is it made bold or turned into a link. That is asked for with a note.
         event.preventDefault();
-        this.openLink();
       } else if (event.key === ' ' && !mod && !event.altKey && !event.isComposing && pressedBySpace()) {
         // A browser takes Space in a button for a press, and types nothing.
         event.preventDefault();
@@ -522,10 +676,6 @@ class Editor {
       event.preventDefault();
       event.stopPropagation();
       void this.send();
-    } else if (this.selected && (event.key === 'Backspace' || event.key === 'Delete')) {
-      event.preventDefault();
-      event.stopPropagation();
-      this.deleteSelected();
     }
   }
 
@@ -537,7 +687,14 @@ class Editor {
   }
 
   private onUiKey(event: KeyboardEvent): void {
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape') {
+      // A button of the editor's that has the focus still lets the arrow keys step through what a popover shows.
+      // Enter and Space are left to the button.
+      const from = event.composedPath()[0];
+      const field = from instanceof HTMLElement && (from.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(from.tagName));
+      if (!field && event.key !== 'Enter' && event.key !== ' ' && this.pop?.key?.(event)) event.preventDefault();
+      return;
+    }
     event.preventDefault();
     if (this.pop) this.closePopover();
     else this.panelOpen = false;
@@ -580,50 +737,82 @@ class Editor {
 
   // ---- Actions ----
 
-  private async send(): Promise<void> {
-    const pending = this.session.state.edits.filter((edit) => edit.status === 'pending').length;
-    if (!pending && !this.session.active) return;
-    await this.session.send();
+  /** Changes and notes, without the messages written to the agent, which live in the conversation. */
+  private changes(): Edit[] {
+    return this.session.state.edits.filter((edit) => !aboutPage(edit));
+  }
+
+  /** Whether anything is there to take what is sent. */
+  private agentThere(): boolean {
     const agent = this.session.state.agent;
-    if (!agent.connected) {
-      this.helpOpen = true;
+    return agent.waiting || agent.connected || !!(agent.own?.enabled && agent.own.available !== false);
+  }
+
+  private async send(only?: string[]): Promise<void> {
+    const pending = this.session.state.edits.some((edit) => edit.status === 'pending');
+    if (!pending && !this.session.active) return;
+    await this.session.send(only);
+    if (!only) this.held.clear();
+    if (!this.agentThere()) {
+      this.tab = 'agent';
       this.panelOpen = true;
     }
     this.render();
   }
 
-  private format(command: 'bold' | 'italic'): void {
-    document.execCommand('styleWithCSS', false, 'false');
-    document.execCommand(command);
+  /** In live mode, sends what the person just changed, a moment after they are done with it. */
+  private autoSend(): void {
+    if (!this.live || this.liveTimer) return;
+    const waiting = (): string[] => this.changes().filter((edit) => edit.status === 'pending' && !this.held.has(edit.id)).map((edit) => edit.id);
+    if (!waiting().length) return;
+    this.liveTimer = window.setTimeout(() => {
+      this.liveTimer = 0;
+      // Not in the middle of typing: the next change on the page asks again.
+      if (!this.live || this.session.active || this.pop?.kind === 'note' || this.pop?.kind === 'wordings') return;
+      const ids = waiting();
+      if (ids.length) void this.send(ids);
+    }, 700);
   }
 
-  private deleteSelected(): void {
-    const block = this.selected;
-    if (!block) return;
-    this.selected = null;
-    this.session.deleteBlock(block);
-  }
-
-  private duplicate(block: HTMLElement): void {
-    this.selected = null;
-    const active = this.session.duplicateBlock(block);
-    active.clone.focus({ preventScroll: true });
-    const selection = document.getSelection();
-    selection?.selectAllChildren(active.clone);
-    active.clone.scrollIntoView({ block: 'nearest' });
+  private setLive(on: boolean): void {
+    this.live = on;
+    try {
+      localStorage.setItem('better-editor:live', on ? '1' : '0');
+    } catch {
+      // Not remembered, nothing else is lost.
+    }
+    this.held.clear();
     this.render();
+  }
+
+  /** Writes to the agent about the page as a whole. */
+  private sendMessage(): void {
+    const text = this.message.value.trim();
+    if (!text) return;
+    this.message.value = '';
+    const id = this.session.setNote(null, text);
+    void this.session.send([id]).then(() => this.render());
+  }
+
+  private openInEditor(target: Text | Element | Edit): void {
+    const place = this.session.placeOf(target);
+    if (place) void this.session.open(place);
+    else this.toast('The page does not know where this is written.');
   }
 
   private editAgain(edit: Edit): void {
     const anchor = this.session.anchors(edit)[0];
     if (!anchor) return;
     this.closePopover();
-    if (!this.on) this.setMode(true);
+    if (edit.kind === 'note') {
+      const element = anchor instanceof Text ? anchor.parentElement : anchor;
+      if (element) this.openNote(element, edit);
+      return;
+    }
+    if (this.mode !== 'edit') this.setMode('edit');
     if (anchor instanceof Text) {
       const block = blockFor(anchor);
       if (block) void this.activate({ block, node: anchor });
-    } else if (edit.kind === 'note') {
-      this.openNote(anchor, edit);
     } else {
       void this.activate({ block: cloneOf(anchor) ?? anchor, node: null });
     }
@@ -631,11 +820,11 @@ class Editor {
 
   // ---- Popovers ----
 
-  private openPopover(pop: Pop, ...content: Child[]): void {
+  private openPopover(pop: Pop, extra: string, ...content: Child[]): void {
     this.closePopover();
     this.pop = pop;
-    this.popover.replaceChildren(...content.filter((child): child is Node | string => !!child));
-    this.popover.classList.add('on');
+    this.popover.className = `surface ${extra}`;
+    this.popover.replaceChildren(...solid(content));
     this.loop();
   }
 
@@ -643,91 +832,102 @@ class Editor {
     const pop = this.pop;
     if (!pop) return;
     this.pop = null;
-    this.popover.classList.remove('on');
     this.popover.replaceChildren();
+    this.popPin.show(false);
     pop.close?.();
   }
 
-  /** Shows an edit's details next to it, or above the bar when its text is not on the page right now. */
-  private openEdit(editId: string, anchor: HTMLElement | Text | null): void {
+  /** Whether a marker's popover is open. */
+  private showsItems(key: Element): boolean {
+    return this.pop?.kind === 'items' && this.pop.element === key;
+  }
+
+  /**
+   * Shows everything changed or noted on one element next to it, or above the
+   * bar when it is not on the page right now.
+   */
+  private openItems(ids: string[], element: Element | null, rect: () => DOMRect | null): void {
     const build = (): Child[] | null => {
-      const edit = this.session.edit(editId);
-      if (!edit) return null;
+      const edits = ids.map((id) => this.session.edit(id)).filter((edit): edit is Edit => !!edit);
+      if (!edits.length) return null;
       const agent = this.session.state.agent;
-      const nodes: Child[] = [h('h4', { 'data-tone': edit.status }, h('span', { class: 'dot' }), statusLine(edit, agent))];
-
-      if (edit.kind === 'note') {
-        nodes.push(h('div', { class: 'compare' }, h('span', { class: 'cap' }, 'Note'), edit.note ?? ''));
-      } else if (edit.kind === 'delete') {
-        nodes.push(h('div', { class: 'compare' }, h('span', { class: 'cap' }, 'Deleted'), h('del', null, clip(edit.before, 400))));
-      } else if (edit.kind === 'add') {
-        nodes.push(h('div', { class: 'compare' }, h('span', { class: 'cap' }, 'New block'), h('ins', null, clip(edit.after, 400))));
-      } else {
-        const marked = diff(normalize(edit.before), normalize(edit.after));
-        nodes.push(
-          h('div', { class: 'compare' }, h('span', { class: 'cap' }, 'Before'), ...marked.before),
-          h('div', { class: 'compare' }, h('span', { class: 'cap' }, 'After'), ...marked.after),
+      const items = h('div', { class: 'items' });
+      for (const edit of edits) {
+        const item = h(
+          'div',
+          { class: 'item', 'data-tone': edit.status },
+          h(
+            'div',
+            { class: 'head' },
+            edit.status === 'working' || edit.status === 'applied' ? h('span', { class: 'spinner' }) : glyph(edit.kind === 'note' ? 'note' : 'pencil'),
+            edit.kind === 'note' ? 'Note' : 'Text',
+            h('span', { class: 'state' }, `· ${statusLine(edit, agent)}`),
+          ),
         );
-        if (edit.kind === 'block' && normalize(edit.before) === normalize(edit.after)) {
-          nodes.push(h('p', { style: 'margin-top:8px' }, 'Same words. The formatting or a link changed.'));
+        if (edit.kind === 'note') {
+          if (edit.quote) item.append(h('div', { class: 'quote' }, `“${clip(edit.quote, 160)}”`));
+          item.append(h('div', { class: 'compare' }, edit.note ?? ''));
+        } else {
+          const marked = diff(normalize(edit.before), normalize(edit.after));
+          item.append(
+            h('div', { class: 'compare' }, h('span', { class: 'cap' }, 'Before'), ...marked.before),
+            h('div', { class: 'compare' }, h('span', { class: 'cap' }, 'After'), ...marked.after),
+          );
         }
+
+        const failed = edit.status === 'failed' || edit.status === 'mismatch';
+        if (edit.result && !failed) item.append(h('div', { class: 'reply' }, h('span', { class: 'cap' }, 'Agent'), edit.result));
+        const meta = h('div', { class: 'meta' });
+        const places = this.session.places(edit);
+        if (places > 1) meta.append(h('span', { class: 'warn' }, `Changes ${places} places on this page. They share one source.`));
+        if (edit.resolution?.kind === 'ambiguous') {
+          meta.append(h('span', null, `These words are written in ${edit.resolution.candidates.length} places. The agent picks the one this page uses.`));
+        }
+        if (edit.result && failed) meta.append(h('span', { class: 'error' }, edit.result));
+        if (edit.reverts) meta.append(h('span', null, 'This puts the earlier text back.'));
+        if (meta.childNodes.length) item.append(meta);
+
+        const actions = h('div', { class: 'actions' });
+        const discard = button('Discard', () => this.session.discard(edit.id), 'danger');
+        if (edit.status === 'pending') {
+          actions.append(
+            discard,
+            h('span', { class: 'grow' }),
+            button(edit.kind === 'note' ? 'Reword' : 'Edit', () => this.editAgain(edit)),
+            button('Send', () => void this.send([edit.id]), 'primary'),
+          );
+        } else if (edit.status === 'sent' || edit.status === 'working') {
+          actions.append(
+            button('Take back', () => {
+              this.held.add(edit.id);
+              void this.session.recall(edit.id);
+            }),
+          );
+        } else if (edit.status === 'landed') {
+          const node = this.session.anchors(edit).find((anchor): anchor is Text => anchor instanceof Text && normalize(anchor.data) === normalize(edit.after));
+          if (edit.kind === 'text' && node) {
+            const peek = button('Hold to see before', () => undefined);
+            const hide = (): void => this.session.tryOn(null);
+            peek.addEventListener('mousedown', () => this.session.tryOn(node, edit.before));
+            peek.addEventListener('mouseup', hide);
+            peek.addEventListener('mouseleave', hide);
+            actions.append(peek);
+          }
+          actions.append(h('span', { class: 'grow' }), button('Dismiss', () => this.session.dismiss([edit.id])));
+          if (edit.kind !== 'note') actions.append(button('Revert', () => void this.session.revert(edit.id), '', [glyph('undo')]));
+        } else if (failed) {
+          actions.append(discard, h('span', { class: 'grow' }), button('Send again', () => void this.session.retry(edit.id), 'primary'));
+        }
+        if (actions.childNodes.length) item.append(actions);
+        items.append(item);
       }
 
-      const meta = h('div', { class: 'meta' });
-      const resolution = edit.resolution;
-      if (resolution?.kind === 'literal' || resolution?.kind === 'mixed') {
-        meta.append(h('span', null, 'From ', h('code', null, `${resolution.source.file}:${resolution.source.line}`)));
-      } else if (resolution?.kind === 'ambiguous') {
-        meta.append(h('span', null, `These words are written in ${resolution.candidates.length} places. Your agent picks the one this page uses.`));
-      } else if (edit.target.parent) {
-        meta.append(h('span', null, 'Near ', h('code', null, edit.target.parent.replace(/:\d+$/, ''))));
-      }
-      const places = this.session.places(edit);
-      if (places > 1) meta.append(h('span', { class: 'warn' }, `Changes ${places} places on this page. They share one source.`));
-      if (edit.result) meta.append(h('span', { class: edit.status === 'failed' || edit.status === 'mismatch' ? 'error' : '' }, edit.result));
-      if (edit.reverts) meta.append(h('span', null, 'This puts the earlier text back.'));
-      if (!anchor) meta.append(h('span', null, 'This text is not on the page right now.'));
-      if (meta.childNodes.length) nodes.push(meta);
-
-      const actions = h('div', { class: 'actions' });
-      const discard = button('Discard', () => {
-        this.closePopover();
-        this.session.discard(edit.id);
-      }, 'danger');
-      if (edit.status === 'pending') {
-        actions.append(discard, h('span', { class: 'grow' }), button(edit.kind === 'note' ? 'Reword' : 'Edit', () => this.editAgain(edit)));
-      } else if (edit.status === 'sent' || edit.status === 'working') {
-        actions.append(button('Take back', () => void this.session.recall(edit.id)));
-      } else if (edit.status === 'landed') {
-        if (edit.kind === 'text') {
-          const peek = button('Hold to see before', () => undefined);
-          const node = anchor instanceof Text && normalize(anchor.data) === normalize(edit.after) ? anchor : null;
-          const show = (): void => {
-            if (node) this.session.tryOn(node, edit.before);
-          };
-          const hide = (): void => this.session.tryOn(null);
-          peek.addEventListener('mousedown', show);
-          peek.addEventListener('mouseup', hide);
-          peek.addEventListener('mouseleave', hide);
-          if (node) actions.append(peek);
-        }
-        actions.append(
-          h('span', { class: 'grow' }),
-          button('Dismiss', () => {
-            this.closePopover();
-            this.session.dismiss([edit.id]);
-          }),
-        );
-        if (edit.kind !== 'note') {
-          actions.append(button('Revert', () => {
-            this.closePopover();
-            void this.session.revert(edit.id);
-          }, '', [glyph('undo')]));
-        }
-      } else if (edit.status === 'failed' || edit.status === 'mismatch') {
-        actions.append(discard, h('span', { class: 'grow' }), button('Send again', () => void this.session.retry(edit.id), 'primary'));
-      }
-      if (actions.childNodes.length) nodes.push(actions);
+      const nodes: Child[] = [items];
+      const placed = edits.find((edit) => this.session.placeOf(edit));
+      const foot = h('div', { class: 'foot' });
+      if (!element) foot.append(h('span', { class: 'grow', style: 'color:var(--muted);font-size:12px;align-self:center' }, 'Not on the page right now.'));
+      if (placed) foot.append(button('Open in editor', () => this.openInEditor(placed), 'quiet', [glyph('code')]));
+      if (foot.childNodes.length) nodes.push(foot);
       return nodes;
     };
 
@@ -735,170 +935,162 @@ class Editor {
     if (!first) return;
     this.openPopover(
       {
-        kind: 'edit',
-        editId,
-        anchor: () => (anchor?.isConnected ? rectOf(anchor) : this.bar.getBoundingClientRect()),
+        kind: 'items',
+        element,
+        rect,
         update: () => {
           const next = build();
-          if (next) this.popover.replaceChildren(...next.filter((child): child is Node | string => !!child));
+          if (next) this.popover.replaceChildren(...solid(next));
           else this.closePopover();
         },
         close: () => this.session.tryOn(null),
       },
+      'popover',
       ...first,
     );
   }
 
-  private openNote(block: HTMLElement, existing?: Edit): void {
-    const input = h('textarea', { placeholder: 'What should change here?', rows: 3 });
+  /** Writes a note for the agent, pinned to an element. `quote` holds the words the person had selected. */
+  private openNote(block: HTMLElement, existing?: Edit, quote?: string): void {
+    const input = h('textarea', { placeholder: 'What should change here?', rows: 3, 'aria-label': 'Note for the agent' });
     input.value = existing?.note ?? '';
-    const save = (): void => {
+    let done = false;
+    const save = (sendNow: boolean): void => {
+      if (done) return;
+      done = true;
       const note = input.value.trim();
       this.closePopover();
-      if (!note) return;
-      this.session.setNote(block, note, existing?.id);
+      if (!note || (existing && note === existing.note)) {
+        this.render();
+        return;
+      }
+      const id = this.session.setNote(block, note, existing?.id, quote);
       this.selected = null;
+      if (sendNow) void this.send([id]);
       this.render();
     };
     input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !event.shiftKey) {
-        event.preventDefault();
-        save();
-      }
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+      event.preventDefault();
+      save(event.metaKey || event.ctrlKey);
     });
+    const said = existing?.quote ?? quote;
     this.openPopover(
-      { kind: 'note', anchor: () => (block.isConnected ? block.getBoundingClientRect() : null) },
-      h('h4', null, glyph('note'), 'Note for your agent'),
-      input,
-      h('div', { class: 'actions' }, h('span', { class: 'grow' }), button('Cancel', () => this.closePopover()), button('Add note', save, 'primary')),
-    );
-    input.focus();
-  }
-
-  private openLink(): void {
-    const active = this.session.active;
-    const selection = document.getSelection();
-    if (!active || !selection?.rangeCount) return;
-    const range = selection.getRangeAt(0).cloneRange();
-    if (!active.clone.contains(range.commonAncestorContainer)) return;
-    const start = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
-    const found = start?.closest('a') ?? null;
-    const existing = found && active.clone.contains(found) && found !== active.clone ? found : null;
-    if (range.collapsed && !existing) {
-      this.toast('Select the words you want to turn into a link first.');
-      return;
-    }
-    const input = h('input', { type: 'url', placeholder: 'https://… or /path' });
-    input.value = existing?.getAttribute('href') ?? '';
-    const restore = (): void => {
-      active.clone.focus({ preventScroll: true });
-      selection.removeAllRanges();
-      selection.addRange(range);
-    };
-    const apply = (): void => {
-      const url = input.value.trim();
-      this.closePopover();
-      restore();
-      if (!url) return;
-      if (existing) existing.setAttribute('href', url);
-      else document.execCommand('createLink', false, url);
-    };
-    const remove = (): void => {
-      this.closePopover();
-      existing?.replaceWith(...existing.childNodes);
-      active.clone.focus({ preventScroll: true });
-    };
-    input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        apply();
-      }
-    });
-    const rect = range.getBoundingClientRect();
-    this.openPopover(
-      { kind: 'link', anchor: () => (active.clone.isConnected ? (rect.width ? range.getBoundingClientRect() : active.clone.getBoundingClientRect()) : null) },
-      h('h4', null, glyph('link'), existing ? 'Change link' : 'Add link'),
+      {
+        kind: 'note',
+        element: block,
+        rect: () => (block.isConnected ? rectOf(block) : null),
+        // A note that was written is kept when the person clicks on.
+        leave: () => save(false),
+      },
+      'popover',
+      h('h4', null, glyph('note'), existing ? 'Reword the note' : 'Note for the agent'),
+      said ? h('div', { class: 'quote' }, `“${clip(said, 160)}”`) : null,
       input,
       h(
         'div',
         { class: 'actions' },
-        existing ? button('Remove link', remove, 'danger') : null,
-        h('span', { class: 'grow' }),
         button('Cancel', () => {
+          done = true;
           this.closePopover();
-          restore();
-        }),
-        button('Apply', apply, 'primary'),
+          this.render();
+        }, 'quiet'),
+        h('span', { class: 'grow' }),
+        button('Send now', () => save(true), '', [h('kbd', null, `${MOD}↵`)]),
+        button(existing ? 'Save' : 'Add note', () => save(false), 'primary', [h('kbd', null, '↵')]),
       ),
     );
-    input.focus();
+    this.place();
+    input.focus({ preventScroll: true });
   }
 
-  private openVariations(node: Text): void {
+  /**
+   * Asks the agent for other ways to say a text and shows them in the text
+   * itself, one at a time. Nothing is changed until the person takes one.
+   */
+  private openWordings(node: Text): void {
     const parent = node.parentElement;
     if (!parent) return;
+    const original = node.data;
     let count = 4;
     let requestId: string | null = null;
-    const input = h('textarea', { placeholder: 'What should change about this text? (optional)', rows: 2 });
+    /** 0 is the text as it was; 1 and up are the agent's. */
+    let index = 0;
+    let shownFor: string | null = null;
+
+    const where = h('span', { class: 'where' });
+    const state = h('span', { class: 'state' });
+    const previous = tool('Previous (←)', [glyph('left')], () => move(-1));
+    const next = tool('Next (→)', [glyph('right')], () => move(1));
+    const useIt = tool('Use this wording (↵)', ['Use this', h('kbd', null, '↵')], () => use(), 'primary');
+    const row = h('div', { class: 'row1' });
+    const input = h('input', { type: 'text', placeholder: 'Shorter, warmer, more direct…', 'aria-label': 'What the other wordings should be like' });
     const number = h('span', null, String(count));
-    const results = h('div');
-    const setCount = (next: number): void => {
-      count = Math.min(10, Math.max(2, next));
-      number.textContent = String(count);
-    };
+    const close = tool('Close (Esc)', [glyph('x')], () => {
+      this.closePopover();
+      this.render();
+    });
 
-    const showResults = (): void => {
-      const request = requestId ? this.session.state.variations.find((item) => item.id === requestId) : undefined;
+    const request = (): VariationRequest | undefined => (requestId ? this.session.state.variations.find((item) => item.id === requestId) : undefined);
+    const options = (): string[] => {
+      const found = request();
+      return found?.status === 'done' ? found.options : [];
+    };
+    const show = (): void => {
+      const found = request();
       const agent = this.session.state.agent;
-      if (!requestId) {
-        results.replaceChildren();
-      } else if (!request || request.status === 'waiting' || request.status === 'working') {
-        const text =
-          request?.status === 'working'
-            ? 'Your agent is writing…'
-            : agent.waiting
-              ? 'Handing it to your agent…'
-              : 'No agent is listening. Ask yours to “watch for Better Editor edits”.';
-        results.replaceChildren(h('div', { class: 'waiting' }, agent.waiting || request?.status === 'working' ? h('span', { class: 'spinner' }) : null, text));
-      } else if (request.status === 'failed' || !request.options.length) {
-        results.replaceChildren(h('p', { class: 'error', style: 'margin-top:10px' }, request.result ?? 'Your agent came back with nothing.'));
-      } else {
-        results.replaceChildren(
-          h(
-            'div',
-            { class: 'options' },
-            ...request.options.map((option) =>
-              h(
-                'button',
-                {
-                  class: 'option',
-                  type: 'button',
-                  title: 'Use this one',
-                  onmouseenter: () => this.session.tryOn(node, option),
-                  onmouseleave: () => this.session.tryOn(null),
-                  onclick: () => {
-                    this.session.applySuggestion(node, option);
-                    this.closePopover();
-                  },
-                },
-                option,
-              ),
-            ),
-          ),
-        );
+      const list = options();
+      if (list.length) {
+        if (shownFor !== requestId) {
+          shownFor = requestId;
+          index = 1;
+        }
+        if (index > list.length) index = list.length;
+        if (node.isConnected) this.session.tryOn(node, index === 0 ? original : list[index - 1]);
+        where.textContent = index === 0 ? 'Original' : `${index} / ${list.length}`;
+        useIt.disabled = index === 0;
+        row.replaceChildren(previous, where, next, useIt, h('span', { class: 'grow' }), close);
+        return;
       }
+      this.session.tryOn(null);
+      const waiting = !found || found.status === 'waiting' || found.status === 'working';
+      const taker = found?.status === 'working' || agent.waiting || !!(agent.own?.enabled && agent.own.available !== false);
+      state.className = `state ${waiting ? '' : 'error'}`;
+      state.replaceChildren(
+        ...solid([
+          waiting && taker ? h('span', { class: 'spinner' }) : null,
+          !waiting
+            ? (found?.result ?? 'The agent came back with nothing.')
+            : taker
+              ? 'Writing other ways to say it…'
+              : 'No agent is there to write them. The Agent tab says why.',
+        ]),
+      );
+      row.replaceChildren(state, h('span', { class: 'grow' }), close);
     };
-
+    const move = (by: number): void => {
+      const total = options().length;
+      if (!total) return;
+      index = (index + by + total + 1) % (total + 1);
+      show();
+    };
+    const use = (): void => {
+      const list = options();
+      const chosen = index > 0 ? list[index - 1] : undefined;
+      if (chosen !== undefined && node.isConnected) this.session.applySuggestion(node, chosen);
+      this.closePopover();
+      this.render();
+    };
     const ask = (): void => {
       if (requestId) this.session.cancelVariations(requestId);
       this.session.tryOn(null);
       requestId = randomId();
       const section = parent.closest('section, article, main, header, footer, form, dialog, nav') ?? parent.parentElement ?? parent;
-      const request: VariationRequest = {
+      const asked: VariationRequest = {
         id: requestId,
         page: this.session.page,
         target: this.session.targetOf(parent),
-        text: node.data,
+        text: original,
         count,
         instruction: input.value.trim(),
         surroundings: normalize(section.textContent ?? '').slice(0, 1500),
@@ -906,45 +1098,62 @@ class Editor {
         options: [],
         createdAt: Date.now(),
       };
-      showResults();
-      void this.session.requestVariations(request).catch(() => this.toast('Could not reach the dev server.'));
+      show();
+      void this.session.requestVariations(asked).catch(() => this.toast('Could not reach the dev server.'));
+    };
+    const setCount = (to: number): void => {
+      count = Math.min(8, Math.max(2, to));
+      number.textContent = String(count);
     };
     input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !event.shiftKey) {
-        event.preventDefault();
-        ask();
-      }
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      ask();
+      input.blur();
     });
+    // A button that was clicked would keep the keyboard, and Enter would press it again
+    // where the person means "use this".
+    const letGo = (event: Event): void => {
+      if (!(event.target instanceof HTMLInputElement)) (this.popPin.root.activeElement as HTMLElement | null)?.blur();
+    };
+    row.addEventListener('click', letGo);
 
     this.openPopover(
       {
-        kind: 'variations',
-        anchor: () => (parent.isConnected ? parent.getBoundingClientRect() : null),
-        update: showResults,
+        kind: 'wordings',
+        element: parent,
+        rect: () => (node.isConnected ? rectOf(node) : null),
+        update: show,
         close: () => {
           this.session.tryOn(null);
           if (requestId) this.session.cancelVariations(requestId);
         },
+        key: (event) => {
+          if (event.metaKey || event.ctrlKey || event.altKey) return false;
+          if (event.key === 'ArrowLeft') move(-1);
+          else if (event.key === 'ArrowRight') move(1);
+          else if (event.key === 'Enter') use();
+          else return false;
+          return true;
+        },
       },
-      h('h4', null, glyph('sparkle'), 'Other ways to say it'),
-      h('p', null, 'Written by your agent, from this page and what you ask for here. Nothing changes until you pick one.'),
-      input,
+      'wordings',
+      row,
       h(
         'div',
-        { class: 'actions' },
+        { class: 'row2', onclick: letGo },
+        input,
         h(
           'span',
-          { class: 'stepper' },
+          { class: 'stepper', title: 'How many to write' },
           h('button', { type: 'button', 'aria-label': 'Fewer', onclick: () => setCount(count - 1) }, '−'),
           number,
           h('button', { type: 'button', 'aria-label': 'More', onclick: () => setCount(count + 1) }, '+'),
         ),
-        h('span', { class: 'grow' }),
-        button('See variations', ask, 'primary'),
+        button('Ask', ask),
       ),
-      results,
     );
-    input.focus();
+    ask();
   }
 
   // ---- Rendering ----
@@ -956,6 +1165,22 @@ class Editor {
     this.toastTimer = window.setTimeout(() => this.toastBox.classList.remove('on'), 4200);
   }
 
+  /** A number that stands for one object, to tell whether a part of the interface is still about the same thing. */
+  private ident(object: object | null | undefined): number {
+    if (!object) return 0;
+    let id = this.idents.get(object);
+    if (!id) this.idents.set(object, (id = ++this.identCount));
+    return id;
+  }
+
+  /** Whether a part of the interface has to be drawn again: only when what it shows has changed. */
+  private changed(part: string, ...shown: unknown[]): boolean {
+    const sig = JSON.stringify(shown);
+    if (this.sigs[part] === sig) return false;
+    this.sigs[part] = sig;
+    return true;
+  }
+
   private render(): void {
     if (this.selected && !this.selected.isConnected) this.selected = null;
     if (this.focusText && !this.focusText.isConnected) this.focusText = null;
@@ -965,11 +1190,12 @@ class Editor {
       this.renderBar();
       this.renderPanel();
       this.renderToolbar();
-      this.renderBadges();
+      this.renderMarkers();
       this.pop?.update?.();
       // What was just drawn goes to its place at once, not a frame later where it stood before.
       this.place();
     }
+    this.autoSend();
     this.loop();
   }
 
@@ -994,93 +1220,174 @@ class Editor {
     this.render();
   }
 
+  /** What the agent is doing, in a few words. */
+  private agentStatus(): { state: 'off' | 'ready' | 'idle' | 'busy'; label: string } {
+    const { agent, activity, edits } = this.session.state;
+    const own = agent.own;
+    if (!this.session.online) return { state: 'off', label: 'Dev server unreachable' };
+    if (own?.running) {
+      const last = [...activity].reverse().find((line) => line.kind === 'step' || line.kind === 'start');
+      return { state: 'busy', label: last?.text ?? 'Claude Code is working…' };
+    }
+    if (edits.some((edit) => edit.status === 'working')) return { state: 'busy', label: 'Your agent is working…' };
+    if (agent.waiting) return { state: 'ready', label: 'Your agent is listening' };
+    if (own?.enabled && own.available) return { state: 'ready', label: 'Claude Code ready' };
+    if (own?.enabled && own.available === undefined) return { state: 'idle', label: 'Looking for Claude Code…' };
+    if (agent.connected) return { state: 'idle', label: 'Agent connected' };
+    return { state: 'off', label: 'No agent' };
+  }
+
+  private toggleMode(mode: Mode): void {
+    this.setMode(this.mode === mode ? 'off' : mode);
+  }
+
   private renderBar(): void {
-    const { edits, agent } = this.session.state;
-    const pending = edits.filter((edit) => edit.status === 'pending').length;
-    const waiting = edits.filter((edit) => edit.status === 'sent').length;
-    const moving = edits.filter((edit) => edit.status === 'working' || edit.status === 'applied').length;
-    const bad = edits.filter((edit) => edit.status === 'failed' || edit.status === 'mismatch').length;
+    const edits = this.changes();
+    const count = (...statuses: Edit['status'][]): number => edits.filter((edit) => statuses.includes(edit.status)).length;
+    const pending = count('pending');
+    const waiting = count('sent');
+    const moving = count('working', 'applied');
+    const bad = count('failed', 'mismatch');
+    const status = this.agentStatus();
+    const shown = this.on || edits.length > 0 || status.state === 'busy' || this.panelOpen;
+    if (!this.changed('bar', this.mode, pending, waiting, moving, bad, edits.length, status, shown)) return;
+
     const children: Child[] = [
       tool(
-        this.on ? 'Stop editing (Esc)' : `Edit the text on this page (${isMac ? '⌥' : 'Alt+'}E)`,
-        [glyph('pencil'), this.on ? 'Editing' : 'Edit text', !this.on && !edits.length ? h('kbd', null, isMac ? '⌥E' : 'Alt+E') : null],
-        () => this.setMode(!this.on),
-        `toggle ${this.on ? 'on' : ''}`,
+        this.mode === 'edit' ? 'Stop editing (Esc)' : `Retype the text on this page (${ALT}E)`,
+        [glyph('pencil'), 'Edit text', this.mode === 'off' && !edits.length ? h('kbd', null, `${ALT}E`) : null],
+        () => this.toggleMode('edit'),
+        `toggle ${this.mode === 'edit' ? 'on' : ''}`,
+      ),
+      tool(
+        this.mode === 'note' ? 'Stop pinning notes (Esc)' : `Pin a note for the agent to anything on this page (${ALT}N)`,
+        [glyph('note'), 'Note', this.mode === 'off' && !edits.length ? h('kbd', null, `${ALT}N`) : null],
+        () => this.toggleMode('note'),
+        `toggle ${this.mode === 'note' ? 'on' : ''}`,
       ),
     ];
     if (edits.length) {
       const parts = [
         pending ? `${pending} to send` : '',
         waiting ? `${waiting} waiting` : '',
-        moving ? `${moving} with agent` : '',
+        moving ? `${moving} with the agent` : '',
         bad ? `${bad} failed` : '',
       ].filter(Boolean);
       const done = edits.length - pending - waiting - moving - bad;
       children.push(
         separator(),
-        tool(
-          'Show all edits',
-          [h('span', { class: 'count' }, parts.join(' · ') || `${done} landed`), glyph('up')],
-          () => {
-            this.panelOpen = !this.panelOpen;
-            this.helpOpen = false;
-            this.render();
-          },
-        ),
+        tool('Show every change, on every page', [h('span', { class: 'count' }, parts.join(' · ') || `${done} landed`), glyph('up')], () => this.togglePanel('changes')),
       );
     }
-    if (this.on || edits.length) {
-      const state = !this.session.online ? 'off' : agent.waiting ? 'ready' : agent.connected ? 'idle' : 'off';
-      const label = !this.session.online
-        ? 'Dev server unreachable'
-        : agent.waiting
-          ? 'Agent listening'
-          : agent.connected
-            ? 'Agent connected'
-            : 'No agent';
+    if (shown) {
       children.push(
         h(
           'button',
-          {
-            class: `agent ${state}`,
-            type: 'button',
-            title: 'How to connect your agent',
-            onclick: () => {
-              this.helpOpen = !(this.panelOpen && this.helpOpen);
-              this.panelOpen = this.helpOpen;
-              this.render();
-            },
-          },
-          h('span', { class: 'dot' }),
-          label,
+          { class: `agent ${status.state}`, type: 'button', title: 'What the agent is doing, and a place to write to it', onclick: () => this.togglePanel('agent') },
+          status.state === 'busy' ? h('span', { class: 'spinner' }) : h('span', { class: 'dot' }),
+          h('span', { class: 'text' }, clip(status.label, 44)),
         ),
       );
     }
     if (pending) {
-      children.push(
-        tool(`Send to your agent (${MOD}↵)`, [glyph('send'), `Send ${pending}`, h('kbd', null, `${MOD}↵`)], () => void this.send(), 'primary'),
-      );
+      children.push(tool(`Send to the agent (${MOD}↵)`, [glyph('send'), `Send ${pending}`, h('kbd', null, `${MOD}↵`)], () => void this.send(), 'primary'));
     }
-    this.bar.replaceChildren(...children.filter((child): child is Node | string => !!child));
+    this.bar.replaceChildren(...solid(children));
+  }
+
+  private togglePanel(tab: 'changes' | 'agent'): void {
+    this.panelOpen = !(this.panelOpen && this.tab === tab);
+    this.tab = tab;
+    this.wantsMessage = this.panelOpen && tab === 'agent';
+    this.render();
   }
 
   private renderPanel(): void {
     this.panel.classList.toggle('on', this.panelOpen);
-    if (!this.panelOpen) return;
-    const { edits, agent } = this.session.state;
-    const finished = edits.filter((edit) => edit.status === 'landed').map((edit) => edit.id);
+    if (!this.panelOpen) {
+      delete this.sigs.pane;
+      // A field in a panel that is out of sight would go on taking what is typed.
+      const focused = this.panel.getRootNode() instanceof ShadowRoot ? (this.panel.getRootNode() as ShadowRoot).activeElement : null;
+      if (focused instanceof HTMLElement && this.panel.contains(focused)) focused.blur();
+      return;
+    }
+    // A list that was out of sight has lost its place: the conversation opens at its end.
+    if (this.changed('pane', this.tab)) delete this.sigs.feed;
+    const edits = this.changes();
+    if (this.changed('tabs', this.tab, edits.length)) {
+      const tab = (name: 'changes' | 'agent', label: string, extra: Child = null): HTMLElement =>
+        h(
+          'button',
+          {
+            class: `tab ${this.tab === name ? 'on' : ''}`,
+            type: 'button',
+            onclick: () => {
+              this.tab = name;
+              this.render();
+            },
+          },
+          label,
+          extra,
+        );
+      this.tabs.replaceChildren(
+        tab('changes', 'Changes', edits.length ? h('span', { class: 'n' }, String(edits.length)) : null),
+        tab('agent', 'Agent'),
+        h('span', { class: 'grow' }),
+        tool('Close (Esc)', [glyph('x')], () => {
+          this.panelOpen = false;
+          this.render();
+        }),
+      );
+    }
+    this.changesPane.style.display = this.tab === 'changes' ? '' : 'none';
+    this.agentPane.style.display = this.tab === 'agent' ? '' : 'none';
+    if (this.tab === 'changes') this.renderChanges(edits);
+    else this.renderAgent();
+    if (this.wantsMessage && this.tab === 'agent') this.message.focus({ preventScroll: true });
+    this.wantsMessage = false;
+  }
+
+  private renderChanges(edits: Edit[]): void {
+    const agent = this.session.state.agent;
+    const page = this.session.page;
+    const rows = edits.map((edit) => [edit.id, edit.status, edit.updatedAt, edit.page === page ? this.session.places(edit) : 1]);
+    if (!this.changed('changes', rows, page, agent.waiting, agent.connected, agent.own)) return;
+
     const pending = edits.filter((edit) => edit.status === 'pending').map((edit) => edit.id);
-    const list = h('div', { class: 'list' });
-    const pages = [...new Set(edits.map((edit) => edit.page))].sort((a, b) => Number(b === this.session.page) - Number(a === this.session.page));
-    for (const page of pages) {
-      list.append(h('div', { class: 'group' }, page === this.session.page ? 'This page' : page));
-      for (const edit of edits.filter((item) => item.page === page)) {
-        const places = this.session.places(edit);
-        list.append(
+    const finished = edits.filter((edit) => edit.status === 'landed').map((edit) => edit.id);
+    const pages = [...new Set(edits.map((edit) => edit.page))].sort((a, b) => Number(b === page) - Number(a === page));
+    const toSend = new Set(edits.filter((edit) => edit.status === 'pending').map((edit) => edit.page)).size;
+    this.changesTop.replaceChildren(
+      ...solid([
+        pending.length
+          ? h('span', null, h('b', null, `${pending.length} to send`), toSend > 1 ? ` on ${toSend} pages` : '')
+          : h('span', null, edits.length ? 'Nothing waiting to be sent' : 'Kept across every page of this app'),
+        h('span', { class: 'grow' }),
+        pending.length ? button('Discard unsent', () => pending.forEach((id) => this.session.discard(id)), 'quiet danger') : null,
+        finished.length ? button('Clear landed', () => this.session.dismiss(finished), 'quiet') : null,
+      ]),
+    );
+
+    const list: Child[] = [];
+    for (const path of pages) {
+      const here = edits.filter((edit) => edit.page === path);
+      list.push(
+        h(
+          'div',
+          { class: 'group' },
+          path === page ? 'This page' : path,
+          h('span', null, `· ${here.length}`),
+          h('span', { class: 'grow' }),
+          path === page ? null : h('button', { type: 'button', onclick: () => location.assign(path) }, 'Go to page'),
+        ),
+      );
+      for (const edit of here) {
+        const places = path === page ? this.session.places(edit) : 1;
+        list.push(
           h(
             'button',
             { class: 'row', type: 'button', 'data-tone': edit.status, onclick: () => this.reveal(edit) },
-            h('span', { class: 'dot' }),
+            glyph(edit.kind === 'note' ? 'note' : 'pencil'),
             h(
               'span',
               { class: 'what' },
@@ -1091,167 +1398,258 @@ class Editor {
         );
       }
     }
-    if (!edits.length) list.append(h('div', { class: 'empty' }, 'No edits yet. Switch on “Edit text” and click any text.'));
-
-    const header = h('header', null, 'Edits', h('span', { class: 'grow' }));
-    if (pending.length) {
-      header.append(button('Discard unsent', () => pending.forEach((id) => this.session.discard(id)), 'danger'));
+    if (!edits.length) {
+      list.push(h('div', { class: 'empty' }, 'No changes yet. Switch on “Edit text” and click any text, or “Note” and click anything. Go from page to page: everything is kept here until you send it.'));
     }
-    if (finished.length) header.append(button('Clear landed', () => this.session.dismiss(finished)));
-
-    const children: Child[] = [header, list];
-    if (this.helpOpen || (!agent.connected && edits.some((edit) => edit.status === 'sent'))) {
-      children.push(
-        h(
-          'div',
-          { class: 'help' },
-          agent.waiting
-            ? 'Your agent is listening. Edits you send are picked up right away.'
-            : agent.connected
-              ? 'Your agent is connected but not listening right now. It may be waiting for you to approve a step in its terminal. Otherwise tell it: “Apply my Better Editor edits”, or “Watch for Better Editor edits” to keep it listening.'
-              : h(
-                  'span',
-                  null,
-                  'No agent is connected. In your project, run ',
-                  h('code', null, 'npx better-editor setup'),
-                  ' once and restart your agent. Then tell it: “Watch for Better Editor edits.”',
-                ),
-        ),
-      );
-    }
-    this.panel.replaceChildren(...children.filter((child): child is Node | string => !!child));
+    this.changesList.replaceChildren(...solid(list));
   }
 
-  /** Shows where an edit is: on this page, or by going to the page it was made on. */
+  private renderAgent(): void {
+    const { agent, activity } = this.session.state;
+    const own = agent.own;
+    const status = this.agentStatus();
+
+    if (this.changed('agent-state', status, own?.running)) {
+      this.agentState.replaceChildren(
+        ...solid([
+          h(
+            'span',
+            { class: `agent ${status.state}`, style: 'padding:0;height:auto' },
+            status.state === 'busy' ? h('span', { class: 'spinner' }) : h('span', { class: 'dot' }),
+            h('span', { class: 'text' }, clip(status.label, 48)),
+          ),
+          h('span', { class: 'grow' }),
+          own?.running ? button('Stop', () => this.session.stopAgent(), '', [glyph('stop')]) : null,
+        ]),
+      );
+    }
+
+    if (this.changed('agent-controls', this.live, own?.enabled, own?.available, own?.model)) {
+      const controls: Child[] = [
+        h(
+          'button',
+          {
+            class: `switch ${this.live ? 'on' : ''}`,
+            type: 'button',
+            role: 'switch',
+            'aria-checked': String(this.live),
+            title: 'Send each change to the agent as soon as you have made it',
+            onclick: () => this.setLive(!this.live),
+          },
+          h('i'),
+          'Live: send as I go',
+        ),
+        h('span', { class: 'grow' }),
+      ];
+      if (own?.enabled && own.available !== false) {
+        const models = MODELS.some(([value]) => value === own.model) ? MODELS : [...MODELS, [own.model, own.model] as [string, string]];
+        const select = h('select', { title: 'The model Claude Code is asked for', 'aria-label': 'Model' }, ...models.map(([value, label]) => h('option', { value }, label)));
+        select.value = own.model;
+        select.addEventListener('change', () => this.session.setModel(select.value));
+        controls.push(select);
+      }
+      this.agentControls.replaceChildren(...solid(controls));
+    }
+
+    const reopened = this.sigs.feed === undefined;
+    if (this.changed('feed', activity[activity.length - 1]?.id, activity.length, own?.running)) {
+      const atEnd = reopened || this.feed.scrollHeight - this.feed.scrollTop - this.feed.clientHeight < 48;
+      const last = activity[activity.length - 1];
+      const lines = activity.map((line) => this.feedLine(line, !!own?.running && line === last));
+      if (!lines.length) {
+        lines.push(
+          h(
+            'div',
+            { class: 'empty' },
+            own?.enabled && own.available !== false
+              ? 'What you send is carried out by Claude Code, which the dev server starts for you. What it does shows up here as it happens, and the page updates by itself. You can also write to it below.'
+              : 'What the agent does with your changes shows up here.',
+          ),
+        );
+      }
+      this.feed.replaceChildren(...lines);
+      if (atEnd) this.feed.scrollTop = this.feed.scrollHeight;
+    }
+
+    if (this.changed('help', own, agent.connected, agent.waiting)) {
+      const setup = h('code', null, 'npx --no better-editor setup --mcp');
+      let text: Child[] | null = null;
+      if (own?.enabled && own.available === false && !agent.connected) {
+        text = [`${own.reason ?? 'Claude Code was not found.'} Install Claude Code, or connect an agent of your own: run `, setup, ' and tell it “Watch for Better Editor edits.”'];
+      } else if (!own?.enabled && !agent.connected) {
+        text = ['No agent is connected. Run ', setup, ' once, restart your agent, and tell it “Watch for Better Editor edits.”'];
+      } else if (!own?.enabled && !agent.waiting) {
+        text = ['Your agent is connected but not listening right now. It may be waiting for you to approve a step in its terminal. Otherwise tell it “Apply my Better Editor edits.”'];
+      } else if (agent.waiting) {
+        text = ['Your own agent is listening, so what you send goes to it.'];
+      }
+      this.help.style.display = text ? '' : 'none';
+      this.help.replaceChildren(...solid(text ?? []));
+    }
+  }
+
+  private feedLine(line: AgentActivity, now: boolean): HTMLElement {
+    if (line.kind === 'person' || line.kind === 'say') return h('div', { class: `line ${line.kind}` }, line.text);
+    const mark =
+      line.kind === 'done'
+        ? 'check'
+        : line.kind === 'failed'
+          ? 'alert'
+          : line.kind === 'stopped'
+            ? 'stop'
+            : line.kind === 'start'
+              ? 'send'
+              : /^(Changing|Writing)/.test(line.text)
+                ? 'pencil'
+                : /^(Searching|Looking)/.test(line.text)
+                  ? 'search'
+                  : 'file';
+    return h('div', { class: `line ${line.kind} ${now ? 'now' : ''}` }, now ? h('span', { class: 'spinner', style: 'margin-top:1px' }) : glyph(mark), h('span', null, line.text));
+  }
+
+  /** Shows where a change is: on this page, or by going to the page it was made on. */
   private reveal(edit: Edit): void {
     if (edit.page !== this.session.page) {
       location.assign(edit.page);
       return;
     }
-    const anchor = this.session.anchors(edit)[0] ?? null;
     this.panelOpen = false;
-    (anchor instanceof Text ? anchor.parentElement : anchor)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    this.openEdit(edit.id, anchor);
+    const marker = [...this.markers.values()].find((item) => item.ids.includes(edit.id));
+    if (marker) {
+      marker.key.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      this.openItems(marker.ids, marker.key, () => this.markerRect(marker));
+    } else {
+      this.openItems([edit.id], null, () => this.bar.getBoundingClientRect());
+    }
     this.render();
   }
 
   private renderToolbar(): void {
     const active = this.session.active;
-    const children: Child[] = [];
+    const node = this.focusText;
     if (active) {
       const preview = !!active.editId;
-      const node = this.focusText;
-      const info = node ? describe(this.session.known(node)) : null;
       const shared = node ? this.session.shared(node) : 0;
+      if (!this.changed('toolbar', 'active', this.ident(active), this.ident(node), preview, shared)) return;
       const target = preview ? active.clone : active.block;
-      children.push(
-        tool(`Bold (${MOD}B)`, ['B'], () => this.format('bold'), 'b'),
-        tool(`Italic (${MOD}I)`, ['I'], () => this.format('italic'), 'i'),
-        tool(`Link (${MOD}K)`, [glyph('link')], () => this.openLink()),
-        separator(),
-        tool(
-          'Other ways to say it',
-          [glyph('sparkle')],
-          () => {
-            this.session.commit();
-            if (node?.isConnected) this.openVariations(node);
-          },
-          '',
-          !node || preview,
-        ),
-        tool(
-          'Leave a note for your agent',
-          [glyph('note')],
-          () => {
-            this.session.commit();
-            this.openNote(target.isConnected ? target : active.block);
-          },
-          '',
-          !!active.added,
-        ),
-        tool('Add a block like this one after it', [glyph('copy')], () => {
-          this.session.commit();
-          this.duplicate(target.isConnected && !target.hasAttribute('data-be-hidden') ? target : active.block);
-        }),
-        tool(
-          'Delete this block',
-          [glyph('trash')],
-          () => {
-            this.session.cancel();
-            this.session.deleteBlock(target);
-          },
-          'danger',
-        ),
-        separator(),
-      );
-      if (info || shared) {
-        children.push(
-          h(
-            'span',
-            { class: 'info' },
-            info ? h('span', null, info.text) : null,
-            shared ? h('strong', null, `also changes ${shared} other ${shared === 1 ? 'place' : 'places'}`) : null,
+      this.toolbar.replaceChildren(
+        ...solid([
+          tool(
+            'Other ways to say it',
+            [glyph('sparkle'), 'Variations'],
+            () => {
+              this.session.commit();
+              if (node?.isConnected) this.openWordings(node);
+              this.render();
+            },
+            '',
+            !node || preview,
           ),
-        );
-      }
-      children.push(tool('Done (↵)', ['Done', h('kbd', null, '↵')], () => this.session.commit(), 'primary'));
+          tool('Leave a note for the agent', [glyph('note'), 'Note'], () => {
+            const selection = document.getSelection();
+            const quote = selection && !selection.isCollapsed && active.clone.contains(selection.anchorNode) ? selection.toString() : '';
+            this.session.commit();
+            this.openNote(target.isConnected ? target : active.block, undefined, quote.trim() || undefined);
+            this.render();
+          }),
+          tool(`Open in your code editor (${ALT}click)`, [glyph('code')], () => this.openInEditor(node?.isConnected ? node : active.block)),
+          shared ? h('span', { class: 'info' }, h('strong', null, `also changes ${shared} other ${shared === 1 ? 'place' : 'places'}`)) : null,
+          separator(),
+          tool('Done (↵)', ['Done', h('kbd', null, '↵')], () => this.session.commit(), 'primary'),
+        ]),
+      );
     } else if (this.selected && this.on) {
       const block = this.selected;
-      const data = this.focusText && this.session.known(this.focusText)?.kind === 'data';
-      children.push(
-        h(
-          'span',
-          { class: 'info' },
-          data ? glyph('lock') : null,
-          data ? 'Data, not written in your code' : `<${block.localName}>`,
-        ),
+      if (!this.changed('toolbar', 'picked', this.ident(block), this.ident(node))) return;
+      this.toolbar.replaceChildren(
+        h('span', { class: 'info' }, glyph('lock'), 'Data, not written in your code'),
         separator(),
-        tool('Leave a note for your agent', [glyph('note'), 'Note'], () => this.openNote(block)),
-        tool('Add a block like this one after it', [glyph('copy')], () => this.duplicate(block)),
-        tool('Delete this block', [glyph('trash')], () => this.deleteSelected(), 'danger'),
+        tool('Leave a note for the agent', [glyph('note'), 'Note'], () => {
+          this.openNote(block);
+          this.render();
+        }),
+        tool(`Open in your code editor (${ALT}click)`, [glyph('code')], () => this.openInEditor(this.focusText?.isConnected ? this.focusText : block)),
       );
+    } else if (this.changed('toolbar', 'none')) {
+      this.toolbar.replaceChildren();
     }
-    this.toolbar.replaceChildren(...children.filter((child): child is Node | string => !!child));
-    this.toolbar.classList.toggle('on', children.length > 0);
   }
 
-  private renderBadges(): void {
-    const anchors = new Map<HTMLElement, HTMLElement | Text>();
-    const badges: HTMLElement[] = [];
+  /** One marker for each element that has something changed or noted on it. */
+  private renderMarkers(): void {
+    const groups = new Map<Element, { nodes: (HTMLElement | Text)[]; edits: Edit[] }>();
     const activeId = this.session.active?.editId;
     for (const edit of this.session.pageEdits()) {
       if (edit.id === activeId) continue;
       for (const anchor of this.session.anchors(edit)) {
-        const content: Child[] = [];
-        if (edit.status === 'working' || edit.status === 'applied') content.push(h('span', { class: 'spinner' }));
-        else if (edit.status === 'landed') content.push(glyph('check'));
-        else if (edit.status === 'failed' || edit.status === 'mismatch') content.push(glyph('alert'));
-        else if (edit.kind === 'note') content.push(glyph('note'));
-        else content.push(h('span', { class: 'dot' }));
-        if (edit.kind === 'delete') content.push(h('span', { class: 'label' }, 'Deleted ', h('s', null, clip(edit.before, 28))));
-        else if (edit.kind === 'note' && edit.status !== 'landed') content.push(h('span', { class: 'label' }, clip(edit.note ?? '', 28)));
-        else if (edit.kind === 'add' && edit.status === 'pending') content.push(h('span', { class: 'label' }, 'New'));
-        const badge = h(
-          'button',
-          {
-            class: 'badge',
-            type: 'button',
-            'data-status': edit.status,
-            'data-kind': edit.kind,
-            title: statusLine(edit, this.session.state.agent),
-            onclick: () => {
-              if (this.pop?.editId === edit.id) this.closePopover();
-              else this.openEdit(edit.id, anchor);
-            },
-          },
-          ...content,
-        );
-        anchors.set(badge, anchor);
-        badges.push(badge);
+        const key = anchor instanceof Text ? (blockFor(anchor) ?? anchor.parentElement) : anchor;
+        if (!key) continue;
+        let group = groups.get(key);
+        if (!group) groups.set(key, (group = { nodes: [], edits: [] }));
+        if (!group.nodes.includes(anchor)) group.nodes.push(anchor);
+        if (!group.edits.includes(edit)) group.edits.push(edit);
       }
     }
-    this.badgeAnchors = anchors;
-    this.badges.replaceChildren(...badges);
+    for (const [key, marker] of this.markers) {
+      if (groups.has(key)) continue;
+      this.pins.remove(marker.pin);
+      this.markers.delete(key);
+      if (this.showsItems(key)) this.closePopover();
+    }
+    const agent = this.session.state.agent;
+    for (const [key, group] of groups) {
+      let marker = this.markers.get(key);
+      if (!marker) {
+        const pin = this.pins.create(4, true);
+        const made: Marker = { key, pin, button: h('button', { class: 'marker', type: 'button' }), nodes: [], ids: [], sig: '' };
+        made.button.addEventListener('click', () => {
+          if (this.showsItems(key)) this.closePopover();
+          else this.openItems(made.ids, key, () => this.markerRect(made));
+          this.render();
+        });
+        pin.root.append(made.button);
+        this.markers.set(key, (marker = made));
+      }
+      marker.nodes = group.nodes;
+      marker.ids = group.edits.map((edit) => edit.id);
+      const tone = toneOf(group.edits);
+      const texts = group.edits.filter((edit) => edit.kind !== 'note').length;
+      const notes = group.edits.length - texts;
+      const open = this.showsItems(key);
+      const sig = `${tone}|${texts}|${notes}|${open}`;
+      if (sig === marker.sig) continue;
+      marker.sig = sig;
+      marker.button.className = `marker ${open ? 'open' : ''}`;
+      marker.button.dataset.tone = tone;
+      const what = [texts ? (texts === 1 ? 'a text change' : `${texts} text changes`) : '', notes ? (notes === 1 ? 'a note' : `${notes} notes`) : ''].filter(Boolean).join(' and ');
+      const label = `${what[0].toUpperCase()}${what.slice(1)}. ${group.edits.length === 1 ? statusLine(group.edits[0], agent) : ''}`.trim();
+      marker.button.title = label;
+      marker.button.setAttribute('aria-label', label);
+      marker.button.replaceChildren(
+        ...solid([
+          tone === 'working' ? h('span', { class: 'spinner' }) : tone === 'landed' ? glyph('check') : tone === 'failed' ? glyph('alert') : null,
+          texts ? glyph('pencil') : null,
+          notes ? glyph('note') : null,
+        ]),
+      );
+    }
+  }
+
+  /** The part of the screen a marker's edits take up. */
+  private markerRect(marker: Marker): DOMRect | null {
+    let left = Infinity;
+    let top = Infinity;
+    let right = -Infinity;
+    let bottom = -Infinity;
+    for (const node of marker.nodes) {
+      const rect = rectOf(node);
+      if (!rect || (!rect.width && !rect.height)) continue;
+      left = Math.min(left, rect.left);
+      top = Math.min(top, rect.top);
+      right = Math.max(right, rect.right);
+      bottom = Math.max(bottom, rect.bottom);
+    }
+    return left === Infinity ? null : new DOMRect(left, top, right - left, bottom - top);
   }
 
   // ---- Placing things on screen ----
@@ -1260,7 +1658,7 @@ class Editor {
     if (this.looping) return;
     this.looping = true;
     const tick = (): void => {
-      const idle = !this.on && !this.badgeAnchors.size && !this.pop && !this.panelOpen;
+      const idle = !this.on && !this.markers.size && !this.pop && !this.panelOpen;
       this.place();
       if (idle) {
         this.looping = false;
@@ -1271,75 +1669,103 @@ class Editor {
     requestAnimationFrame(tick);
   }
 
+  /**
+   * Whether something goes above what it belongs to. Decided when it first shows
+   * and again whenever the page is at rest, never in the middle of a scroll:
+   * until then it keeps its side and moves with its element.
+   */
+  private goesAbove(part: string, subject: unknown, decide: () => boolean): boolean {
+    if (this.aboveFor[part] !== subject || this.above[part] === undefined || this.pins.settled) {
+      this.aboveFor[part] = subject;
+      this.above[part] = decide();
+    }
+    return !!this.above[part];
+  }
+
   private place(): void {
     if (this.frames++ % 20 === 0) this.mount();
+    this.showCursor(this.cursor);
     const width = window.innerWidth;
     const height = window.innerHeight;
-    const frame = (box: HTMLElement, rect: DOMRect | null, pad = 3): void => {
-      const show = !!rect && rect.width > 0 && rect.height > 0;
-      box.classList.toggle('on', show);
-      if (!show || !rect) return;
-      box.style.transform = `translate(${rect.left - pad}px, ${rect.top - pad}px)`;
-      box.style.width = `${rect.width + pad * 2}px`;
-      box.style.height = `${rect.height + pad * 2}px`;
-    };
+    const active = this.session.active;
+    const moving = !this.pins.settled;
+    if (this.wasMoving && !moving) this.hoverAgain();
+    this.wasMoving = moving;
 
     // What the pointer is over.
     const hover = this.on && this.hover && this.hover.block.isConnected && this.hover.block !== this.selected ? this.hover : null;
     const hoverRect = hover ? hover.block.getBoundingClientRect() : null;
-    frame(this.hoverOutline, hoverRect);
-    this.hoverOutline.classList.toggle('locked', !!this.hoverInfo?.locked);
-    const showTag = !!hoverRect && !!this.hoverInfo && !this.session.active;
-    this.tag.classList.toggle('on', showTag);
-    if (showTag && hoverRect && this.hoverInfo) {
-      if (this.tag.dataset.text !== this.hoverInfo.text) {
-        this.tag.dataset.text = this.hoverInfo.text;
-        this.tag.replaceChildren(...(this.hoverInfo.locked ? [glyph('lock')] : []), this.hoverInfo.text);
+    if (hover && hoverRect && hoverRect.width > 0 && hoverRect.height > 0) {
+      size(this.hoverOutline, hoverRect.width + 6, hoverRect.height + 6);
+      this.hoverOutline.classList.toggle('locked', !!this.hoverInfo?.locked);
+      this.pins.place(this.hoverPin, hover.block, hoverRect.left - 3, hoverRect.top - 3);
+      if (this.hoverInfo && !active) {
+        if (this.tag.dataset.text !== this.hoverInfo.text) {
+          this.tag.dataset.text = this.hoverInfo.text;
+          this.tag.replaceChildren(...(this.hoverInfo.locked ? [glyph('lock')] : []), this.hoverInfo.text);
+        }
+        this.tag.classList.toggle('locked', this.hoverInfo.locked);
+        const above = this.goesAbove('tag', hover.block, () => hoverRect.top - 26 > 4);
+        this.pins.place(this.tagPin, hover.block, Math.max(4, hoverRect.left - 3), above ? hoverRect.top - 26 : hoverRect.bottom + 6);
+      } else {
+        this.tagPin.show(false);
       }
-      this.tag.classList.toggle('locked', this.hoverInfo.locked);
-      const above = hoverRect.top - 26 > 4;
-      this.tag.style.transform = `translate(${Math.max(4, hoverRect.left - 3)}px, ${above ? hoverRect.top - 26 : hoverRect.bottom + 6}px)`;
+    } else {
+      this.hoverPin.show(false);
+      this.tagPin.show(false);
     }
 
-    // What is being edited or is picked.
-    const active = this.session.active;
-    const subject = active?.clone ?? (this.on ? this.selected : null);
+    // What is being retyped or is picked.
+    const reworded = this.pop?.kind === 'wordings' && this.pop.element instanceof HTMLElement ? this.pop.element : null;
+    const subject = active?.clone ?? reworded ?? (this.on ? this.selected : null);
     const subjectRect = subject?.isConnected ? subject.getBoundingClientRect() : null;
-    frame(this.activeOutline, subjectRect, 4);
-    this.activeOutline.classList.toggle('added', !!active?.added);
-
-    if (this.toolbar.classList.contains('on') && subjectRect) {
-      const box = this.toolbar.getBoundingClientRect();
-      const above = subjectRect.top - box.height - 10;
-      const top = above > 6 ? above : Math.min(height - box.height - 70, subjectRect.bottom + 10);
-      const left = Math.min(Math.max(6, subjectRect.left - 4), width - box.width - 6);
-      this.toolbar.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+    if (subject && subjectRect && subjectRect.width > 0 && subjectRect.height > 0) {
+      size(this.activeOutline, subjectRect.width + 8, subjectRect.height + 8);
+      this.pins.place(this.activePin, subject, subjectRect.left - 4, subjectRect.top - 4);
+      if (this.toolbar.childNodes.length) {
+        this.toolbarPin.show(true);
+        const box = this.toolbar.getBoundingClientRect();
+        const above = this.goesAbove('toolbar', subject, () => subjectRect.top - box.height - 10 > 6 || subjectRect.bottom + 10 + box.height > height - 70);
+        const top = above ? subjectRect.top - box.height - 10 : subjectRect.bottom + 10;
+        const left = Math.min(Math.max(6, subjectRect.left - 4), width - box.width - 6);
+        this.pins.place(this.toolbarPin, subject, Math.round(left), Math.round(top));
+      } else {
+        this.toolbarPin.show(false);
+      }
+    } else {
+      this.activePin.show(false);
+      this.toolbarPin.show(false);
     }
 
-    for (const [badge, anchor] of this.badgeAnchors) {
-      const rect = rectOf(anchor);
-      const marker = anchor instanceof HTMLElement && anchor.getAttribute(CLONE_ATTR) === 'deleted';
-      const visible = !!rect && (marker || (rect.width > 0 && rect.height > 0)) && rect.bottom > -20 && rect.top < height + 20;
-      badge.style.display = visible ? '' : 'none';
-      if (!visible || !rect) continue;
-      const size = badge.offsetWidth;
-      const x = marker ? rect.left : Math.min(rect.right - 2, width - size - 4);
-      const y = rect.top - 14;
-      badge.style.transform = `translate(${Math.round(Math.max(4, x))}px, ${Math.round(Math.max(4, y))}px)`;
+    for (const marker of this.markers.values()) {
+      const rect = this.markerRect(marker);
+      if (!rect) {
+        marker.pin.show(false);
+        continue;
+      }
+      marker.pin.show(true);
+      const wide = marker.button.offsetWidth || 22;
+      const left = Math.round(Math.min(rect.right - 8, width - wide - 4));
+      this.pins.place(marker.pin, marker.key.isConnected ? marker.key : null, left, Math.round(rect.top - 13));
+      // A marker would otherwise show through a header its element has scrolled under.
+      if (!moving || this.markers.size <= 30) marker.button.toggleAttribute('data-covered', this.covered(marker.key, left + wide / 2, rect.top - 2));
     }
 
-    if (this.pop) {
-      const rect = this.pop.anchor();
+    const pop = this.pop;
+    if (pop) {
+      const rect = pop.rect();
       if (!rect) {
         this.closePopover();
       } else {
+        this.popPin.show(true);
         const box = this.popover.getBoundingClientRect();
-        const below = rect.bottom + 12;
-        const top = below + box.height < height - 8 ? below : Math.max(8, rect.top - box.height - 12);
+        const above = this.goesAbove('pop', pop, () => rect.bottom + 12 + box.height > height - 8 && rect.top - box.height - 12 > 8);
+        const top = above ? rect.top - box.height - 12 : rect.bottom + 12;
         const left = Math.min(Math.max(8, rect.left), width - box.width - 8);
-        this.popover.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+        this.pins.place(this.popPin, pop.element?.isConnected ? pop.element : null, Math.round(left), Math.round(top));
       }
     }
+    this.pins.sweep();
   }
 }
 

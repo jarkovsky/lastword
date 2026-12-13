@@ -5,6 +5,8 @@ import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Edit, EditResult, ResolveQuery, VariationRequest } from '../shared/protocol.js';
 import { projectId } from './id.js';
+import { openInEditor } from './open.js';
+import { Runner, type RunnerOptions } from './runner.js';
 import { Store } from './store.js';
 
 export { projectId };
@@ -24,6 +26,8 @@ export interface Hub {
   token: string;
   store: Store;
   server: Server;
+  /** The agent the hub runs by itself, when it has one. */
+  runner: Runner | null;
   close(): Promise<void>;
 }
 
@@ -38,10 +42,18 @@ export interface HubOptions {
   token?: string;
   /** Called when a dev server says it depends on this hub. Returning false turns it away. */
   onParent?: (pid: number) => boolean | void;
+  /**
+   * Lets the hub run Claude Code by itself for what the person sends, when no agent of
+   * their own takes it. Left out, the hub runs nothing and only hands work to agents that connect.
+   */
+  agent?: RunnerOptions;
+  /** The command that opens a file in the person's code editor, when they named one. */
+  editor?: string;
 }
 
 export async function startHub(root: string, options: HubOptions = {}): Promise<Hub> {
   const store = new Store(root);
+  const runner = options.agent ? new Runner(store, root, options.agent) : null;
   const token = options.token ?? randomBytes(24).toString('hex');
   const id = projectId(root);
 
@@ -145,6 +157,19 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
       store.removeVariation(decodeURIComponent(path.slice(16)));
       return send(response, 200, { ok: true });
     }
+    if (route === 'POST /api/open') {
+      const body = (await readJson(request)) as { place?: string };
+      return send(response, 200, await openInEditor(root, String(body.place ?? ''), options.editor));
+    }
+    if (route === 'POST /api/agent/stop') {
+      runner?.stop();
+      return send(response, 200, { ok: true });
+    }
+    if (route === 'POST /api/agent/model') {
+      const body = (await readJson(request)) as { model?: string };
+      runner?.setModel(String(body.model ?? ''));
+      return send(response, 200, { ok: true, agent: store.presence() });
+    }
 
     // ---- The agent's bridge ----
     const agent = url.searchParams.get('agent') ?? 'agent';
@@ -165,7 +190,10 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
       store.setWaiting(agent, !!body.waiting);
       return send(response, 200, { ok: true, work: store.hasWork(body.waiting ? agent : undefined) });
     }
-    if (route === 'GET /agent/events') return streamWork(request, response, agent);
+    if (route === 'GET /agent/events') {
+      if (url.searchParams.get('wakes') === '1') store.agentWakes(agent);
+      return streamWork(request, response, agent);
+    }
     if (route === 'POST /agent/results') {
       const body = (await readJson(request)) as { results: EditResult[] };
       store.agentSeen(agent);
@@ -270,9 +298,11 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     token,
     store,
     server,
+    runner,
     close: () =>
       new Promise<void>((resolve) => {
         clearInterval(sweeper);
+        runner?.close();
         store.save();
         server.closeAllConnections();
         server.close(() => resolve());

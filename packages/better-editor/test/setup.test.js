@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -69,12 +69,21 @@ test('setup wires a project in one command, and running it twice changes nothing
   mkdirSync(join(app, 'node_modules/better-editor/dist'), { recursive: true });
   writeFileSync(join(app, 'node_modules/better-editor/dist/cli.js'), '');
   writeFileSync(join(app, 'vite.config.ts'), "import react from '@vitejs/plugin-react';\nexport default { plugins: [react()] };\n");
-  writeFileSync(join(root, '.mcp.json'), '{\n  "mcpServers": {\n    "other": { "command": "other" }\n  }\n}\n');
+  const others = '{\n  "mcpServers": {\n    "other": { "command": "other" }\n  }\n}\n';
+  writeFileSync(join(root, '.mcp.json'), others);
   execFileSync('git', ['init', '-q'], { cwd: root });
 
+  // The dev server runs the agent itself, so there is nothing to connect.
   const first = execFileSync(process.execPath, [cli, 'setup'], { cwd: app, encoding: 'utf8' });
   assert.match(first, /Added Better Editor to vite\.config\.ts\./);
+  assert.match(first, /The dev server runs Claude Code for you/);
   assert.match(readFileSync(join(app, 'vite.config.ts'), 'utf8'), /plugins: \[betterEditor\(\), react\(\)\]/);
+  assert.equal(readFileSync(join(root, '.mcp.json'), 'utf8'), others);
+  assert.match(execFileSync(process.execPath, [cli, 'setup'], { cwd: app, encoding: 'utf8' }), /vite\.config\.ts already has Better Editor\./);
+
+  // A session of the person's own is connected when they ask for it.
+  const own = execFileSync(process.execPath, [cli, 'setup', '--mcp'], { cwd: app, encoding: 'utf8' });
+  assert.match(own, /Wrote \.\.\/\.\.\/\.mcp\.json|Updated \.\.\/\.\.\/\.mcp\.json/);
   assert.deepEqual(JSON.parse(readFileSync(join(root, '.mcp.json'), 'utf8')), {
     mcpServers: {
       other: { command: 'other' },
@@ -82,10 +91,28 @@ test('setup wires a project in one command, and running it twice changes nothing
       'better-editor': { command: 'node', args: ['./apps/web/node_modules/better-editor/dist/cli.js', 'mcp'] },
     },
   });
+  assert.match(execFileSync(process.execPath, [cli, 'setup', '--mcp'], { cwd: app, encoding: 'utf8' }), /already connects your agent\./);
+});
 
-  const second = execFileSync(process.execPath, [cli, 'setup'], { cwd: app, encoding: 'utf8' });
-  assert.match(second, /vite\.config\.ts already has Better Editor\./);
-  assert.match(second, /already connects your agent\./);
+test('setup installs nothing by itself, and connects no agent to a package that is not there', () => {
+  // Stand-ins for the package managers, first on the PATH: each would write down how it was called.
+  const bin = realpathSync(mkdtempSync(join(tmpdir(), 'be-setup-bin-')));
+  const calls = join(bin, 'calls.txt');
+  for (const name of ['npm', 'npx', 'pnpm', 'yarn', 'bun']) {
+    writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${calls}"\n`, { mode: 0o755 });
+  }
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  const app = realpathSync(mkdtempSync(join(tmpdir(), 'be-setup-bare-')));
+  writeFileSync(join(app, 'package.json'), '{"devDependencies":{"vite":"^8.0.0"}}');
+  writeFileSync(join(app, 'vite.config.js'), 'export default { plugins: [] };\n');
+
+  const said = execFileSync(process.execPath, [cli, 'setup', '--mcp'], { cwd: app, encoding: 'utf8', env });
+  assert.match(said, /Better Editor is not installed in this project yet\./);
+  assert.match(said, /1\. Add Better Editor to the dev dependencies of this project, then run this again\./);
+  // A bridge fetched by name would run whatever a registry holds under that name.
+  assert.match(said, /\.mcp\.json was left alone/);
+  assert.equal(existsSync(join(app, '.mcp.json')), false);
+  assert.equal(existsSync(calls), false);
 });
 
 test('setup gives a Next.js app without a config file one, and nothing else gets one', () => {

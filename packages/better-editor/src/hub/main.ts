@@ -61,7 +61,9 @@ async function main(): Promise<void> {
     parents.add(pid);
     return true;
   };
-  const options = { onParent, token: previous.token };
+  // The hub runs Claude Code for what the person sends, unless the project said not to.
+  const agent = argument('agent') === 'off' ? undefined : { model: argument('model'), command: argument('claude') };
+  const options = { onParent, token: previous.token, agent, editor: argument('editor') };
   const hub = await startHub(root, { ...options, port: previous.port }).catch(() => startHub(root, options));
   const info: HubInfo = { port: hub.port, token: hub.token, pid: process.pid, root };
   writeFileSync(hubFile(root), JSON.stringify(info, null, 2), { mode: 0o600 });

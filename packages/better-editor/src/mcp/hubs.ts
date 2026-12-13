@@ -50,6 +50,8 @@ export class HubLink {
     readonly info: HubInfo,
     private readonly agent: string,
     private readonly changed: () => void,
+    /** This bridge wakes its agent when edits are sent, so the dev server leaves them to it. */
+    private readonly wakes = false,
   ) {
     this.base = hubUrl(info);
     void this.listen();
@@ -58,7 +60,7 @@ export class HubLink {
   /** Keeps a stream open to the hub: the hub shows the agent as connected for as long as it lasts. */
   private async listen(): Promise<void> {
     try {
-      const response = await fetch(`${this.base}/agent/events?agent=${this.agent}`, {
+      const response = await fetch(`${this.base}/agent/events?agent=${this.agent}${this.wakes ? '&wakes=1' : ''}`, {
         headers: { 'x-better-editor-token': this.info.token },
         signal: this.stop.signal,
       });
@@ -143,7 +145,10 @@ export class Hubs {
   private foldersAt = 0;
   private listeners = new Set<() => void>();
 
-  constructor(readonly root: string) {}
+  constructor(
+    readonly root: string,
+    private readonly wakes = false,
+  ) {}
 
   get all(): HubLink[] {
     return [...this.links.values()].filter((link) => link.alive);
@@ -171,7 +176,7 @@ export class Hubs {
       seen.add(key);
       if (this.links.get(key)?.alive) continue;
       if (!(await this.answers(info))) continue;
-      this.links.set(key, new HubLink(info, this.agent, () => this.signal()));
+      this.links.set(key, new HubLink(info, this.agent, () => this.signal(), this.wakes));
     }
     for (const [key, link] of this.links) {
       if (link.alive && seen.has(key)) continue;
