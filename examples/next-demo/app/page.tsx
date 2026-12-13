@@ -1,4 +1,5 @@
 import { PlanCard } from '../components/PlanCard';
+import WhatsNew from '../content/whats-new.mdx';
 import { Section } from '../components/Section';
 import { plans } from '../lib/data';
 
@@ -20,6 +21,10 @@ export default function Home() {
           ))}
         </div>
       </Section>
+
+      <section className="prose">
+        <WhatsNew />
+      </section>
     </>
   );
 }

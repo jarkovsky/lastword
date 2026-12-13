@@ -37,19 +37,33 @@ export async function findHub(root: string): Promise<HubInfo | null> {
   }
 }
 
+/** Tells a hub that a process needs it. False when the hub would not take it on, which a hub on its way out does not. */
+export async function dependOn(hub: Pick<HubInfo, 'port' | 'token'>, pid: number): Promise<boolean> {
+  try {
+    const response = await fetch(`${hubUrl(hub)}/api/parent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-better-editor-token': hub.token },
+      body: JSON.stringify({ pid }),
+      signal: AbortSignal.timeout(800),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Returns the hub of a project, starting one when none is running.
  * The hub is a child process that stops by itself once the processes that asked for it are gone.
  */
 export async function ensureHub(root: string): Promise<HubInfo> {
-  const running = await findHub(root);
-  if (running) {
-    await fetch(`${hubUrl(running)}/api/parent`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-better-editor-token': running.token },
-      body: JSON.stringify({ pid: process.pid }),
-    }).catch(() => undefined);
-    return running;
+  // A hub stops once its dev servers are gone, and one that is asked while it is
+  // stopping says no or does not answer. It is gone a moment later; then a new one starts.
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const running = await findHub(root);
+    if (!running) break;
+    if (await dependOn(running, process.pid)) return running;
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
 
   const main = fileURLToPath(new URL('./main.js', import.meta.url));

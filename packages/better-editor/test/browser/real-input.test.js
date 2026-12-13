@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -104,9 +105,16 @@ async function open() {
 /** A point of an element, given as fractions of its box, once the element is in view. */
 async function point(locator, fx = 0.5, fy = 0.5) {
   // The editor redraws its own buttons now and then; a button that was just replaced is looked up again.
+  let last = '';
   const box = await until(async () => {
-    await locator.scrollIntoViewIfNeeded().catch(() => {});
-    return locator.boundingBox().catch(() => null);
+    // To the middle of the window: the editor's bar covers what is at the bottom of it.
+    // The editor's own buttons are in a shadow root and hold their place in the window.
+    await locator.evaluate((element) => element.getRootNode() === document && element.scrollIntoView({ block: 'center' })).catch(() => {});
+    const now = await locator.boundingBox().catch(() => null);
+    // Twice in the same place: it is not on its way somewhere.
+    const still = !!now && JSON.stringify(now) === last;
+    last = JSON.stringify(now);
+    return still ? now : null;
   }, 'an element to click');
   return { x: box.x + box.width * fx, y: box.y + box.height * fy };
 }
@@ -284,4 +292,62 @@ test('the text being typed keeps the keyboard on a page where focus follows the 
 
   await discardEdits();
   await page.context().close();
+});
+
+test('a block deleted while another is added beside it lands, though the framework keeps its element', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  const source = `${demo}src/App.tsx`;
+  const original = readFileSync(source, 'utf8');
+  try {
+    const actions = page.locator('.hero .actions');
+    await click(page, actions.locator('button:visible').first());
+    await typed(page).waitFor();
+    await click(page, tool(page, 'Delete'));
+    await until(async () => (await edits()).length === 1, 'the deletion to be recorded');
+
+    await click(page, actions.locator('button:visible', { hasText: 'Learn more' }));
+    await typed(page).waitFor();
+    await click(page, tool(page, 'Add a block'));
+    // The new block is a copy placed after one that stays in view.
+    await page.waitForFunction(() => {
+      const copy = document.querySelector('.hero .actions [data-be-clone][contenteditable="true"]');
+      return !!copy && !copy.previousElementSibling?.hasAttribute('data-be-hidden');
+    });
+    await page.keyboard.type('Book a demo');
+    await page.keyboard.press('Enter');
+    await until(async () => (await edits()).length === 2, 'the new block to be recorded');
+    await click(page, page.locator('better-editor-root .bar .tool.primary'));
+    await until(async () => (await edits()).every((edit) => edit.status === 'sent'), 'the edits to be sent');
+
+    // Stands in for the agent: takes the edits, changes the source, says so.
+    const work = await api('/agent/work?agent=test&wait=0');
+    assert.equal(work.edits.length, 2);
+    const changed = original
+      .replace('<Button>Get started</Button>\n          ', '')
+      .replace('<Button variant="ghost">Learn more</Button>', '<Button variant="ghost">Learn more</Button>\n          <Button variant="ghost">Book a demo</Button>');
+    assert.notEqual(changed, original);
+    writeFileSync(source, changed);
+    const results = work.edits.map((edit) => ({ id: edit.id, status: 'applied' }));
+    await api('/agent/results?agent=test', { method: 'POST', body: JSON.stringify({ results }) });
+    await api('/agent/bye?agent=test', { method: 'POST' });
+
+    // The first button's element stays and now reads "Learn more"; the editor must not take it for the deleted one.
+    const settled = await until(
+      async () => {
+        const now = await edits();
+        return now.every((edit) => ['landed', 'mismatch', 'failed'].includes(edit.status)) ? now : null;
+      },
+      'both edits to settle',
+      20_000,
+    );
+    assert.deepEqual(
+      settled.map((edit) => `${edit.kind}: ${edit.status}`),
+      ['delete: landed', 'add: landed'],
+    );
+    assert.deepEqual(await actions.locator('button:visible').allTextContents(), ['Learn more', 'Book a demo']);
+  } finally {
+    writeFileSync(source, original);
+    await discardEdits();
+    await page.context().close();
+  }
 });

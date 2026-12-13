@@ -17,6 +17,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             Ledgerly
           </Link>
           <Link href="/dashboard">Dashboard</Link>
+          <Link href="/changelog">Changelog</Link>
         </nav>
         <main>{children}</main>
       </body>

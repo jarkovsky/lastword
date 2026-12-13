@@ -32,3 +32,6 @@ p { line-height: 1.55; margin: 0 0 12px; }
 .members li:last-child { border-bottom: 0; }
 .invite { border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
 @media (max-width: 720px) { h1 { font-size: 34px; } .grid { grid-template-columns: 1fr; } }
+.prose { max-width: 640px; margin: 64px auto 0; line-height: 1.6; }
+.prose ul { padding-left: 20px; }
+.prose blockquote { margin: 24px 0 0; padding-left: 16px; border-left: 3px solid #d7d9e0; color: #4b5060; }

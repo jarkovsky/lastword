@@ -91,6 +91,8 @@ interface Removal {
   placeholder: HTMLElement;
   /** How many elements the same line of source had rendered when the block was hidden. */
   count: number;
+  /** The words of the elements of its kind next to it, at that moment. */
+  beside: Set<string>;
 }
 
 interface Change {
@@ -414,10 +416,7 @@ export class Session {
   private findBlock(edit: Edit): HTMLElement | null {
     const { elements, loose } = this.elementsFor(edit);
     if (!elements.length) return null;
-    const wanted =
-      edit.kind === 'add'
-        ? [textOfHtml(edit.beforeHtml ?? '')]
-        : [normalize(edit.before), normalize(edit.after)].filter(Boolean);
+    const wanted = wordsFor(edit);
     const matches = (element: HTMLElement): boolean => {
       const text = normalize(this.truthText(element));
       return wanted.includes(edit.kind === 'note' ? text.slice(0, 400) : text);
@@ -425,6 +424,30 @@ export class Session {
     const match = elements.find(matches);
     if (match) return match;
     return !loose && elements.length === 1 ? elements[0] : null;
+  }
+
+  /**
+   * Whether an element the editor holds for an edit no longer shows that edit's
+   * block. While the agent's change comes in, the framework may keep an element
+   * and give it the words of its neighbour: a list that loses one item and gains
+   * another keeps every element it had.
+   */
+  private reused(edit: Edit, block: HTMLElement): boolean {
+    if (edit.status !== 'working' && edit.status !== 'applied') return false;
+    return !wordsFor(edit).includes(normalize(this.truthText(block)));
+  }
+
+  /** The elements a framework may hand a block's words to: those of its kind next to it. */
+  private neighbours(block: HTMLElement): HTMLElement[] {
+    return [...(block.parentElement?.children ?? [])].filter(
+      (sibling): sibling is HTMLElement =>
+        sibling instanceof HTMLElement && sibling !== block && sibling.localName === block.localName && !sibling.hasAttribute(CLONE_ATTR),
+    );
+  }
+
+  /** Where a block is now, if its words went to a neighbour. */
+  private movedTo(block: HTMLElement, words: string[]): HTMLElement | null {
+    return this.neighbours(block).find((sibling) => words.includes(normalize(this.truthText(sibling)))) ?? null;
   }
 
   /** The words of a block as the framework rendered them. */
@@ -1046,7 +1069,8 @@ export class Session {
     placeholder.style.cssText = 'display:block;height:0;overflow:visible;';
     block.setAttribute(HIDDEN_ATTR, '');
     block.after(placeholder);
-    this.removals.set(edit.id, { block, placeholder, count: instancesOf(block) });
+    const beside = new Set(this.neighbours(block).map((sibling) => normalize(this.truthText(sibling))));
+    this.removals.set(edit.id, { block, placeholder, count: instancesOf(block), beside });
   }
 
   /** Handles framework updates that were queued before the editor writes to the page itself. */
@@ -1266,7 +1290,8 @@ export class Session {
       if (preview) this.release(edit.id, false);
       return;
     }
-    const block = preview?.block.isConnected ? preview.block : this.findBlock(edit);
+    const kept = preview?.block.isConnected ? preview.block : null;
+    const block = kept ? (this.reused(edit, kept) && this.movedTo(kept, wordsFor(edit))) || kept : this.findBlock(edit);
     if (!block) {
       if (preview) this.release(edit.id, false);
       return;
@@ -1302,10 +1327,13 @@ export class Session {
       return;
     }
     // The hidden block is gone when the framework took it out, or took out another
-    // element from the same line of source and moved the words along.
+    // element from the same line of source and moved the words along. An element that
+    // stayed and now carries the words of a neighbour, or of a block that was added in
+    // the same change, is not the block either; one with words nobody asked for still is.
     const held = removal?.block.isConnected ? removal : null;
     const fewer = !!held && instancesOf(held.block) < held.count;
-    const block = held ? (fewer ? null : held.block) : this.findBlock(edit);
+    const moved = !!held && !fewer && this.reused(edit, held.block) && this.tookOver(held);
+    const block = held ? (fewer ? null : moved ? this.movedTo(held.block, [normalize(edit.before)]) : held.block) : this.findBlock(edit);
     const inHand = edit.status === 'working' || edit.status === 'applied';
     if (!block) {
       if (removal) this.release(edit.id, false);
@@ -1323,13 +1351,21 @@ export class Session {
     }
   }
 
+  /** Whether the words a hidden element now shows came from next to it, or from a block added with it. */
+  private tookOver(removal: Removal): boolean {
+    const text = normalize(this.truthText(removal.block));
+    if (removal.beside.has(text)) return true;
+    return this.state.edits.some((other) => other.kind === 'add' && other.status !== 'pending' && other.status !== 'sent' && normalize(other.after) === text);
+  }
+
   private reconcileAdd(edit: Edit): void {
     const preview = this.previews.get(edit.id);
     if (!SHOWN.has(edit.status)) {
       if (preview) this.release(edit.id, false);
       return;
     }
-    const block = preview?.block.isConnected ? preview.block : this.findBlock(edit);
+    const kept = preview?.block.isConnected ? preview.block : null;
+    const block = kept ? (this.reused(edit, kept) && this.movedTo(kept, wordsFor(edit))) || kept : this.findBlock(edit);
     if (!block?.parentElement) {
       if (preview) this.release(edit.id, false);
       return;
@@ -1370,6 +1406,12 @@ function reloadedFor(): Set<string> {
   } catch {
     return new Set();
   }
+}
+
+/** The words an edit's block shows: before the edit and after it, or for a new block, those of the block it was made from. */
+function wordsFor(edit: Edit): string[] {
+  if (edit.kind === 'add') return [textOfHtml(edit.beforeHtml ?? '')];
+  return [normalize(edit.before), normalize(edit.after)].filter(Boolean);
 }
 
 /** How many elements on the page were rendered by the same line of source as this one. */

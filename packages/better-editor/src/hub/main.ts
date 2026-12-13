@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { type HubInfo, findHub, hubFile } from './ensure.js';
+import { type HubInfo, dependOn, findHub, hubFile } from './ensure.js';
 import { startHub } from './server.js';
 
 /**
@@ -40,7 +40,7 @@ async function main(): Promise<void> {
 
   // Two dev processes can ask for a hub at the same moment. The second one joins the first.
   const running = await findHub(root);
-  if (running) {
+  if (running && (!firstParent || (await dependOn(running, firstParent)))) {
     process.stdout.write(`${JSON.stringify(running)}\n`);
     return;
   }
@@ -53,14 +53,20 @@ async function main(): Promise<void> {
   } catch {
     // First start in this project.
   }
-  const options = { onParent: (pid: number) => void parents.add(pid), token: previous.token };
+  let closing = false;
   // Dev servers register themselves so the hub outlives a restart of any one of them.
+  // A hub that is on its way out takes on nobody: whoever asked starts another.
+  const onParent = (pid: number): boolean => {
+    if (closing) return false;
+    parents.add(pid);
+    return true;
+  };
+  const options = { onParent, token: previous.token };
   const hub = await startHub(root, { ...options, port: previous.port }).catch(() => startHub(root, options));
   const info: HubInfo = { port: hub.port, token: hub.token, pid: process.pid, root };
   writeFileSync(hubFile(root), JSON.stringify(info, null, 2), { mode: 0o600 });
   log(`started on port ${hub.port}`);
 
-  let closing = false;
   const stop = async (reason: string): Promise<void> => {
     if (closing) return;
     closing = true;

@@ -151,6 +151,8 @@ It does not change styles or layout.
 
 - React only: Vite with `@vitejs/plugin-react`, and the Next.js App Router, with Turbopack or with webpack (`next dev --webpack`).
 - Dialogs, menus and popovers were tried with Radix UI, which shadcn/ui is built on. Other UI libraries were not tried.
+- Markdown and MDX were tried with `@mdx-js/rollup` on Vite, and with `@next/mdx` and `next-mdx-remote` on Next.js.
+- It was tried in Chrome only.
 - It needs Node.js 20.19 or newer.
 - One person, one machine. There is no sharing of pending edits.
 - An edit in a Markdown or MDX file is found by its words. If the same words appear in several files, the agent is given every candidate and picks the one the page shows.
@@ -164,7 +166,7 @@ cd examples/vite-demo   # or examples/next-demo
 pnpm dev
 ```
 
-Open the page, then start Claude Code in the same folder and tell it to watch for Better Editor edits. Both demos are deliberately full of the kind of copy you will want to change.
+Open the page, then start Claude Code in the same folder and tell it to watch for Better Editor edits. Both demos are deliberately full of the kind of copy you will want to change, in components, in data files and in MDX.
 
 ## Development
 

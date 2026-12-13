@@ -36,8 +36,8 @@ export interface Hub {
 export interface HubOptions {
   port?: number;
   token?: string;
-  /** Called when a dev server says it depends on this hub. */
-  onParent?: (pid: number) => void;
+  /** Called when a dev server says it depends on this hub. Returning false turns it away. */
+  onParent?: (pid: number) => boolean | void;
 }
 
 export async function startHub(root: string, options: HubOptions = {}): Promise<Hub> {
@@ -92,8 +92,8 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
 
     if (route === 'POST /api/parent') {
       const body = (await readJson(request)) as { pid?: number };
-      if (body.pid) options.onParent?.(Number(body.pid));
-      return send(response, 200, { ok: true });
+      const taken = !!body.pid && options.onParent?.(Number(body.pid)) !== false;
+      return send(response, taken ? 200 : 503, { ok: taken });
     }
 
     // ---- The page ----

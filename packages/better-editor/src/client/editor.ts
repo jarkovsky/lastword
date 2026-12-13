@@ -69,6 +69,13 @@ function button(label: string, action: () => void, extra = '', content: Child[] 
 
 const glyph = (name: string): HTMLElement => h('span', { html: icon(name), style: 'display:contents' });
 const separator = (): HTMLElement => h('span', { class: 'sep' });
+
+/** Whether the caret is in an element that Space presses instead of typing into. */
+function pressedBySpace(): boolean {
+  const node = document.getSelection()?.anchorNode;
+  const element = node instanceof Element ? node : node?.parentElement;
+  return !!element?.closest('button, summary');
+}
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = isMac ? '⌘' : 'Ctrl ';
 
@@ -503,6 +510,10 @@ class Editor {
       } else if (mod && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         this.openLink();
+      } else if (event.key === ' ' && !mod && !event.altKey && !event.isComposing && pressedBySpace()) {
+        // A browser takes Space in a button for a press, and types nothing.
+        event.preventDefault();
+        document.execCommand('insertText', false, ' ');
       }
       return;
     }
@@ -519,7 +530,10 @@ class Editor {
   }
 
   private onKeyOther(event: Event): void {
-    if (this.on && this.session.active && !inUi(event.target as Node)) event.stopPropagation();
+    if (!this.on || !this.session.active || inUi(event.target as Node)) return;
+    event.stopPropagation();
+    // Some browsers press a button when Space is let go, whatever became of the key going down.
+    if ((event as KeyboardEvent).key === ' ' && pressedBySpace()) event.preventDefault();
   }
 
   private onUiKey(event: KeyboardEvent): void {
@@ -953,6 +967,8 @@ class Editor {
       this.renderToolbar();
       this.renderBadges();
       this.pop?.update?.();
+      // What was just drawn goes to its place at once, not a frame later where it stood before.
+      this.place();
     }
     this.loop();
   }
