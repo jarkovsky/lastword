@@ -228,7 +228,7 @@ export class Session {
       parent: own,
       callers: own ? chain.slice(1) : chain,
       tag: element.localName,
-      context: contextFor(element),
+      context: contextFor(element, (heading) => this.truthText(heading)),
     };
   }
 
@@ -869,6 +869,16 @@ export class Session {
     }
     void this.api.dismiss(ids).catch(() => undefined);
     this.hooks.changed();
+  }
+
+  /** Takes an edit back from the agent. It waits on the page again, unsent. */
+  async recall(id: string): Promise<void> {
+    const edit = this.edit(id);
+    if (!edit) return;
+    this.reported.delete(id);
+    this.putEdit({ ...edit, status: 'pending', result: undefined, updatedAt: Date.now() });
+    this.refresh();
+    await this.api.recall(id).catch(() => this.hooks.notify('Could not take it back. Is the dev server still running?'));
   }
 
   /** Sends an edit again after it failed. */

@@ -1,0 +1,182 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { hubUrl } from './hub/ensure.js';
+import type { HubState } from './shared/protocol.js';
+
+const HELP = `better-editor: edit the copy on your running page and hand the changes to your coding agent.
+
+Usage
+  better-editor setup     Add the plugin to this project's Vite or Next.js config and
+                          connect your coding agent (writes .mcp.json).
+  better-editor status    Show the running dev servers, whether an agent is connected,
+                          and the edits that are waiting.
+  better-editor mcp       Run the agent bridge. Your agent's app starts this; you don't.
+
+Options
+  setup --agent-dir <dir> Where your agent is started, if not the root of the git repository.
+  setup --channel         Let edits wake an idle Claude Code session (experimental).
+  setup --no-config       Leave the Vite or Next.js config alone.
+  --root <dir>            The project folder, if not the current one.
+  --help, --version
+`;
+
+function option(name: string): string | undefined {
+  const index = process.argv.indexOf(`--${name}`);
+  return index === -1 ? undefined : process.argv[index + 1];
+}
+
+const flag = (name: string): boolean => process.argv.includes(`--${name}`);
+
+function manifestVersion(): string {
+  try {
+    return (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+  } catch {
+    return '0.0.0';
+  }
+}
+
+function gitRoot(dir: string): string | null {
+  try {
+    return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+const shown = (from: string, to: string): string => relative(from, to).split(sep).join('/') || '.';
+
+/** The command that starts the bridge, written so it works for everyone who clones the project. */
+function bridgeCommand(project: string, agentDir: string, channel: boolean): { command: string; args: string[] } {
+  const extra = channel ? ['--channel'] : [];
+  for (let dir = project; ; dir = dirname(dir)) {
+    const script = join(dir, 'node_modules', 'better-editor', 'dist', 'cli.js');
+    if (existsSync(script)) {
+      return { command: 'node', args: [`./${shown(agentDir, script)}`, 'mcp', ...extra] };
+    }
+    if (dir === agentDir || dir === dirname(dir)) break;
+  }
+  return { command: 'npx', args: ['-y', 'better-editor', 'mcp', ...extra] };
+}
+
+async function setup(): Promise<void> {
+  const project = resolve(option('root') ?? process.cwd());
+  const agentDir = resolve(option('agent-dir') ?? gitRoot(project) ?? project);
+  const say = (line: string): void => void process.stdout.write(`${line}\n`);
+  const steps: string[] = [];
+
+  // 1. The dev server's config.
+  const configs: [string, 'vite' | 'next'][] = [
+    ...['ts', 'mts', 'js', 'mjs'].map((ext): [string, 'vite'] => [`vite.config.${ext}`, 'vite']),
+    ...['ts', 'mts', 'js', 'mjs'].map((ext): [string, 'next'] => [`next.config.${ext}`, 'next']),
+  ];
+  const found = configs.find(([name]) => existsSync(join(project, name)));
+  const byHand = {
+    vite: "  import betterEditor from 'better-editor/vite';\n  // and in defineConfig:\n  plugins: [betterEditor(), react()],",
+    next: "  import { withBetterEditor } from 'better-editor/next';\n  // and at the end:\n  export default withBetterEditor(nextConfig);",
+  };
+  if (!found) {
+    say(`No vite.config or next.config found in ${project}.`);
+    say('Run this in the folder of your app, or pass --root <dir>. Better Editor works with Vite + React and with Next.js.');
+    steps.push('Add the plugin to your dev server config (see the README).');
+  } else if (flag('no-config')) {
+    say(`Left ${found[0]} alone.`);
+  } else {
+    const [name, kind] = found;
+    const file = join(project, name);
+    const { addToNextConfig, addToViteConfig } = await import('./setup/config.js');
+    const change = (kind === 'vite' ? addToViteConfig : addToNextConfig)(readFileSync(file, 'utf8'), name);
+    if (change.status === 'changed') {
+      writeFileSync(file, change.code);
+      say(`Added Better Editor to ${name}.`);
+    } else if (change.status === 'present') {
+      say(`${name} already has Better Editor.`);
+    } else {
+      say(`Could not add Better Editor to ${name} safely. Add these lines yourself:\n${byHand[kind]}`);
+      steps.push(`Add the plugin to ${name} (the lines above).`);
+    }
+  }
+
+  // 2. The agent.
+  const mcpFile = join(agentDir, '.mcp.json');
+  let config: { mcpServers?: Record<string, unknown> } = {};
+  if (existsSync(mcpFile)) {
+    try {
+      config = JSON.parse(readFileSync(mcpFile, 'utf8')) as typeof config;
+    } catch {
+      say(`${shown(project, mcpFile)} is not valid JSON, so it was left alone. Add this server to it yourself:`);
+      say(JSON.stringify({ mcpServers: { 'better-editor': bridgeCommand(project, agentDir, flag('channel')) } }, null, 2));
+      config = { mcpServers: undefined };
+    }
+  }
+  if (config.mcpServers !== undefined || !existsSync(mcpFile)) {
+    const entry = bridgeCommand(project, agentDir, flag('channel'));
+    const before = JSON.stringify(config.mcpServers?.['better-editor']);
+    config.mcpServers = { ...config.mcpServers, 'better-editor': entry };
+    if (before === JSON.stringify(entry)) {
+      say(`${shown(project, mcpFile)} already connects your agent.`);
+    } else {
+      writeFileSync(mcpFile, `${JSON.stringify(config, null, 2)}\n`);
+      say(`${before ? 'Updated' : 'Wrote'} ${shown(project, mcpFile)}: it connects Claude Code, and any agent that reads .mcp.json.`);
+    }
+  }
+
+  steps.push('Start your dev server and open the app. Press Alt+E (Option+E on a Mac) or the "Edit text" button to edit.');
+  steps.push(
+    `Start Claude Code in ${agentDir === project ? 'this folder' : agentDir} (restart it if it is running) and approve the better-editor server.`,
+  );
+  steps.push(
+    flag('channel')
+      ? 'Start it with: claude --dangerously-load-development-channels server:better-editor\n   Edits you send then wake it up by themselves.'
+      : 'Tell it: "Watch for Better Editor edits." It applies what you send until you stop it.',
+  );
+  say('\nNext:');
+  steps.forEach((step, index) => say(`${index + 1}. ${step}`));
+}
+
+async function status(): Promise<void> {
+  const root = resolve(option('root') ?? process.cwd());
+  const { Hubs } = await import('./mcp/hubs.js');
+  const hubs = new Hubs(root);
+  const links = await hubs.discover();
+  if (!links.length) {
+    process.stdout.write(`No running dev server with Better Editor was found in ${root}.\n`);
+    await hubs.close();
+    return;
+  }
+  for (const link of links) {
+    const response = await fetch(`${hubUrl(link.info)}/api/state`, { headers: { 'x-better-editor-token': link.info.token } });
+    const state = (await response.json()) as HubState;
+    const counts = new Map<string, number>();
+    for (const edit of state.edits) counts.set(edit.status, (counts.get(edit.status) ?? 0) + 1);
+    // This command shows up as an agent for a moment; it does not count.
+    const agent = state.agent.waiting ? 'listening' : 'not listening';
+    const summary = [...counts].map(([name, count]) => `${count} ${name}`).join(', ') || 'no edits';
+    process.stdout.write(`${shown(root, link.info.root)}  port ${link.info.port}  agent ${agent}  ${summary}\n`);
+  }
+  await hubs.close();
+}
+
+async function main(): Promise<void> {
+  const command = process.argv[2];
+  if (command === 'mcp') {
+    const { runBridge } = await import('./mcp/server.js');
+    const root = resolve(option('root') ?? process.env.CLAUDE_PROJECT_DIR ?? process.cwd());
+    await runBridge({ root, channel: flag('channel') });
+    return;
+  }
+  if (command === 'setup') return setup();
+  if (command === 'status') return status();
+  if (command === '--version' || command === '-v') {
+    process.stdout.write(`${manifestVersion()}\n`);
+    return;
+  }
+  process.stdout.write(HELP);
+  if (command && command !== '--help' && command !== '-h' && command !== 'help') process.exitCode = 1;
+}
+
+main().catch((error: unknown) => {
+  process.stderr.write(`better-editor: ${String((error as Error)?.message ?? error)}\n`);
+  process.exit(1);
+});

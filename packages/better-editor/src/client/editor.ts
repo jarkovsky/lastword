@@ -106,6 +106,7 @@ function statusLine(edit: Edit, agent: HubState['agent']): string {
     case 'applied':
       return 'Changed in the code. Checking the page';
     case 'landed':
+      if (edit.confirmedBy === 'agent') return 'Done, says your agent';
       return edit.confirmedBy === 'page' ? 'Landed. The page shows it' : 'Landed. Found in the code';
     case 'failed':
       return 'Could not be applied';
@@ -635,11 +636,8 @@ class Editor {
       }, 'danger');
       if (edit.status === 'pending') {
         actions.append(discard, h('span', { class: 'grow' }), button(edit.kind === 'note' ? 'Reword' : 'Edit', () => this.editAgain(edit)));
-      } else if (edit.status === 'sent') {
-        actions.append(button('Take back', () => {
-          this.closePopover();
-          this.session.discard(edit.id);
-        }, 'danger'));
+      } else if (edit.status === 'sent' || edit.status === 'working') {
+        actions.append(button('Take back', () => void this.session.recall(edit.id)));
       } else if (edit.status === 'landed') {
         if (edit.kind === 'text') {
           const peek = button('Hold to see before', () => undefined);

@@ -84,8 +84,13 @@ export interface Edit {
   status: EditStatus;
   /** What the agent said about this edit. */
   result?: string;
-  /** How a landed edit was confirmed. */
-  confirmedBy?: 'source' | 'page';
+  /** Why the last attempt did not hold, when the edit is sent again after failing. */
+  previous?: string;
+  /**
+   * How a landed edit was confirmed: the new text was found in source, the page
+   * rendered it, or (for a note, which nothing can check) the agent said so.
+   */
+  confirmedBy?: 'source' | 'page' | 'agent';
   /** For a revert, the edit it undoes. */
   reverts?: string;
   createdAt: number;
@@ -127,6 +132,8 @@ export interface HubState {
 export interface AgentWork {
   edits: Edit[];
   variations: VariationRequest[];
+  /** The project folder the file paths in the edits are relative to. */
+  root?: string;
 }
 
 export interface EditResult {

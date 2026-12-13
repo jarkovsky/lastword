@@ -1,10 +1,13 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Edit, EditResult, ResolveQuery, VariationRequest } from '../shared/protocol.js';
+import { projectId } from './id.js';
 import { Store } from './store.js';
+
+export { projectId };
 
 const CLIENT_DIR = fileURLToPath(new URL('../client/', import.meta.url));
 const SHARED_DIR = fileURLToPath(new URL('../shared/', import.meta.url));
@@ -24,10 +27,6 @@ export interface Hub {
   close(): Promise<void>;
 }
 
-/** A short, stable name for a project folder that does not give the path away. */
-export function projectId(root: string): string {
-  return createHash('sha256').update(root).digest('hex').slice(0, 16);
-}
 
 /**
  * Starts the hub for one project: a local HTTP server that the in-page editor
@@ -127,6 +126,11 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
       const reverse = store.revert(body.id, body.newId);
       return reverse ? send(response, 200, reverse) : send(response, 409, { error: 'Only a finished edit can be reverted.' });
     }
+    if (route === 'POST /api/recall') {
+      const body = (await readJson(request)) as { id: string };
+      const edit = store.recall(body.id);
+      return edit ? send(response, 200, edit) : send(response, 404, { error: 'No such edit.' });
+    }
     if (route === 'POST /api/dismiss') {
       const body = (await readJson(request)) as { ids: string[] };
       store.dismiss(body.ids ?? []);
@@ -155,6 +159,11 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     if (route === 'GET /agent/work') {
       const seconds = Math.min(Number(url.searchParams.get('wait') ?? 0) || 0, MAX_WAIT_SECONDS);
       return waitForWork(request, response, agent, seconds);
+    }
+    if (route === 'POST /agent/waiting') {
+      const body = (await readJson(request)) as { waiting?: boolean };
+      store.setWaiting(agent, !!body.waiting);
+      return send(response, 200, { ok: true, work: store.hasWork() });
     }
     if (route === 'GET /agent/events') return streamWork(request, response, agent);
     if (route === 'POST /agent/results') {
@@ -187,14 +196,18 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     });
   }
 
-  /** Tells a bridge whenever there is work, so it can wake its agent. */
+  /**
+   * A bridge keeps this stream open for as long as its agent's session lasts.
+   * It says whether there is work whenever that changes, and it is how the hub
+   * knows the agent is still there.
+   */
   function streamWork(request: IncomingMessage, response: ServerResponse, agent: string): void {
     openStream(response);
-    store.agentSeen(agent);
-    let announced = false;
+    store.agentLinked(agent, true);
+    let announced: boolean | null = null;
     const push = (): void => {
       const has = store.hasWork();
-      if (has && !announced) response.write(`data: ${JSON.stringify({ work: true })}\n\n`);
+      if (has !== announced) response.write(`data: ${JSON.stringify({ work: has })}\n\n`);
       announced = has;
     };
     push();
@@ -206,24 +219,30 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     request.on('close', () => {
       store.off('change', push);
       clearInterval(heartbeat);
-      store.agentGone(agent);
+      // A dropped stream is not yet a lost agent: the bridge may be reconnecting.
+      store.agentLinked(agent, false);
     });
   }
 
   /** Answers at once when there is work, otherwise holds the request until there is or the time is up. */
   function waitForWork(request: IncomingMessage, response: ServerResponse, agent: string, seconds: number): void {
     store.agentSeen(agent);
-    if (store.hasWork() || seconds <= 0) return send(response, 200, store.takeWork());
+    if (store.hasWork() || seconds <= 0) return send(response, 200, store.takeWork(agent));
 
+    store.agentLinked(agent, true);
     store.setWaiting(agent, true);
     let done = false;
-    const finish = (): void => {
-      if (done) return;
+    const release = (): void => {
       done = true;
       clearTimeout(timer);
       store.off('change', check);
       store.setWaiting(agent, false);
-      if (!response.writableEnded) send(response, 200, store.takeWork());
+      store.agentLinked(agent, false);
+    };
+    const finish = (): void => {
+      if (done) return;
+      release();
+      if (!response.writableEnded) send(response, 200, store.takeWork(agent));
     };
     const check = (): void => {
       if (store.hasWork()) finish();
@@ -231,13 +250,13 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     const timer = setTimeout(finish, seconds * 1000);
     store.on('change', check);
     request.on('close', () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      store.off('change', check);
-      store.setWaiting(agent, false);
+      if (!done) release();
     });
   }
+
+  // Notices agents that left without saying so, and tells the pages.
+  const sweeper = setInterval(() => store.sweep(), 5_000);
+  sweeper.unref();
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -253,6 +272,7 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     server,
     close: () =>
       new Promise<void>((resolve) => {
+        clearInterval(sweeper);
         store.save();
         server.closeAllConnections();
         server.close(() => resolve());

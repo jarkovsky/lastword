@@ -42,6 +42,10 @@ export class HubClient {
     return this.call('POST', '/api/revert', { id, newId });
   }
 
+  recall(id: string): Promise<Edit> {
+    return this.call('POST', '/api/recall', { id });
+  }
+
   dismiss(ids: string[]): Promise<unknown> {
     return this.call('POST', '/api/dismiss', { ids });
   }

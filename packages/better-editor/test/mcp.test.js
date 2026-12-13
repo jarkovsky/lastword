@@ -1,0 +1,189 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { startHub } from '../dist/hub/server.js';
+import { INSTRUCTIONS } from '../dist/mcp/guide.js';
+
+const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+let hub;
+let root;
+let app;
+let client;
+
+const page = async (method, path, body) => {
+  const response = await fetch(`http://127.0.0.1:${hub.port}${path}`, {
+    method,
+    headers: { 'x-better-editor-token': hub.token, 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return response.json();
+};
+
+const edit = (id, before, after, extra = {}) => ({
+  id,
+  kind: 'text',
+  page: '/',
+  target: { parent: 'src/App.tsx:2:10', callers: ['src/main.tsx:5:3'], tag: 'h1', context: 'Pricing' },
+  before,
+  after,
+  reach: 0,
+  status: 'pending',
+  createdAt: 0,
+  updatedAt: 0,
+  ...extra,
+});
+
+const textOf = (result) => result.content.map((part) => part.text).join('\n');
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function connect() {
+  const next = new Client({ name: 'test-agent', version: '0.0.0' });
+  await next.connect(new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp', '--root', root], stderr: 'inherit' }));
+  return next;
+}
+
+before(async () => {
+  // A monorepo: the agent works at the top, the dev server runs in apps/web.
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'be-mcp-')));
+  app = join(root, 'apps', 'web');
+  mkdirSync(join(app, 'src'), { recursive: true });
+  writeFileSync(join(app, 'package.json'), '{"name":"web"}');
+  writeFileSync(join(app, 'src/App.tsx'), 'export function App() {\n  return <h1>Old words</h1>;\n}\n');
+  hub = await startHub(app);
+  writeFileSync(join(app, '.better-editor/hub.json'), JSON.stringify({ port: hub.port, token: hub.token, pid: process.pid, root: app }));
+  client = await connect();
+});
+
+after(async () => {
+  await client?.close();
+  await hub.close();
+});
+
+test('what the agent is told fits where Claude Code cuts it', async () => {
+  assert.equal(client.getInstructions(), INSTRUCTIONS);
+  assert.ok(INSTRUCTIONS.length < 2048, `instructions are ${INSTRUCTIONS.length} characters`);
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map((tool) => tool.name), ['wait_for_edits', 'report_edits', 'submit_variations']);
+  for (const tool of tools) assert.ok(tool.description.length < 2048, `${tool.name} is ${tool.description.length} characters`);
+});
+
+test('the hub shows the agent as connected while its app is open', async () => {
+  for (let i = 0; i < 40 && !(await page('GET', '/api/state')).agent.connected; i++) await pause(100);
+  assert.equal((await page('GET', '/api/state')).agent.connected, true);
+});
+
+test('an edit reaches the agent with its place in the code, and the report confirms it', async () => {
+  const resolution = (await page('POST', '/api/resolve', { items: [{ text: 'Old words', parent: 'src/App.tsx:2:10' }] })).items[0];
+  await page('POST', '/api/edits', edit('m1', 'Old words', 'New words', { resolution }));
+  await page('POST', '/api/send', {});
+
+  const result = await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 5 } });
+  const message = textOf(result);
+  const data = JSON.parse(message.slice(message.indexOf('{')));
+  assert.match(message, /^1 edit from Better Editor/);
+  assert.deepEqual(data.edits[0], {
+    id: 'm1',
+    kind: 'text',
+    page: '/',
+    from: 'Old words',
+    to: 'New words',
+    // Paths are given from the folder the agent works in, not from the dev server's.
+    source: 'apps/web/src/App.tsx:2:14',
+    sourceFoundBy: 'element',
+    element: { tag: 'h1', at: 'apps/web/src/App.tsx:2:10', inside: ['apps/web/src/main.tsx:5:3'], near: 'Pricing' },
+  });
+
+  writeFileSync(join(app, 'src/App.tsx'), 'export function App() {\n  return <h1>New words</h1>;\n}\n');
+  const report = await client.callTool({ name: 'report_edits', arguments: { results: [{ id: 'm1', status: 'applied' }] } });
+  assert.match(textOf(report), /m1: landed/);
+  assert.equal((await page('GET', '/api/state')).edits[0].status, 'landed');
+});
+
+test('a waiting agent shows as listening and gets a send at once', async () => {
+  const waiting = client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 20 } });
+  for (let i = 0; i < 40 && !(await page('GET', '/api/state')).agent.waiting; i++) await pause(50);
+  assert.equal((await page('GET', '/api/state')).agent.waiting, true);
+
+  await page('POST', '/api/edits', edit('m2', 'New words', 'Newer words'));
+  const started = Date.now();
+  await page('POST', '/api/send', { ids: ['m2'] });
+  const message = textOf(await waiting);
+  assert.ok(Date.now() - started < 1500, `took ${Date.now() - started} ms`);
+  assert.match(message, /"to": "Newer words"/);
+  assert.equal((await page('GET', '/api/state')).agent.waiting, false);
+
+  const report = await client.callTool({
+    name: 'report_edits',
+    arguments: { results: [{ id: 'm2', status: 'failed', note: 'That heading comes from the CMS.' }] },
+  });
+  assert.match(textOf(report), /m2: recorded as failed/);
+  const failed = (await page('GET', '/api/state')).edits.find((item) => item.id === 'm2');
+  assert.equal(failed.result, 'That heading comes from the CMS.');
+
+  // Sent again, the agent is told what went wrong the first time.
+  await page('POST', '/api/send', { ids: ['m2'] });
+  const again = textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 5 } }));
+  assert.match(again, /"lastAttempt": "That heading comes from the CMS\."/);
+});
+
+test('with nothing to do, the wait ends empty and says to call again', async () => {
+  const message = textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 1 } }));
+  assert.match(message, /Nothing was sent in the last 1 seconds\. Call wait_for_edits again/);
+});
+
+test('variations are asked of the agent and shown to the person', async () => {
+  await page('POST', '/api/variations', {
+    id: 'v1',
+    page: '/',
+    target: { parent: 'src/App.tsx:2:10', callers: [], tag: 'h1' },
+    text: 'New words',
+    count: 2,
+    instruction: 'shorter',
+    surroundings: 'Pricing New words',
+    status: 'waiting',
+    options: [],
+    createdAt: 0,
+  });
+  const message = textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 5 } }));
+  assert.match(message, /^1 request for variations from Better Editor/);
+  assert.match(message, /"instruction": "shorter"/);
+  await client.callTool({ name: 'submit_variations', arguments: { id: 'v1', options: ['New', 'Words'] } });
+  const state = await page('GET', '/api/state');
+  assert.deepEqual(state.variations[0].options, ['New', 'Words']);
+});
+
+test('an edit taken back by the person is not marked by a late report', async () => {
+  await page('POST', '/api/edits', edit('m3', 'A', 'B'));
+  await page('POST', '/api/send', { ids: ['m3'] });
+  await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 5 } });
+  await page('POST', '/api/recall', { id: 'm3' });
+  const report = textOf(await client.callTool({ name: 'report_edits', arguments: { results: [{ id: 'm3', status: 'applied' }] } }));
+  assert.match(report, /m3: the person took this edit back/);
+  assert.equal((await page('GET', '/api/state')).edits.find((item) => item.id === 'm3').status, 'pending');
+});
+
+test('when the agent leaves with edits in hand, they are offered again', async () => {
+  await page('POST', '/api/send', { ids: ['m3'] });
+  await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 5 } });
+  assert.equal((await page('GET', '/api/state')).edits.find((item) => item.id === 'm3').status, 'working');
+  await client.close();
+  client = null;
+  let state;
+  for (let i = 0; i < 50; i++) {
+    state = await page('GET', '/api/state');
+    if (!state.agent.connected) break;
+    await pause(100);
+  }
+  assert.equal(state.agent.connected, false);
+  assert.equal(state.edits.find((item) => item.id === 'm3').status, 'sent');
+
+  // The next session picks them up.
+  client = await connect();
+  const message = textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 5 } }));
+  assert.match(message, /"id": "m3"/);
+});

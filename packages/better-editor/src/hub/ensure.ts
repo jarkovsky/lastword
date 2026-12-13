@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { projectId } from './server.js';
+import { projectId } from './id.js';
 
 /** How to reach a running hub. Written to `.better-editor/hub.json` in the project. */
 export interface HubInfo {

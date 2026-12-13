@@ -28,8 +28,13 @@ export class Store extends EventEmitter {
   private variations = new Map<string, VariationRequest>();
   /** How many source literals matched an edit's old and new text when it was sent. */
   private countsAtSend = new Map<string, { before: number; after: number }>();
+  /** When each agent's bridge was last heard from. */
   private agents = new Map<string, number>();
+  /** How many connections each bridge holds open right now. */
+  private links = new Map<string, number>();
   private waiting = new Set<string>();
+  /** Which agent has each edit or variation request in hand. */
+  private taken = new Map<string, string>();
   private saveTimer: NodeJS.Timeout | null = null;
   private readonly file: string;
 
@@ -39,6 +44,12 @@ export class Store extends EventEmitter {
     this.index = new ProjectIndex(root);
     const dir = join(root, '.better-editor');
     mkdirSync(dir, { recursive: true });
+    // The folder holds this machine's edits and the hub's token: it ignores itself, so it never reaches git.
+    try {
+      writeFileSync(join(dir, '.gitignore'), '*\n', { flag: 'wx' });
+    } catch {
+      // Already there, or the folder cannot be written.
+    }
     this.file = join(dir, 'state.json');
     try {
       const saved = JSON.parse(readFileSync(this.file, 'utf8')) as Persisted;
@@ -61,11 +72,23 @@ export class Store extends EventEmitter {
   }
 
   presence(): AgentPresence {
+    this.sweep();
+    return { connected: this.agents.size > 0, waiting: [...this.waiting].some((id) => this.agents.has(id)) };
+  }
+
+  /**
+   * Forgets agents that have gone quiet and offers what they had in hand again.
+   * The hub runs this on a timer, so a page learns that its agent has left.
+   */
+  sweep(): void {
     const now = Date.now();
+    let lost = false;
     for (const [id, seen] of this.agents) {
-      if (now - seen > AGENT_TIMEOUT_MS && !this.waiting.has(id)) this.agents.delete(id);
+      if (this.links.get(id) || now - seen <= AGENT_TIMEOUT_MS) continue;
+      this.forget(id);
+      lost = true;
     }
-    return { connected: this.agents.size > 0, waiting: this.waiting.size > 0 };
+    if (lost) this.changed();
   }
 
   // ---- The page ----
@@ -84,6 +107,7 @@ export class Store extends EventEmitter {
       ...edit,
       status: 'pending',
       result: undefined,
+      previous: undefined,
       confirmedBy: undefined,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -108,12 +132,26 @@ export class Store extends EventEmitter {
     if (removed) this.changed();
   }
 
+  /** Takes an edit back from the agent, so it waits on the page again. */
+  recall(id: string): Edit | null {
+    const edit = this.edits.get(id);
+    if (!edit || (edit.status !== 'sent' && edit.status !== 'working')) return edit ?? null;
+    edit.status = 'pending';
+    edit.updatedAt = Date.now();
+    this.taken.delete(id);
+    this.countsAtSend.delete(id);
+    this.changed();
+    return edit;
+  }
+
   /** Hands pending edits to the agent. Returns how many were sent. */
   send(ids?: string[]): number {
     let count = 0;
     for (const edit of this.edits.values()) {
       if (edit.status !== 'pending' && edit.status !== 'failed' && edit.status !== 'mismatch') continue;
       if (ids && !ids.includes(edit.id)) continue;
+      // An agent that tries again should know what went wrong the first time.
+      edit.previous = edit.status === 'pending' ? undefined : edit.result;
       edit.status = 'sent';
       edit.result = undefined;
       edit.confirmedBy = undefined;
@@ -162,6 +200,7 @@ export class Store extends EventEmitter {
       resolution: undefined,
       status: 'pending',
       result: undefined,
+      previous: undefined,
       confirmedBy: undefined,
       reverts: edit.id,
       createdAt: now,
@@ -181,6 +220,7 @@ export class Store extends EventEmitter {
   }
 
   removeVariation(id: string): void {
+    this.taken.delete(id);
     if (this.variations.delete(id)) this.changed();
   }
 
@@ -192,17 +232,45 @@ export class Store extends EventEmitter {
     if (!known) this.emit('change');
   }
 
+  /** A bridge opened or closed a connection it keeps open. An agent with one is present. */
+  agentLinked(id: string, open: boolean): void {
+    const count = (this.links.get(id) ?? 0) + (open ? 1 : -1);
+    if (count > 0) this.links.set(id, count);
+    else this.links.delete(id);
+    // A connection that closes after the bridge said goodbye must not bring the agent back.
+    if (open || this.agents.has(id)) this.agentSeen(id);
+  }
+
+  /** The bridge said goodbye: its agent's session is over. */
   agentGone(id: string): void {
-    this.waiting.delete(id);
-    if (this.agents.delete(id)) this.emit('change');
+    if (!this.agents.has(id) && !this.waiting.has(id)) return;
+    this.forget(id);
+    this.changed();
   }
 
   setWaiting(id: string, waiting: boolean): void {
-    const before = this.waiting.size;
+    const before = this.presence().waiting;
     if (waiting) this.waiting.add(id);
     else this.waiting.delete(id);
     this.agents.set(id, Date.now());
-    if ((before > 0) !== (this.waiting.size > 0)) this.emit('change');
+    if (before !== this.presence().waiting) this.emit('change');
+  }
+
+  private forget(id: string): void {
+    this.agents.delete(id);
+    this.links.delete(id);
+    this.waiting.delete(id);
+    for (const [item, agent] of this.taken) {
+      if (agent !== id) continue;
+      this.taken.delete(item);
+      const edit = this.edits.get(item);
+      if (edit?.status === 'working') {
+        edit.status = 'sent';
+        edit.updatedAt = Date.now();
+      }
+      const request = this.variations.get(item);
+      if (request?.status === 'working') request.status = 'waiting';
+    }
   }
 
   hasWork(): boolean {
@@ -212,17 +280,19 @@ export class Store extends EventEmitter {
   }
 
   /** Gives the agent everything that is waiting and marks it as being worked on. */
-  takeWork(): AgentWork {
-    const work: AgentWork = { edits: [], variations: [] };
+  takeWork(agent = 'agent'): AgentWork {
+    const work: AgentWork = { edits: [], variations: [], root: this.root };
     for (const edit of this.edits.values()) {
       if (edit.status !== 'sent') continue;
       edit.status = 'working';
       edit.updatedAt = Date.now();
+      this.taken.set(edit.id, agent);
       work.edits.push(edit);
     }
     for (const request of this.variations.values()) {
       if (request.status !== 'waiting') continue;
       request.status = 'working';
+      this.taken.set(request.id, agent);
       work.variations.push(request);
     }
     if (work.edits.length || work.variations.length) this.changed();
@@ -235,12 +305,21 @@ export class Store extends EventEmitter {
     const outcome = results.map((result) => {
       const edit = this.edits.get(result.id);
       if (!edit) return { id: result.id, status: 'unknown' as const };
+      this.taken.delete(edit.id);
+      // Taken back by the person, or already finished: the report changes nothing.
+      if (edit.status !== 'working' && edit.status !== 'sent' && edit.status !== 'landed') {
+        return { id: edit.id, status: edit.status };
+      }
       edit.result = result.note;
       edit.updatedAt = Date.now();
       if (edit.status === 'landed') {
         // The page already showed the new text while the agent was still working.
       } else if (result.status === 'failed') {
         edit.status = 'failed';
+      } else if (edit.kind === 'note') {
+        // Nothing can check a request made in words: the agent's word is all there is.
+        edit.status = 'landed';
+        edit.confirmedBy = 'agent';
       } else if (this.confirmedInSource(edit)) {
         edit.status = 'landed';
         edit.confirmedBy = 'source';
@@ -257,6 +336,7 @@ export class Store extends EventEmitter {
   answerVariation(id: string, options: string[], failure?: string): boolean {
     const request = this.variations.get(id);
     if (!request) return false;
+    this.taken.delete(id);
     request.options = options;
     request.status = failure ? 'failed' : 'done';
     request.result = failure;

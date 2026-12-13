@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "better-editor": {
+      "command": "node",
+      "args": [
+        "./node_modules/better-editor/dist/cli.js",
+        "mcp"
+      ]
+    }
+  }
+}

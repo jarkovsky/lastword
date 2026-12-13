@@ -164,11 +164,24 @@ export function textAt(x: number, y: number): { node: Text; offset: number } | n
 }
 
 /** Words that help a reader place an element: the closest heading above it. */
-export function contextFor(element: Element): string {
+const HEADINGS = 'h1,h2,h3,h4,h5,h6';
+const levelOf = (heading: Element): number => Number(heading.localName[1]);
+
+/**
+ * The heading an element sits under: the nearest one before it that outranks
+ * every heading inside it. A card with its own h3 is placed by the section's h2,
+ * not by the h3 of the card before it. `read` gives a heading's words.
+ */
+export function contextFor(element: Element, read: (heading: Element) => string = (heading) => heading.textContent ?? ''): string {
+  const inside = [...(element.matches(HEADINGS) ? [element] : []), ...element.querySelectorAll(HEADINGS)];
+  const limit = Math.min(7, ...inside.map(levelOf));
+  const fits = (heading: Element): boolean => levelOf(heading) < limit && !heading.closest(`[${CLONE_ATTR}]`) && !inUi(heading);
   for (let current: Element | null = element; current && current !== document.body; current = current.parentElement) {
     for (let sibling = current.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
-      const heading = sibling.matches('h1,h2,h3,h4,h5,h6') ? sibling : sibling.querySelector('h1,h2,h3,h4,h5,h6');
-      if (heading && !heading.closest(`[${CLONE_ATTR}]`)) return normalize(heading.textContent ?? '').slice(0, 120);
+      const candidates = [...sibling.querySelectorAll(HEADINGS)].reverse();
+      if (sibling.matches(HEADINGS)) candidates.push(sibling);
+      const heading = candidates.find(fits);
+      if (heading) return normalize(read(heading)).slice(0, 120);
     }
   }
   return '';
