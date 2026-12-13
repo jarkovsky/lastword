@@ -3,18 +3,20 @@ import { fileURLToPath } from 'node:url';
 import { ensureHub } from './hub/ensure.js';
 
 /** The parts of a Next.js config this wrapper reads or writes. */
-interface NextConfig {
-  turbopack?: { rules?: Record<string, unknown>; [key: string]: unknown };
+interface LooseConfig {
+  turbopack?: { rules?: Record<string, unknown> };
   webpack?: (config: WebpackConfig, options: unknown) => WebpackConfig;
-  [key: string]: unknown;
 }
 
 interface WebpackConfig {
   module: { rules: unknown[] };
-  [key: string]: unknown;
 }
 
-type ConfigFunction = (phase: string, context: unknown) => NextConfig | Promise<NextConfig>;
+// Next.js's own types are not imported, so that every version of them fits. That is
+// also why the second argument of a config function is not described here.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Context = any;
+type ConfigFunction<Config> = (phase: string, context: Context) => Config | Promise<Config>;
 
 const DEVELOPMENT = 'phase-development-server';
 
@@ -27,9 +29,12 @@ export interface BetterEditorOptions {
  * Wraps a Next.js config. In `next dev` it stamps every JSX element with its
  * source location and adds the editor to the page. Builds are left untouched.
  */
-export function withBetterEditor(config: NextConfig | ConfigFunction = {}, options: BetterEditorOptions = {}): ConfigFunction {
+export function withBetterEditor<Config extends object = Record<string, unknown>>(
+  config: Config | ConfigFunction<Config> = {} as Config,
+  options: BetterEditorOptions = {},
+): (phase: string, context: Context) => Promise<Config> {
   return async (phase, context) => {
-    const resolved = typeof config === 'function' ? await config(phase, context) : config;
+    const resolved = typeof config === 'function' ? await (config as ConfigFunction<Config>)(phase, context) : config;
     if (phase !== DEVELOPMENT) return resolved;
 
     const root = options.root ?? process.cwd();
@@ -44,13 +49,14 @@ export function withBetterEditor(config: NextConfig | ConfigFunction = {}, optio
     // a loader. The version is an option so that an upgrade compiles everything again.
     const loader = { loader: fileURLToPath(new URL('./loader.cjs', import.meta.url)), options: { root, version: ownVersion() } };
     const rule = { loaders: [loader], condition: { not: 'foreign' } };
-    const userWebpack = resolved.webpack;
+    const loose = resolved as LooseConfig;
+    const userWebpack = loose.webpack;
 
-    return {
-      ...resolved,
+    const wrapped: LooseConfig = {
+      ...loose,
       turbopack: {
-        ...resolved.turbopack,
-        rules: { ...resolved.turbopack?.rules, '*.tsx': rule, '*.jsx': rule },
+        ...loose.turbopack,
+        rules: { ...loose.turbopack?.rules, '*.tsx': rule, '*.jsx': rule },
       },
       webpack(webpackConfig, webpackOptions) {
         webpackConfig.module.rules.unshift({
@@ -62,6 +68,7 @@ export function withBetterEditor(config: NextConfig | ConfigFunction = {}, optio
         return userWebpack ? userWebpack(webpackConfig, webpackOptions) : webpackConfig;
       },
     };
+    return wrapped as Config;
   };
 }
 

@@ -15,10 +15,15 @@ It is free and open source. It works with React on Vite and on Next.js.
 
 ## Set up
 
-In the folder of your app:
+Better Editor is not on npm yet. Build it from a clone of this repository, then install it into your app from that folder:
 
 ```sh
-npm install -D better-editor
+# in the clone
+pnpm install
+pnpm build
+
+# in the folder of your app
+npm install -D /path/to/better-editor/packages/better-editor
 npx better-editor setup
 ```
 
@@ -143,6 +148,7 @@ It does not change styles or layout.
 ## Limits
 
 - React only: Vite with `@vitejs/plugin-react`, and the Next.js App Router. On Next.js it is tested with Turbopack; a webpack rule is included but has not been tried.
+- It needs Node.js 20.19 or newer.
 - One person, one machine. There is no sharing of pending edits.
 - An edit in a Markdown or MDX file is found by its words. If the same words appear in several files, the agent is given every candidate and picks the one the page shows.
 
