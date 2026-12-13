@@ -280,7 +280,7 @@ interface Wording {
 
 /** The names Claude Code knows its models by. A project may set another, which is then listed too. */
 const MODELS: [string, string][] = [
-  ['', 'Default model'],
+  ['', 'Default'],
   ['haiku', 'Haiku'],
   ['sonnet', 'Sonnet'],
   ['opus', 'Opus'],
@@ -288,13 +288,18 @@ const MODELS: [string, string][] = [
 ];
 /** How hard the agent thinks, as Claude Code names the levels. */
 const EFFORTS: [string, string][] = [
-  ['', 'Default effort'],
-  ['low', 'Low effort'],
-  ['medium', 'Medium effort'],
-  ['high', 'High effort'],
+  ['', 'Default'],
+  ['low', 'Low'],
+  ['medium', 'Medium'],
+  ['high', 'High'],
   ['xhigh', 'Extra high'],
-  ['max', 'Max effort'],
+  ['max', 'Max'],
 ];
+/** Where the person put the tools: at which side edge, and how far down the window their middle is, from 0 to 1. */
+interface RailSpot {
+  side: 'left' | 'right';
+  at: number;
+}
 /** How long a change that has landed says so on the page before its marker goes. */
 const LANDED_MARK_MS = 2600;
 
@@ -339,7 +344,7 @@ class Editor {
   private readonly sheetPin: Pin;
   private readonly popPin: Pin;
 
-  /** The tools, down the right edge of the window, over the agent's card. */
+  /** The tools, down a side edge of the window: the right one, over the agent's card, until the person drags them. */
   private readonly rail = h('div', { class: 'surface rail', role: 'toolbar', 'aria-label': 'Last Word' });
   /** The agent's card, bottom right: its state, what waits to be sent, the conversation and a place to write. */
   private readonly head = h('div', { class: 'head' });
@@ -395,6 +400,19 @@ class Editor {
   private wordingCount = 4;
   /** Where the tools were last put, from the top of the window. */
   private railTop = NaN;
+  /** Where the person dragged the tools to. Null leaves them where they start. */
+  private railSpot: RailSpot | null = null;
+  /** A press on the tools, which is a drag once it has moved. */
+  private railDrag: { moved: boolean } | null = null;
+  /** Whether the press that just ended was a drag, so that its click is not one on a tool. */
+  private railDragged = false;
+  /** What the tools last kept clear of. */
+  private railParts: (DOMRect | null)[] = [];
+  /** Whether the menu for the model and the effort is open, and which of its lines has the keyboard. */
+  private pickerOpen = false;
+  private pickerFocus: string | null = null;
+  /** Whether the menu was already there the last time it was drawn: only a menu that opens comes in with a movement. */
+  private pickerDrawn = false;
   /** How far from the right edge the button sits: further when something else is in that corner. */
   private launcherRight = NaN;
   private toastTimer = 0;
@@ -442,6 +460,18 @@ class Editor {
       this.sendMessage();
     });
     this.message.addEventListener('input', () => this.fitMessage());
+    this.rail.addEventListener('pointerdown', (event) => this.onRailDown(event));
+    // The click that ends a drag is not a press on the tool the drag started from.
+    this.rail.addEventListener(
+      'click',
+      (event) => {
+        if (!this.railDragged) return;
+        this.railDragged = false;
+        event.stopPropagation();
+        event.preventDefault();
+      },
+      true,
+    );
 
     // The page must not react to what happens inside the editor's own interface.
     const own = ['keydown', 'keyup', 'keypress', 'input', 'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'wheel', 'focusin', ...HOVER_EVENTS];
@@ -492,7 +522,11 @@ class Editor {
     window.addEventListener('keydown', (event) => this.onKey(event), capture);
     // What else is in the button's corner is looked at again when the window changes, and now and then:
     // the button of another tool is put there whenever that tool is ready.
-    window.addEventListener('resize', () => this.stepAside());
+    window.addEventListener('resize', () => {
+      this.stepAside();
+      // The tools keep their share of the way down a window that changed its size.
+      this.loop();
+    });
     window.setInterval(() => this.stepAside(), 1500);
     // The card grows when it is opened and when a long message is typed: the tools make room.
     new ResizeObserver(() => this.loop()).observe(this.dock);
@@ -508,6 +542,10 @@ class Editor {
     try {
       this.live = localStorage.getItem('lastword:live') === '1';
       this.open = localStorage.getItem('lastword:open') === '1';
+      const spot = JSON.parse(localStorage.getItem('lastword:tools') ?? 'null') as Partial<RailSpot> | null;
+      if (spot && (spot.side === 'left' || spot.side === 'right') && typeof spot.at === 'number' && spot.at >= 0 && spot.at <= 1) {
+        this.railSpot = { side: spot.side, at: spot.at };
+      }
       const mode = sessionStorage.getItem('lastword:mode');
       if (this.open && (mode === 'edit' || mode === 'note')) this.setMode(mode);
     } catch {
@@ -567,6 +605,7 @@ class Editor {
       this.setMode('off');
       this.closePopover();
       this.panelOpen = false;
+      this.pickerOpen = false;
       this.revealed.clear();
       const focused = this.root.activeElement;
       if (focused instanceof HTMLElement) focused.blur();
@@ -698,6 +737,7 @@ class Editor {
   }
 
   private onDown(event: MouseEvent): void {
+    this.leavePicker(event);
     if (inUi(event.target as Node)) return;
     if (!this.on) {
       // A popover left open from a marker closes when the person goes back to the page.
@@ -826,10 +866,11 @@ class Editor {
     const mod = event.metaKey || event.ctrlKey;
     const active = this.session.active;
 
-    if (event.key === 'Escape' && (this.on || this.pop || this.panelOpen)) {
+    if (event.key === 'Escape' && (this.on || this.pop || this.panelOpen || this.pickerOpen)) {
       event.preventDefault();
       event.stopPropagation();
-      if (this.pop) this.closePopover();
+      if (this.pickerOpen) this.pickerOpen = false;
+      else if (this.pop) this.closePopover();
       else if (active) this.session.cancel();
       else if (this.selected) this.selected = null;
       else if (this.panelOpen) this.panelOpen = false;
@@ -898,6 +939,13 @@ class Editor {
       return;
     }
     event.preventDefault();
+    if (this.pickerOpen) {
+      // Back to the button the menu came from, which keeps the keyboard.
+      this.pickerOpen = false;
+      this.pickerFocus = 'choice';
+      this.render();
+      return;
+    }
     if (this.pop) {
       this.closePopover();
     } else {
@@ -1578,10 +1626,175 @@ class Editor {
         glyph(name),
       );
     this.rail.replaceChildren(
+      h('div', {
+        class: 'grip',
+        title: 'Drag to move the tools. Double-click to put them back',
+        onmousedown: keepCaret,
+        ondblclick: () => this.moveRail(null),
+      }),
       pick('off', 'pointer', 'Use the page', 'Esc'),
       pick('edit', 'type', 'Edit text', `${ALT}E`),
       pick('note', 'note', 'Note', `${ALT}N`),
     );
+  }
+
+  /**
+   * One button for the model and how hard it thinks, and the menu it opens, with a column for each.
+   * The menu stays open while both are picked, and goes on Escape or a press anywhere else.
+   */
+  private picker(model: string, effort: string): HTMLElement {
+    const name = (all: [string, string][], value: string): string => all.find(([known]) => known === value)?.[1] ?? value;
+    const column = (title: string, key: 'model' | 'effort', all: [string, string][], now: string): HTMLElement => {
+      // A project may ask for one that is not on the list: it is listed too.
+      const listed = all.some(([value]) => value === now) ? all : [...all, [now, now] as [string, string]];
+      return h(
+        'div',
+        { class: 'column', role: 'group', 'aria-label': title },
+        h('div', { class: 'title' }, title),
+        ...listed.map(([value, label]) =>
+          h(
+            'button',
+            {
+              class: value === now ? 'on' : '',
+              type: 'button',
+              role: 'menuitemradio',
+              'aria-checked': String(value === now),
+              'data-line': `${key}:${value}`,
+              onclick: () => {
+                this.pickerFocus = `${key}:${value}`;
+                this.session.setAgent({ [key]: value });
+              },
+            },
+            h('span', null, label),
+            value === now ? glyph('check') : null,
+          ),
+        ),
+      );
+    };
+    const says = model ? name(MODELS, model) : effort ? 'Default model' : 'Default';
+    const level = effort ? name(EFFORTS, effort) : '';
+    const choice = h(
+      'button',
+      {
+        class: `choice ${this.pickerOpen ? 'on' : ''}`,
+        type: 'button',
+        'data-line': 'choice',
+        'aria-haspopup': 'menu',
+        'aria-expanded': String(this.pickerOpen),
+        'aria-label': `Model: ${says}. Effort: ${level || 'Default'}`,
+        title: 'The model Claude Code is asked for, and how hard it thinks',
+        onclick: () => {
+          this.pickerOpen = !this.pickerOpen;
+          this.pickerFocus = this.pickerOpen ? `model:${model}` : 'choice';
+          this.render();
+        },
+      },
+      h('span', { class: 'model' }, says),
+      level ? h('span', { class: 'effort' }, level) : null,
+      glyph('down'),
+    );
+    const fresh = this.pickerOpen && !this.pickerDrawn;
+    this.pickerDrawn = this.pickerOpen;
+    if (!this.pickerOpen) return h('span', { class: 'picker' }, choice);
+    const menu = h('div', { class: `surface menu ${fresh ? 'fresh' : ''}`, role: 'menu', 'aria-label': 'Model and effort' }, column('Model', 'model', MODELS, model), column('Effort', 'effort', EFFORTS, effort));
+    // The arrow keys step through a column and across to the other one.
+    menu.addEventListener('keydown', (event) => {
+      const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+      const across = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
+      const from = event.target instanceof HTMLElement ? event.target.closest('button') : null;
+      if (!from || (!step && !across)) return;
+      event.preventDefault();
+      const lines = [...(from.parentElement as HTMLElement).querySelectorAll('button')];
+      const index = lines.indexOf(from);
+      if (step) {
+        lines[(index + step + lines.length) % lines.length]?.focus();
+        return;
+      }
+      const other = [...menu.querySelectorAll('.column')].find((one) => one !== from.parentElement);
+      const there = [...(other?.querySelectorAll('button') ?? [])];
+      (there[Math.min(index, there.length - 1)] as HTMLElement | undefined)?.focus();
+    });
+    return h('span', { class: 'picker' }, choice, menu);
+  }
+
+  /** A press anywhere but in the menu for the model and the effort closes it. */
+  private leavePicker(event: Event): void {
+    if (!this.pickerOpen) return;
+    if (event.composedPath().some((node) => node instanceof HTMLElement && node.classList.contains('picker'))) return;
+    this.pickerOpen = false;
+    this.render();
+  }
+
+  // ---- Moving the tools ----
+
+  /**
+   * A press on the tools that moves is a drag: the tools follow the pointer, and when they are let go
+   * they settle at the nearer side edge, as far down as they were dropped. A press that stays put is a
+   * press on a tool, as before. Nothing is cancelled, so the click still comes.
+   */
+  private onRailDown(event: PointerEvent): void {
+    if (event.button !== 0 || this.railDrag) return;
+    for (const running of this.rail.getAnimations()) running.cancel();
+    const box = this.rail.getBoundingClientRect();
+    const start = { x: event.clientX, y: event.clientY };
+    const drag = { moved: false };
+    this.railDrag = drag;
+    const capture = true;
+    const move = (now: PointerEvent): void => {
+      const dx = now.clientX - start.x;
+      const dy = now.clientY - start.y;
+      if (!drag.moved) {
+        if (Math.hypot(dx, dy) < 5) return;
+        drag.moved = true;
+        this.rail.classList.add('dragging');
+      }
+      // Never out of the window, where it could not be taken hold of again.
+      const within = (value: number, most: number): number => Math.min(Math.max(value, 4), Math.max(4, most));
+      const left = within(box.left + dx, document.documentElement.clientWidth - box.width - 4);
+      const top = within(box.top + dy, window.innerHeight - box.height - 4);
+      this.rail.style.transform = `translate(${left - box.left}px, ${top - box.top}px)`;
+    };
+    const end = (): void => {
+      window.removeEventListener('pointermove', move, capture);
+      window.removeEventListener('pointerup', end, capture);
+      window.removeEventListener('pointercancel', end, capture);
+      this.railDrag = null;
+      if (!drag.moved) return;
+      // The click comes right after the release, in the same turn.
+      this.railDragged = true;
+      window.setTimeout(() => (this.railDragged = false), 0);
+      const dropped = this.rail.getBoundingClientRect();
+      const side = dropped.left + dropped.width / 2 < document.documentElement.clientWidth / 2 ? 'left' : 'right';
+      this.moveRail({ side, at: (dropped.top + dropped.height / 2) / window.innerHeight });
+    };
+    window.addEventListener('pointermove', move, capture);
+    window.addEventListener('pointerup', end, capture);
+    window.addEventListener('pointercancel', end, capture);
+  }
+
+  /** Puts the tools where the person wants them, or back where they start, and remembers it in this browser. */
+  private moveRail(spot: RailSpot | null): void {
+    this.railSpot = spot && { side: spot.side, at: Math.min(Math.max(spot.at, 0), 1) };
+    try {
+      if (this.railSpot) localStorage.setItem('lastword:tools', JSON.stringify(this.railSpot));
+      else localStorage.removeItem('lastword:tools');
+    } catch {
+      // Not remembered across reloads, nothing else is lost.
+    }
+    // They glide to their place from where they are seen now, whichever edge that place is at.
+    const from = this.rail.getBoundingClientRect();
+    this.rail.classList.add('dragging');
+    this.rail.style.transform = '';
+    this.railTop = NaN;
+    this.placeRail(this.railParts);
+    const to = this.rail.getBoundingClientRect();
+    this.rail.classList.remove('dragging');
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (calm || (from.left === to.left && from.top === to.top)) return;
+    this.rail.animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` }, { transform: 'none' }], {
+      duration: 220,
+      easing: 'cubic-bezier(.2, .9, .3, 1)',
+    });
   }
 
   private togglePanel(tab: 'changes' | 'agent'): void {
@@ -1676,21 +1889,15 @@ class Editor {
       );
     }
 
-    if (this.changed('controls', this.live, own?.enabled, own?.available, own?.model, own?.effort)) {
+    const picks = !!own?.enabled && own.available !== false;
+    if (!picks) this.pickerOpen = this.pickerDrawn = false;
+    if (this.changed('controls', this.live, picks, own?.model, own?.effort, this.pickerOpen)) {
+      // Drawing these again replaces the button that has the keyboard: the one in its place gets it back.
+      const focused = this.root.activeElement;
+      const had = focused instanceof HTMLElement && this.controls.contains(focused) ? focused.dataset.line : undefined;
+      this.pickerFocus ??= had ?? null;
       const controls: Child[] = [];
-      if (own?.enabled && own.available !== false) {
-        const pick = (label: string, title: string, all: [string, string][], now: string, set: (value: string) => void): HTMLElement => {
-          const listed = all.some(([value]) => value === now) ? all : [...all, [now, now] as [string, string]];
-          const select = h('select', { title, 'aria-label': label }, ...listed.map(([value, name]) => h('option', { value }, name)));
-          select.value = now;
-          select.addEventListener('change', () => set(select.value));
-          return h('span', { class: 'pick' }, select, glyph('down'));
-        };
-        controls.push(
-          pick('Model', 'The model Claude Code is asked for', MODELS, own.model, (model) => this.session.setAgent({ model })),
-          pick('Effort', 'How hard Claude Code thinks about it', EFFORTS, own.effort ?? '', (effort) => this.session.setAgent({ effort })),
-        );
-      }
+      if (picks && own) controls.push(this.picker(own.model, own.effort ?? ''));
       controls.push(
         h(
           'button',
@@ -1707,6 +1914,13 @@ class Editor {
         ),
       );
       this.controls.replaceChildren(...solid(controls));
+    }
+    // A line of the menu that was pressed is drawn again with its tick, and the menu's button opens and closes it:
+    // the keyboard stays where it was put.
+    if (this.pickerFocus) {
+      const line = [...this.controls.querySelectorAll<HTMLElement>('[data-line]')].find((one) => one.dataset.line === this.pickerFocus);
+      line?.focus({ preventScroll: true });
+      this.pickerFocus = null;
     }
 
     if (!this.panelOpen) {
@@ -2176,18 +2390,25 @@ class Editor {
   }
 
   /**
-   * Keeps the tools on the right edge, half way between the top of the window and the agent's card, and
-   * out of the way of the text that is being worked on and of the cards that belong to it, when those
-   * reach under them, as in a narrow window.
+   * Keeps the tools at their side edge: where the person dragged them, or on the right, half way between
+   * the top of the window and the agent's card. There they stay out of the way of the text that is being
+   * worked on and of the cards that belong to it, when those reach under them, as in a narrow window.
    */
   private placeRail(parts: (DOMRect | null)[]): void {
+    this.railParts = parts;
+    if (this.railDrag?.moved) return;
     const size = this.rail.offsetHeight;
     if (!size) return;
-    // The agent's card is in the same corner, and grows upwards when it is opened.
-    const floor = (this.dock.offsetHeight ? this.dock.getBoundingClientRect().top : window.innerHeight) - 8;
-    const reach = this.rail.offsetLeft - 8;
-    const home = Math.max(8, Math.round((floor - size) / 2));
-    const near = parts.filter((part): part is DOMRect => !!part && part.width > 0 && part.height > 0 && part.right > reach && part.left < window.innerWidth);
+    const spot = this.railSpot;
+    const left = spot?.side === 'left';
+    this.rail.classList.toggle('left', left);
+    // The agent's card is in the bottom right corner, and grows upwards when it is opened.
+    const floor = (!left && this.dock.offsetHeight ? this.dock.getBoundingClientRect().top : window.innerHeight) - 8;
+    const lowest = Math.max(8, floor - size);
+    const home = spot ? Math.min(lowest, Math.max(8, Math.round(spot.at * window.innerHeight - size / 2))) : Math.max(8, Math.round((floor - size) / 2));
+    const from = this.rail.offsetLeft - 8;
+    const to = this.rail.offsetLeft + this.rail.offsetWidth + 8;
+    const near = parts.filter((part): part is DOMRect => !!part && part.width > 0 && part.height > 0 && part.right > from && part.left < to);
     const covers = (top: number): boolean => near.some((part) => part.bottom > top - 8 && part.top < top + size + 8);
     let top = home;
     if (covers(home)) {

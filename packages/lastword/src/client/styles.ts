@@ -54,7 +54,7 @@ export const css = `
 :host(last-word-pin) { position: fixed; left: 0; top: 0; pointer-events: none; }
 * { box-sizing: border-box; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; }
-button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .grow { flex: 1; }
 
@@ -100,8 +100,16 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 .tool.primary:hover { background: #2e2e33; }
 kbd { font: 11px ui-sans-serif, system-ui, sans-serif; color: inherit; opacity: .6; }
 
-/* The tools, down the right edge, over the agent's card. The left edge is where an app keeps its own navigation. */
-.rail { position: fixed; right: 12px; top: calc(50% - 120px); transition: top .16s ease-out; display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: 12px; box-shadow: var(--shadow-small); z-index: 100; }
+/* The tools, down a side edge. They start on the right, over the agent's card, since the left edge is where an app keeps its own navigation, and go where the person drags them. */
+.rail { position: fixed; right: 12px; top: calc(50% - 120px); transition: top .16s ease-out; display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: 12px; box-shadow: var(--shadow-small); z-index: 100; touch-action: none; user-select: none; -webkit-user-select: none; }
+.rail.left { right: auto; left: 12px; }
+.rail.dragging { transition: none; cursor: grabbing; box-shadow: var(--shadow); }
+.rail.dragging .tool { cursor: grabbing; }
+.rail.dragging .tool::after { display: none; }
+.rail .grip { height: 12px; display: flex; align-items: center; justify-content: center; border-radius: 6px; cursor: grab; }
+.rail .grip::before { content: ""; width: 15px; height: 10px; background: radial-gradient(circle, var(--faint) 1px, transparent 1.3px) 0 0 / 5px 5px; }
+.rail .grip:hover::before, .rail.dragging .grip::before { background-image: radial-gradient(circle, var(--soft) 1px, transparent 1.3px); }
+.rail.dragging .grip { cursor: grabbing; }
 .rail .tool { position: relative; width: 32px; height: 32px; padding: 0; border-radius: 8px; color: var(--soft); }
 .rail .tool svg { width: 18px; height: 18px; }
 .rail .tool.on, .rail .tool.on:hover { background: var(--ink); color: var(--ink-text); }
@@ -111,6 +119,7 @@ kbd { font: 11px ui-sans-serif, system-ui, sans-serif; color: inherit; opacity: 
   opacity: 0; pointer-events: none; transition: opacity .1s;
 }
 .rail .tool:hover::after { opacity: 1; transition-delay: .4s; }
+.rail.left .tool::after { right: auto; left: calc(100% + 10px); }
 
 /* A card that belongs to a part of the page: a field to say what should change, then what can be done. */
 .sheet { width: 304px; padding: 4px; background: var(--bg-soft); border-radius: 14px; animation: rise .12s ease-out; }
@@ -264,13 +273,21 @@ button.field:hover { border-color: var(--faint); }
 }
 .composer .under { display: flex; align-items: center; gap: 2px; padding: 2px 6px 6px 4px; }
 .controls { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; }
-.pick { position: relative; display: inline-flex; align-items: center; }
-.pick svg { position: absolute; right: 6px; width: 12px; height: 12px; color: var(--muted); pointer-events: none; }
-select {
-  appearance: none; -webkit-appearance: none; font: inherit; font-size: 12.5px; font-weight: 500; color: var(--soft); background: none;
-  border: 0; border-radius: 7px; height: 28px; padding: 0 22px 0 8px; cursor: pointer; max-width: 150px;
-}
-select:hover { background: var(--bg-hover); }
+/* One button for the model and how hard it thinks, and the menu it opens over the card. */
+.picker { position: relative; display: inline-flex; min-width: 0; }
+.choice { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 8px; border-radius: 7px; font-size: 12.5px; font-weight: 500; color: var(--text); white-space: nowrap; min-width: 0; }
+.choice:hover, .choice.on { background: var(--bg-hover); }
+.choice .effort { color: var(--muted); }
+.choice svg { width: 12px; height: 12px; color: var(--muted); }
+.menu { position: absolute; left: -5px; bottom: calc(100% + 10px); display: flex; gap: 4px; padding: 4px; z-index: 5; }
+.menu.fresh { animation: rise .12s ease-out; }
+.menu .column { display: flex; flex-direction: column; gap: 1px; min-width: 128px; }
+.menu .column + .column { border-left: 1px solid var(--line); padding-left: 4px; }
+.menu .title { padding: 5px 8px 4px; font-size: 11px; font-weight: 500; color: var(--muted); }
+.menu button { display: flex; align-items: center; justify-content: space-between; gap: 14px; height: 28px; padding: 0 8px; border-radius: 7px; font-size: 12.5px; font-weight: 500; color: var(--soft); text-align: left; white-space: nowrap; }
+.menu button:hover, .menu button:focus-visible { background: var(--bg-hover); color: var(--text); outline: none; }
+.menu button.on { color: var(--text); }
+.menu button svg { width: 13px; height: 13px; }
 .switch { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 8px; border-radius: 7px; font-size: 12.5px; font-weight: 500; color: var(--soft); cursor: pointer; user-select: none; }
 .switch:hover { background: var(--bg-hover); }
 .switch i { width: 24px; height: 14px; border-radius: 7px; background: #c8c8cf; position: relative; transition: background .12s; flex: none; }

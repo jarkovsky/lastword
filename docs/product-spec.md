@@ -195,4 +195,5 @@ Later the same day, after a longer session with it:
 - **Changed:** the card led with the state of the agent ("Claude Code ready"), which is rarely what one wants to know. It now leads with the state of the changes, and how to be done with them.
 - **Changed:** the tools were on the left edge, which in a real app is where the navigation is. They are now on the right edge, over the agent's card, and the editor's button steps aside for another tool's button in its corner.
 - **Changed:** the key that shows and hides the editor works wherever the caret is, an app's own field included: the app this was tried in puts the caret in a field on its first page.
-- **In:** picking the model, Fable included, and how hard it thinks.
+- **In:** picking the model, Fable included, and how hard it thinks. First as two lists side by side, then as one button that says both and opens one menu: two controls for what is one decision were one too many.
+- **In:** dragging the tools. No fixed place suits every app, so they go to either side edge and as far down it as the person likes. The button and the card stay in their corner.

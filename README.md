@@ -67,7 +67,7 @@ The same can be set for one run with `LASTWORD_AGENT=off`, `LASTWORD_DIRECT=off`
 
 ## Editing
 
-Until you call it, all you see of the editor is a small round button in the bottom right corner of your app. Click it, or press <kbd>Alt</kbd>+<kbd>L</kbd> (<kbd>Option</kbd>+<kbd>L</kbd> on a Mac), and it puts two things on the page, both on the right, where an app seldom has anything of its own: three tools on the right edge, and the agent's card in the bottom right corner. The same key, or the eye on the card, hides all of it again: the tools, the card and every marker. Your app is then exactly as it is without the editor, except that what you changed and have not sent still reads the new way. The button shows a number when changes wait for you, turns while the agent works, and shows a red mark when something could not be done. Whether the editor is in sight is remembered from one visit to the next.
+Until you call it, all you see of the editor is a small round button in the bottom right corner of your app. Click it, or press <kbd>Alt</kbd>+<kbd>L</kbd> (<kbd>Option</kbd>+<kbd>L</kbd> on a Mac), and it puts two things on the page, both on the right, where an app seldom has anything of its own: three tools on the right edge, and the agent's card in the bottom right corner. The tools go where you drag them: up or down their edge, or across to the left edge. A double click on the dots at their top puts them back, and where you left them is remembered from one visit to the next. The same key, or the eye on the card, hides all of it again: the tools, the card and every marker. Your app is then exactly as it is without the editor, except that what you changed and have not sent still reads the new way. The button shows a number when changes wait for you, turns while the agent works, and shows a red mark when something could not be done. Whether the editor is in sight is remembered from one visit to the next.
 
 - **Use the page**, <kbd>Esc</kbd>: the page works as it always does.
 - **Edit text**, <kbd>Alt</kbd>+<kbd>E</kbd> (<kbd>Option</kbd>+<kbd>E</kbd> on a Mac): click a text and retype it.
@@ -124,8 +124,7 @@ When you send something that Last Word does not write itself, the dev server sta
 
 - **Stop** ends a run. Changes it had not finished wait on the page again, unsent.
 - **Live** sends each change a moment after you make it, so you edit and watch the code follow without pressing Send.
-- **The model** is the one your Claude Code uses, until you pick Haiku, Sonnet, Opus or Fable on the agent's card. Haiku is the quickest for small requests.
-- **The effort**, next to it, is how hard Claude Code thinks: its own default, or low, medium, high, extra high or max. Both choices are kept in `.lastword/` and hold from the next run on.
+- **The model and the effort** are picked with one button under the message box, which says what is picked, such as "Opus Extra high". Its menu has a column for each: the model is the one your Claude Code uses until you pick Haiku, Sonnet, Opus or Fable, and the effort, which is how hard Claude Code thinks, is its own default until you pick low, medium, high, extra high or max. Haiku is the quickest for small requests. Both choices are kept in `.lastword/` and hold from the next run on.
 - **Variations** are written the same way, by a short run that has no tools at all.
 
 It is your Claude Code: your login, your plan or API billing, and its sessions appear in Claude Code's own history. `npx --no lastword status` shows the running dev servers, their agent, and the changes that are waiting.
@@ -214,7 +213,7 @@ Set `direct: false` to switch this off, and every change goes to the agent.
 - It was tried in Chrome only.
 - It needs Node.js 20.19 or newer.
 - One person, one machine. There is no sharing of pending changes.
-- The editor's button, its tools and the agent's card are on the right side of the window and cannot be moved yet. The button steps to the left of another tool's button in that corner, such as the one of React Query's devtools; the open card covers that corner until you hide the editor again.
+- The editor's button and the agent's card are in the bottom right corner and cannot be moved; the tools can, to either side edge. The button steps to the left of another tool's button in that corner, such as the one of React Query's devtools; the open card covers that corner until you hide the editor again.
 - An edit in a Markdown or MDX file is found by its words. If the same words appear in several files, the agent is given every candidate and picks the one the page shows.
 
 ## Try it in this repository

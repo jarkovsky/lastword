@@ -297,17 +297,53 @@ test('"Keep the original" turns the other wordings down for good', { skip, timeo
   await tidy(page);
 });
 
-test('the model and the effort picked in the card are what Claude Code is started with', { skip, timeout: TIMEOUT }, async () => {
+test('one button picks the model and the effort, and they are what Claude Code is started with', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply' });
-  const page = await open();
-  const model = ui(page, '.dock select[aria-label="Model"]');
-  const effort = ui(page, '.dock select[aria-label="Effort"]');
-  assert.deepEqual(await model.locator('option').allTextContents(), ['Default model', 'Haiku', 'Sonnet', 'Opus', 'Fable']);
-  assert.deepEqual(await effort.locator('option').allTextContents(), ['Default effort', 'Low effort', 'Medium effort', 'High effort', 'Extra high', 'Max effort']);
+  const page = await open('', 'off');
+  const choice = ui(page, '.dock .choice');
+  const menu = ui(page, '.dock .menu');
+  const column = (title) => menu.locator(`.column[aria-label="${title}"] button`);
+  const focused = () => page.evaluate(() => document.querySelector('last-word-root').shadowRoot.activeElement?.dataset.line ?? null);
+  const own = async () => (await state()).agent.own;
+  assert.equal(await choice.textContent(), 'Default');
   try {
-    await model.selectOption('fable');
-    await effort.selectOption('xhigh');
-    await until(async () => (await state()).agent.own.effort === 'xhigh', 'the choice to reach the dev server');
+    await click(page, choice);
+    await menu.waitFor();
+    assert.deepEqual(await column('Model').allTextContents(), ['Default', 'Haiku', 'Sonnet', 'Opus', 'Fable']);
+    assert.deepEqual(await column('Effort').allTextContents(), ['Default', 'Low', 'Medium', 'High', 'Extra high', 'Max']);
+
+    // The menu stays while both are picked, and the button says what was picked.
+    await click(page, column('Model').filter({ hasText: 'Fable' }));
+    await until(async () => (await own()).model === 'fable', 'the model to reach the dev server');
+    await click(page, column('Effort').filter({ hasText: 'Extra high' }));
+    await until(async () => (await own()).effort === 'xhigh', 'the effort to reach the dev server');
+    await until(async () => (await choice.textContent()) === 'FableExtra high', 'the button to say what was picked');
+    assert.deepEqual(await menu.locator('button[aria-checked="true"]').allTextContents(), ['Fable', 'Extra high']);
+
+    // Escape closes it, and so does a press anywhere else.
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+    await click(page, choice);
+    await menu.waitFor();
+    await page.mouse.click(40, 300);
+    await menu.waitFor({ state: 'detached' });
+
+    // From the keyboard: Enter opens it on the model that is picked, and the arrows step through both columns.
+    await choice.focus();
+    await page.keyboard.press('Enter');
+    await until(async () => (await focused()) === 'model:fable', 'the keyboard to be on the picked model');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('Enter');
+    await until(async () => (await own()).model === 'opus', 'the model picked with the keyboard');
+    await until(async () => (await focused()) === 'model:opus', 'the keyboard to stay on that line');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await focused(), 'effort:high');
+    await page.keyboard.press('Enter');
+    await until(async () => (await own()).effort === 'high', 'the effort picked with the keyboard');
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+    await until(async () => (await focused()) === 'choice', 'the keyboard to be back on the button');
+    await until(async () => (await choice.textContent()) === 'OpusHigh', 'the button to say what was picked with the keyboard');
 
     await pinNote(page, page.locator('.activity h2'), 'Make this friendlier');
     await recorded();
@@ -315,17 +351,77 @@ test('the model and the effort picked in the card are what Claude Code is starte
     await click(page, ui(page, '.dock .send'));
     await until(async () => (await edits())[0].status === 'landed', 'the note to be done');
     const run = lines('claude.jsonl')[runsBefore];
-    assert.equal(run.args[run.args.indexOf('--model') + 1], 'fable');
-    assert.equal(run.args[run.args.indexOf('--effort') + 1], 'xhigh');
+    assert.equal(run.args[run.args.indexOf('--model') + 1], 'opus');
+    assert.equal(run.args[run.args.indexOf('--effort') + 1], 'high');
 
     // The choice is still made after a reload.
     await page.reload();
-    await until(async () => (await ui(page, '.dock select[aria-label="Effort"]').inputValue()) === 'xhigh', 'the effort to be shown again');
-    assert.equal(await ui(page, '.dock select[aria-label="Model"]').inputValue(), 'fable');
+    await until(async () => (await choice.textContent().catch(() => '')) === 'OpusHigh', 'the choice to be shown again');
+
+    // With the model left to Claude Code, the button says so beside the effort.
+    await click(page, choice);
+    await click(page, column('Model').filter({ hasText: 'Default' }));
+    await until(async () => (await choice.textContent()) === 'Default modelHigh', 'the button to name the default model');
   } finally {
     await api('/api/agent/settings', { method: 'POST', body: JSON.stringify({ model: '', effort: '' }) });
     await tidy(page);
   }
+});
+
+test('the tools are dragged to where they are wanted, at either side edge, and stay there', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open('', 'off');
+  const box = (selector) => ui(page, selector).boundingBox();
+  const { width } = page.viewportSize();
+  const middle = (at) => ({ x: at.x + at.width / 2, y: at.y + at.height / 2 });
+  /** Where the tools are once they have stopped moving. */
+  const settled = (check, what) =>
+    until(async () => {
+      const one = await box('.rail');
+      await page.waitForTimeout(150);
+      const two = await box('.rail');
+      return one.x === two.x && one.y === two.y && check(two) ? two : null;
+    }, what);
+  const drag = async (from, to) => {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 6 });
+    await page.mouse.move(to.x, to.y, { steps: 6 });
+    await page.mouse.up();
+  };
+  const mode = () => ui(page, '.rail .tool.on').getAttribute('data-mode');
+  const start = await settled((at) => at.x > width - 80, 'the tools to be at the right edge');
+
+  // By their grip, to the left edge and higher up.
+  const grip = await box('.rail .grip');
+  await drag(middle(grip), { x: 150, y: 200 });
+  const left = await settled((at) => at.x < 40, 'the tools to settle at the left edge');
+  assert.ok(Math.abs(left.y + grip.height / 2 - 200) < 12, `as far down as they were dropped, not at ${left.y}`);
+  assert.equal(await mode(), 'off', 'the drag pressed no tool');
+  // The name of a tool shows on the side that has room for it.
+  assert.ok(await ui(page, '.rail.left').count());
+
+  // A press that stays put is a press on a tool, as before.
+  await click(page, ui(page, '.rail .tool[data-mode="edit"]'));
+  await ui(page, '.rail .tool.on[data-mode="edit"]').waitFor();
+
+  // A drag may start on a tool: it moves them all and presses nothing. Dropped over the agent's card, they stay above it.
+  await drag(middle(await box('.rail .tool[data-mode="note"]')), { x: width - 100, y: 860 });
+  const right = await settled((at) => at.x > width - 80, 'the tools to settle at the right edge');
+  const card = await box('.dock');
+  assert.ok(right.y + right.height <= card.y, 'they do not lie over the card');
+  assert.ok(right.y > start.y, 'they are lower than where they started');
+  assert.equal(await mode(), 'edit', 'the drag pressed no tool');
+
+  // Where they were put is remembered.
+  await page.reload();
+  await ui(page, '.rail').waitFor();
+  await settled((at) => Math.abs(at.x - right.x) < 1 && Math.abs(at.y - right.y) < 2, 'the tools to be where they were left');
+
+  // A double click on the grip puts them back where they start.
+  await click(page, ui(page, '.rail .grip'), 0.5, 0.5, 2);
+  await settled((at) => Math.abs(at.x - start.x) < 1 && Math.abs(at.y - start.y) < 2, 'the tools to go back');
+  assert.equal(await page.evaluate(() => localStorage.getItem('lastword:tools')), null);
+  await tidy(page);
 });
 
 test('every keyboard shortcut does what it says', { skip, timeout: TIMEOUT }, async () => {
