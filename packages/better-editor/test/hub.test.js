@@ -89,6 +89,7 @@ test('an edit goes from the page to the agent and is confirmed in source', async
   await call('POST', '/api/observe', { id: 'a1', shows: 'Old words' });
   let state = (await call('GET', '/api/state')).body;
   assert.equal(state.edits[0].status, 'mismatch');
+  assert.equal(state.edits[0].result, 'The agent reported this as done, but the page did not change.');
 
   // Sent again, and this time the file really changes.
   await call('POST', '/api/send', { ids: ['a1'] });
@@ -112,6 +113,34 @@ test('the page can confirm an edit before the agent reports, and the report does
   const done = state.edits.find((e) => e.id === 'b1');
   assert.equal(done.status, 'landed');
   assert.equal(done.confirmedBy, 'page');
+});
+
+test('a change of formatting is not confirmed by words that read the same', async () => {
+  const bold = {
+    ...edit('f1', 'Newer words', 'Newer words'),
+    kind: 'block',
+    beforeHtml: '<h1>Newer words</h1>',
+    afterHtml: '<h1><strong>Newer</strong> words</h1>',
+  };
+  const applied = async () => {
+    await call('POST', '/api/edits', bold);
+    await call('POST', '/api/send', { ids: ['f1'] });
+    await call('GET', '/agent/work?agent=t&wait=0');
+    await call('POST', '/agent/results?agent=t', { results: [{ id: 'f1', status: 'applied' }] });
+  };
+  const now = async () => (await call('GET', '/api/state')).body.edits.find((e) => e.id === 'f1');
+
+  // The page reads the same as the edit, but says its markup is as it was.
+  await applied();
+  await call('POST', '/api/observe', { id: 'f1', shows: 'Newer words', unchanged: true });
+  assert.equal((await now()).status, 'mismatch');
+  assert.equal((await now()).result, 'The agent reported this as done, but the page did not change.');
+
+  // Once the markup has changed, the same words confirm it.
+  await applied();
+  await call('POST', '/api/observe', { id: 'f1', shows: 'Newer words' });
+  assert.equal((await now()).status, 'landed');
+  await call('DELETE', '/api/edits/f1');
 });
 
 test('a failed edit keeps the reason, and a revert goes back through the agent', async () => {

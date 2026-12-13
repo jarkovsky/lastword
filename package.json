@@ -4,6 +4,7 @@
   "packageManager": "pnpm@9.4.0",
   "scripts": {
     "build": "pnpm --filter better-editor build",
-    "test": "pnpm --filter better-editor test"
+    "test": "pnpm --filter better-editor test",
+    "test:browser": "pnpm --filter better-editor test:browser"
   }
 }

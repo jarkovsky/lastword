@@ -37,7 +37,16 @@ function importPosition(statements: Node[]): number {
   return position;
 }
 
-function addImport(text: MagicString, statements: Node[], line: string): void {
+/**
+ * Adds an import written the way the file's own imports are: with or without
+ * a semicolon, in single or double quotes.
+ */
+function addImport(text: MagicString, statements: Node[], code: string, what: string, from: string): void {
+  const imports = statements.filter((statement) => statement.type === 'ImportDeclaration');
+  const sample = imports.length ? code.slice(imports[imports.length - 1].start, imports[imports.length - 1].end) : '';
+  const semicolon = !sample || sample.trimEnd().endsWith(';') ? ';' : '';
+  const quote = sample.includes('"') && !sample.includes("'") ? '"' : "'";
+  const line = `import ${what} from ${quote}${from}${quote}${semicolon}`;
   const position = importPosition(statements);
   if (position) text.appendRight(position, `\n${line}`);
   else text.prepend(`${line}\n`);
@@ -85,12 +94,17 @@ export function addToViteConfig(code: string, file = 'vite.config.ts'): ConfigCh
   if (plugins) {
     const value = (plugins as unknown as { value?: unknown }).value;
     if (!isNode(value) || value.type !== 'ArrayExpression') return { status: 'unknown' };
-    const empty = ((value as unknown as { elements?: unknown[] }).elements ?? []).length === 0;
-    text.appendRight(value.start + 1, empty ? 'betterEditor()' : 'betterEditor(), ');
+    const elements = ((value as unknown as { elements?: unknown[] }).elements ?? []).filter(isNode);
+    const first = elements[0];
+    // In a list written one plugin to a line, the new one gets a line of its own.
+    const lead = first ? code.slice(value.start + 1, first.start) : '';
+    if (!first) text.appendRight(value.start + 1, 'betterEditor()');
+    else if (lead.includes('\n')) text.appendLeft(first.start, `betterEditor(),${lead.slice(lead.lastIndexOf('\n'))}`);
+    else text.appendRight(value.start + 1, 'betterEditor(), ');
   } else {
     text.appendRight(object.start + 1, properties.length ? '\n  plugins: [betterEditor()],' : ' plugins: [betterEditor()] ');
   }
-  addImport(text, statements, "import betterEditor from 'better-editor/vite';");
+  addImport(text, statements, code, 'betterEditor', 'better-editor/vite');
   return verified(text.toString(), file);
 }
 
@@ -106,7 +120,7 @@ export function addToNextConfig(code: string, file = 'next.config.ts'): ConfigCh
   const text = new MagicString(code);
   text.appendLeft(exported.start, 'withBetterEditor(');
   text.appendRight(exported.end, ')');
-  addImport(text, statements, "import { withBetterEditor } from 'better-editor/next';");
+  addImport(text, statements, code, '{ withBetterEditor }', 'better-editor/next');
   return verified(text.toString(), file);
 }
 

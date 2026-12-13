@@ -15,6 +15,7 @@ import {
   textAt,
   textNodesIn,
 } from './dom.js';
+import { HOVER_EVENTS, cancelsDefault } from './events.js';
 import { Session } from './session.js';
 import { css, icon, pageCss } from './styles.js';
 
@@ -201,6 +202,9 @@ class Editor {
   private badgeAnchors = new Map<HTMLElement, HTMLElement | Text>();
   private toastTimer = 0;
   private looping = false;
+  private pressed = false;
+  private stale = false;
+  private pressTimer = 0;
   private pointer: { x: number; y: number } | null = null;
   private frames = 0;
   private clicks = 0;
@@ -226,14 +230,46 @@ class Editor {
     this.mount();
 
     // The page must not react to what happens inside the editor's own interface.
-    for (const type of ['keydown', 'keyup', 'keypress', 'input', 'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'wheel', 'focusin']) {
+    const own = ['keydown', 'keyup', 'keypress', 'input', 'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'wheel', 'focusin', ...HOVER_EVENTS];
+    for (const type of own) {
       this.host.addEventListener(type, (event) => {
         if (type === 'keydown') this.onUiKey(event as KeyboardEvent);
+        if (type === 'pointerdown') this.hold();
         event.stopPropagation();
       });
     }
     const capture = { capture: true } as const;
+    for (const type of ['pointerup', 'pointercancel']) {
+      // The click comes right after the release, in the same turn: wait for it.
+      window.addEventListener(type, () => this.pressed && window.setTimeout(() => this.release(), 0), capture);
+    }
+    // A modal from a UI library marks everything outside it as hidden or inert, and pulls
+    // focus back when it leaves the modal. The editor is not part of the page: it stays
+    // reachable, and the page does not hear focus moving into it.
+    new MutationObserver(() => this.keepReachable()).observe(this.host, { attributes: true });
+    for (const type of ['focusin', 'focusout']) {
+      window.addEventListener(
+        type,
+        (event) => {
+          const other = (event as FocusEvent).relatedTarget as Node | null;
+          if (inUi(event.target as Node) || (type === 'focusout' && inUi(other))) event.stopImmediatePropagation();
+        },
+        capture,
+      );
+    }
     window.addEventListener('mousemove', (event) => this.onMove(event), capture);
+    // While the editor is on, the page holds still under the pointer. A menu that moves focus
+    // to the item the pointer is over, or a tooltip that closes when the pointer leaves it,
+    // would otherwise take the text away from the person typing it.
+    for (const type of HOVER_EVENTS) {
+      window.addEventListener(
+        type,
+        (event) => {
+          if (this.on && !inUi(event.target as Node)) event.stopPropagation();
+        },
+        capture,
+      );
+    }
     window.addEventListener('mousedown', (event) => this.onDown(event), capture);
     for (const type of ['click', 'auxclick', 'dblclick', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend', 'submit', 'dragstart', 'contextmenu']) {
       window.addEventListener(type, (event) => this.onBlocked(event), capture);
@@ -261,6 +297,12 @@ class Editor {
     const modals = [...document.querySelectorAll('dialog[open]')].filter((dialog) => dialog.matches(':modal'));
     const parent = modals[modals.length - 1] ?? document.body;
     if (this.host.parentNode !== parent) parent.append(this.host);
+  }
+
+  private keepReachable(): void {
+    for (const name of ['aria-hidden', 'data-aria-hidden', 'inert']) {
+      if (this.host.hasAttribute(name)) this.host.removeAttribute(name);
+    }
   }
 
   // ---- Mode ----
@@ -379,9 +421,8 @@ class Editor {
   private onBlocked(event: Event): void {
     if (!this.on || inUi(event.target as Node)) return;
     event.stopPropagation();
-    const typing = this.session.active?.clone.contains(event.target as Node);
-    const harmless = typing && ['mouseup', 'pointerdown', 'pointerup', 'dblclick', 'touchstart', 'touchend', 'contextmenu'].includes(event.type);
-    if (!harmless) event.preventDefault();
+    const typing = !!this.session.active?.clone.contains(event.target as Node);
+    if (cancelsDefault(event.type, typing)) event.preventDefault();
   }
 
   /** Starts editing what was clicked, or picks it when it has no words of its own to retype. */
@@ -904,12 +945,37 @@ class Editor {
   private render(): void {
     if (this.selected && !this.selected.isConnected) this.selected = null;
     if (this.focusText && !this.focusText.isConnected) this.focusText = null;
-    this.renderBar();
-    this.renderPanel();
-    this.renderToolbar();
-    this.renderBadges();
-    this.pop?.update?.();
+    if (this.pressed) {
+      this.stale = true;
+    } else {
+      this.renderBar();
+      this.renderPanel();
+      this.renderToolbar();
+      this.renderBadges();
+      this.pop?.update?.();
+    }
     this.loop();
+  }
+
+  /**
+   * Rendering replaces the buttons, and a button that is replaced while it is
+   * held down never gets its click. So nothing is rebuilt between the press and
+   * the release; whatever changed meanwhile is drawn right after.
+   */
+  private hold(): void {
+    this.pressed = true;
+    window.clearTimeout(this.pressTimer);
+    // A release outside the window is never heard of.
+    this.pressTimer = window.setTimeout(() => this.release(), 1500);
+  }
+
+  private release(): void {
+    window.clearTimeout(this.pressTimer);
+    if (!this.pressed) return;
+    this.pressed = false;
+    if (!this.stale) return;
+    this.stale = false;
+    this.render();
   }
 
   private renderBar(): void {

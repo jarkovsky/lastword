@@ -172,11 +172,15 @@ export class Store extends EventEmitter {
     return count;
   }
 
-  /** The page reports what it shows for an edit once the code has changed. */
-  observe(id: string, shows: string): void {
+  /**
+   * The page reports what it shows for an edit once the code has changed.
+   * `unchanged` says the element is as it was, whatever its words: an edit
+   * that only changes formatting reads the same before and after.
+   */
+  observe(id: string, shows: string, unchanged = false): void {
     const edit = this.edits.get(id);
     if (!edit || (edit.status !== 'applied' && edit.status !== 'landed' && edit.status !== 'working')) return;
-    const matches = normalizeText(shows) === normalizeText(edit.after);
+    const matches = !unchanged && normalizeText(shows) === normalizeText(edit.after);
     if (matches) {
       if (edit.status === 'landed' && edit.confirmedBy === 'page') return;
       edit.status = 'landed';
@@ -185,7 +189,10 @@ export class Store extends EventEmitter {
       return;
     } else {
       edit.status = 'mismatch';
-      edit.result = `The agent reported this as done, but the page shows "${shows}".`;
+      const same = unchanged || normalizeText(shows) === normalizeText(edit.before);
+      edit.result = same
+        ? 'The agent reported this as done, but the page did not change.'
+        : `The agent reported this as done, but the page shows "${shows}".`;
     }
     edit.updatedAt = Date.now();
     this.changed();

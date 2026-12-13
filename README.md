@@ -29,7 +29,7 @@ npx better-editor setup
 
 `setup` does two things:
 
-1. It adds the plugin to your `vite.config` or `next.config`. If it does not recognise the shape of the file, it leaves it alone and prints the lines to add.
+1. It adds the plugin to your `vite.config` or `next.config`, written the way the file is written. A Next.js app without a config file gets a `next.config.mjs`. If it does not recognise the shape of the file, it leaves it alone and prints the lines to add.
 2. It adds the agent bridge to `.mcp.json` in the root of your repository, which is where Claude Code and other agents look for it.
 
 To add the plugin by hand:
@@ -60,7 +60,9 @@ The bar at the bottom of the page shows whether an agent is connected and whethe
 
 ## Editing
 
-Press <kbd>Alt</kbd>+<kbd>E</kbd> (<kbd>Option</kbd>+<kbd>E</kbd> on a Mac), or the **Edit text** button, to switch editing on and off. While it is on, clicks edit the page instead of using it.
+Press <kbd>Alt</kbd>+<kbd>E</kbd> (<kbd>Option</kbd>+<kbd>E</kbd> on a Mac), or the **Edit text** button, to switch editing on and off. While it is on, clicks edit the page instead of using it, and the page does not react to the pointer.
+
+To edit the text of a dialog, a menu or a popover, open it first and then switch editing on: it stays open while you edit. When the cursor is in one of your app's own fields, the shortcut is left to that field, so use the button.
 
 | To | Do this |
 |---|---|
@@ -86,7 +88,7 @@ Every edit carries a small badge. Click it to see the text before and after, whe
 | Not sent yet | Waiting for you to send. |
 | Sent | Waiting for an agent to pick it up. You can take it back. |
 | Working | Your agent has it. |
-| Changed in the code | The agent says it is done. The page has not shown it yet. |
+| Changed in the code | The agent says it is done. The page has not shown it yet. If the page does not update by itself, as when content is read from disk for each request, the editor asks the server for the page again and reloads once the change is in it. |
 | Landed | Confirmed: the page shows the new text, or the code holds it. You can revert it, which sends the old text back through the agent. |
 | The page shows something else | The agent said done, but the page disagrees. The badge shows what the page says. Send it again and the agent is told what went wrong. |
 | Could not be applied | The agent's reason is on the badge. |
@@ -147,7 +149,8 @@ It does not change styles or layout.
 
 ## Limits
 
-- React only: Vite with `@vitejs/plugin-react`, and the Next.js App Router. On Next.js it is tested with Turbopack; a webpack rule is included but has not been tried.
+- React only: Vite with `@vitejs/plugin-react`, and the Next.js App Router, with Turbopack or with webpack (`next dev --webpack`).
+- Dialogs, menus and popovers were tried with Radix UI, which shadcn/ui is built on. Other UI libraries were not tried.
 - It needs Node.js 20.19 or newer.
 - One person, one machine. There is no sharing of pending edits.
 - An edit in a Markdown or MDX file is found by its words. If the same words appear in several files, the agent is given every candidate and picks the one the page shows.
@@ -166,9 +169,12 @@ Open the page, then start Claude Code in the same folder and tell it to watch fo
 ## Development
 
 ```sh
-pnpm build   # compile packages/better-editor with tsc
-pnpm test    # compile, then run the tests with node --test
+pnpm build          # compile packages/better-editor with tsc
+pnpm test           # compile, then run the tests with node --test
+pnpm test:browser   # compile, then drive the Vite demo in a real browser
 ```
+
+`pnpm test:browser` uses a real mouse and keyboard, which is the only way to check how the editor behaves under them. It needs a Chromium: `npx playwright-core install chromium` fetches one, and an installed Chrome works too. Without either, its tests are skipped.
 
 | Folder | What is in it |
 |---|---|

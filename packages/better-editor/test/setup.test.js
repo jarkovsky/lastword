@@ -33,6 +33,16 @@ test('handles Vite configs without plugins, with a function, and with a type che
   );
 });
 
+test('writes the change the way the file is written', () => {
+  const change = addToViteConfig(
+    'import { defineConfig } from "vite"\nimport react from "@vitejs/plugin-react"\n\nexport default defineConfig({\n  plugins: [\n    router({\n      target: "react",\n    }),\n    react(),\n  ],\n})\n',
+  );
+  assert.equal(
+    change.code,
+    'import { defineConfig } from "vite"\nimport react from "@vitejs/plugin-react"\nimport betterEditor from "better-editor/vite"\n\nexport default defineConfig({\n  plugins: [\n    betterEditor(),\n    router({\n      target: "react",\n    }),\n    react(),\n  ],\n})\n',
+  );
+});
+
 test('leaves a Vite config alone when it is already set up or not understood', () => {
   assert.equal(addToViteConfig("import betterEditor from 'better-editor/vite';\nexport default { plugins: [betterEditor()] };\n").status, 'present');
   assert.equal(addToViteConfig('module.exports = { plugins: [] };\n', 'vite.config.js').status, 'unknown');
@@ -76,4 +86,21 @@ test('setup wires a project in one command, and running it twice changes nothing
   const second = execFileSync(process.execPath, [cli, 'setup'], { cwd: app, encoding: 'utf8' });
   assert.match(second, /vite\.config\.ts already has Better Editor\./);
   assert.match(second, /already connects your agent\./);
+});
+
+test('setup gives a Next.js app without a config file one, and nothing else gets one', () => {
+  const app = realpathSync(mkdtempSync(join(tmpdir(), 'be-setup-next-')));
+  writeFileSync(join(app, 'package.json'), '{"dependencies":{"next":"^16.0.0","react":"^19.0.0"}}');
+  const first = execFileSync(process.execPath, [cli, 'setup'], { cwd: app, encoding: 'utf8' });
+  assert.match(first, /Created next\.config\.mjs/);
+  assert.equal(
+    readFileSync(join(app, 'next.config.mjs'), 'utf8'),
+    "import { withBetterEditor } from 'better-editor/next';\n\nexport default withBetterEditor({});\n",
+  );
+  assert.match(execFileSync(process.execPath, [cli, 'setup'], { cwd: app, encoding: 'utf8' }), /next\.config\.mjs already has Better Editor\./);
+
+  const other = realpathSync(mkdtempSync(join(tmpdir(), 'be-setup-other-')));
+  writeFileSync(join(other, 'package.json'), '{"dependencies":{"express":"^5.0.0"}}');
+  assert.match(execFileSync(process.execPath, [cli, 'setup'], { cwd: other, encoding: 'utf8' }), /No vite\.config or next\.config found/);
+  assert.throws(() => readFileSync(join(other, 'next.config.mjs')));
 });

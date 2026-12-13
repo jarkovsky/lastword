@@ -109,6 +109,11 @@ const REPLACEABLE = new Set<Edit['status']>(['pending', 'sent', 'failed', 'misma
 const SHOWN = new Set<Edit['status']>(['pending', 'sent', 'working', 'applied']);
 /** How long the page waits for a code change to show after the agent reports it. */
 const APPLIED_GRACE_MS = 8000;
+/** How long the page is given to change by itself before the server is asked what it sends now. */
+const PEEK_AFTER_MS = 2500;
+const PEEK_EVERY_MS = 3000;
+/** Where the edits this page was already reloaded for are remembered, so it happens once for each. */
+const RELOADED_KEY = 'better-editor:reloaded';
 /** How long a mirrored text may keep showing an edit after the edit landed elsewhere on the page. */
 const LANDED_GRACE_MS = 3000;
 const OPTIMISTIC_MS = 5000;
@@ -132,6 +137,10 @@ export class Session {
   private resolutions = new WeakMap<Text, Resolution>();
   private reported = new Map<string, string>();
   private appliedSince = new Map<string, number>();
+  /** Edits the server already sends in the page, while this page still shows the old version. */
+  private behind = new Set<string>();
+  private peeking = false;
+  private peekedAt = 0;
   private widenedAt = new Map<string, number>();
   /** Changes made here that the hub has not echoed back yet. */
   private optimistic = new Map<string, { edit: Edit; at: number }>();
@@ -1084,13 +1093,13 @@ export class Session {
   }
 
   /** Tells the hub what the page really shows for an edit, once per distinct answer. */
-  private report(id: string, shows: string): void {
+  private report(id: string, shows: string, unchanged = false): void {
     const edit = this.edit(id);
     if (!edit || edit.status === 'pending' || edit.status === 'sent') return;
-    const key = `${edit.status}:${shows}`;
+    const key = `${edit.status}:${unchanged}:${shows}`;
     if (this.reported.get(id) === key) return;
     this.reported.set(id, key);
-    void this.api.observe(id, shows).catch(() => undefined);
+    void this.api.observe(id, shows, unchanged).catch(() => undefined);
   }
 
   /**
@@ -1099,6 +1108,7 @@ export class Session {
    */
   reconcile(): void {
     if (this.active) return;
+    if (this.behind.size && this.catchUp()) return;
     const known = new Set(this.state.edits.map((edit) => edit.id));
 
     for (const [node, override] of [...this.overrides]) {
@@ -1122,10 +1132,103 @@ export class Session {
   private overdue(edit: Edit): boolean {
     if (edit.status !== 'applied') return false;
     const since = this.appliedSince.get(edit.id) ?? Date.now();
-    const left = APPLIED_GRACE_MS - (Date.now() - since);
-    if (left <= 0) return true;
-    this.later(`applied:${edit.id}`, left + 50);
-    return false;
+    const waited = Date.now() - since;
+    if (waited < PEEK_AFTER_MS) {
+      this.later(`peek:${edit.id}`, PEEK_AFTER_MS - waited + 50);
+      return false;
+    }
+    // Not every page changes by itself: some read their content when the page is asked
+    // for. So before this page is believed, look at what the server sends now.
+    const recent = Date.now() - this.peekedAt < PEEK_EVERY_MS;
+    if (waited < APPLIED_GRACE_MS) {
+      if (!recent) this.peek();
+      this.later(`applied:${edit.id}`, APPLIED_GRACE_MS - waited + 50);
+      return false;
+    }
+    if (this.peeking) return false;
+    if (!recent) {
+      this.peek();
+      return false;
+    }
+    return !this.behind.has(edit.id);
+  }
+
+  /** Asks the server for this page again and notes which applied edits it already holds. */
+  private peek(): void {
+    if (this.peeking) return;
+    this.peeking = true;
+    const done = (): void => {
+      this.peeking = false;
+      this.peekedAt = Date.now();
+      this.refresh();
+    };
+    fetch(location.href, { headers: { accept: 'text/html' }, cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok || !(response.headers.get('content-type') ?? '').includes('text/html')) return;
+        const fresh = new DOMParser().parseFromString(await response.text(), 'text/html');
+        const reloaded = reloadedFor();
+        for (const edit of this.pageEdits()) {
+          if (edit.status === 'applied' && !reloaded.has(edit.id) && this.serverShows(edit, fresh)) this.behind.add(edit.id);
+        }
+      })
+      .catch(() => undefined)
+      .then(done);
+  }
+
+  /** Whether the page the server sends now holds an edit that this page does not show. */
+  private serverShows(edit: Edit, fresh: Document): boolean {
+    const all = (root: ParentNode): HTMLElement[] => {
+      try {
+        return [...root.querySelectorAll<HTMLElement>(edit.target.tag)];
+      } catch {
+        return [];
+      }
+    };
+    const there = all(fresh);
+    const here = all(document).filter((element) => !inUi(element) && !cloneOf(element));
+    const before = normalize(edit.before);
+    const after = normalize(edit.after);
+    // How many elements read a given way: in the fresh page, and in this one as the framework rendered it.
+    const thereWith = (words: string): number => there.filter((element) => normalize(wordsOf(element)) === words).length;
+    const hereWith = (words: string): number => here.filter((element) => normalize(this.truthText(element)) === words).length;
+    switch (edit.kind) {
+      case 'text': {
+        const count = (elements: HTMLElement[], read: (node: Text) => string): number =>
+          elements.filter((element) => directTextNodes(element).some((node) => normalize(read(node)) === after)).length;
+        return count(there, (node) => node.data) > count(here, (node) => this.truthOf(node));
+      }
+      case 'delete':
+        return thereWith(before) < hereWith(before);
+      case 'add':
+        return thereWith(after) > hereWith(after);
+      case 'block':
+        if (before !== after) return thereWith(after) > hereWith(after);
+        // Only the formatting changed: the words are the same and the markup is not.
+        return there.some(
+          (element) =>
+            normalize(wordsOf(element)) === after && withoutStamps(cleanHtml(element)) !== withoutStamps(edit.beforeHtml ?? ''),
+        );
+      default:
+        return false;
+    }
+  }
+
+  /** Loads the page again, once for each edit, because the server has what this page does not show. */
+  private catchUp(): boolean {
+    const reloaded = reloadedFor();
+    const waiting = [...this.behind].filter((id) => !reloaded.has(id) && this.edit(id)?.status === 'applied');
+    this.behind.clear();
+    if (!waiting.length) return false;
+    try {
+      // Every edit that is waiting on this page is covered by the one reload.
+      for (const edit of this.pageEdits()) if (edit.status === 'applied') reloaded.add(edit.id);
+      sessionStorage.setItem(RELOADED_KEY, JSON.stringify([...reloaded].slice(-200)));
+    } catch {
+      // Without a place to remember it, a reload could repeat for ever. Leave the page as it is.
+      return false;
+    }
+    location.reload();
+    return true;
   }
 
   private reconcileText(edit: Edit): void {
@@ -1187,7 +1290,8 @@ export class Session {
     }
     if (this.overdue(edit)) {
       this.release(edit.id, false);
-      this.report(edit.id, text);
+      // The same words do not mean the edit is there: it may have changed only the formatting.
+      this.report(edit.id, text, !changed);
     }
   }
 
@@ -1255,6 +1359,16 @@ export class Session {
       this.release(edit.id, false);
       this.report(edit.id, '');
     }
+  }
+}
+
+/** The edits this tab has already reloaded the page for. */
+function reloadedFor(): Set<string> {
+  try {
+    const stored: unknown = JSON.parse(sessionStorage.getItem(RELOADED_KEY) ?? '[]');
+    return new Set(Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : []);
+  } catch {
+    return new Set();
   }
 }
 

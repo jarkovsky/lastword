@@ -60,6 +60,21 @@ function bridgeCommand(project: string, agentDir: string, channel: boolean): { c
   return { command: 'npx', args: ['-y', 'better-editor', 'mcp', ...extra] };
 }
 
+const NEW_NEXT_CONFIG = `import { withBetterEditor } from 'better-editor/next';
+
+export default withBetterEditor({});
+`;
+
+/** Whether the project's package.json lists Next.js. */
+function usesNext(project: string): boolean {
+  try {
+    const manifest = JSON.parse(readFileSync(join(project, 'package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
+    return Boolean(manifest.dependencies?.next ?? manifest.devDependencies?.next);
+  } catch {
+    return false;
+  }
+}
+
 async function setup(): Promise<void> {
   const project = resolve(option('root') ?? process.cwd());
   const agentDir = resolve(option('agent-dir') ?? gitRoot(project) ?? project);
@@ -76,7 +91,11 @@ async function setup(): Promise<void> {
     vite: "  import betterEditor from 'better-editor/vite';\n  // and in defineConfig:\n  plugins: [betterEditor(), react()],",
     next: "  import { withBetterEditor } from 'better-editor/next';\n  // and at the end:\n  export default withBetterEditor(nextConfig);",
   };
-  if (!found) {
+  if (!found && usesNext(project) && !flag('no-config')) {
+    // A Next.js app runs fine without a config file, so there may be none to add to.
+    writeFileSync(join(project, 'next.config.mjs'), NEW_NEXT_CONFIG);
+    say('Created next.config.mjs with Better Editor in it.');
+  } else if (!found) {
     say(`No vite.config or next.config found in ${project}.`);
     say('Run this in the folder of your app, or pass --root <dir>. Better Editor works with Vite + React and with Next.js.');
     steps.push('Add the plugin to your dev server config (see the README).');
@@ -157,6 +176,11 @@ async function status(): Promise<void> {
   }
   await hubs.close();
 }
+
+// Whoever was reading the output has stopped, as `| head` does: there is nobody left to tell.
+process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+  if (error.code === 'EPIPE') process.exit(0);
+});
 
 async function main(): Promise<void> {
   const command = process.argv[2];

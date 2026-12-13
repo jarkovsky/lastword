@@ -34,8 +34,8 @@ export class HubClient {
     return this.call('POST', '/api/send', { ids });
   }
 
-  observe(id: string, shows: string): Promise<unknown> {
-    return this.call('POST', '/api/observe', { id, shows });
+  observe(id: string, shows: string, unchanged = false): Promise<unknown> {
+    return this.call('POST', '/api/observe', { id, shows, unchanged });
   }
 
   revert(id: string, newId: string): Promise<Edit> {

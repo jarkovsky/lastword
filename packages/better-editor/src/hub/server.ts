@@ -117,8 +117,8 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
       return send(response, 200, { sent: store.send(body.ids), agent: store.presence() });
     }
     if (route === 'POST /api/observe') {
-      const body = (await readJson(request)) as { id: string; shows: string };
-      store.observe(body.id, body.shows);
+      const body = (await readJson(request)) as { id: string; shows: string; unchanged?: boolean };
+      store.observe(body.id, body.shows, body.unchanged === true);
       return send(response, 200, { ok: true });
     }
     if (route === 'POST /api/revert') {
