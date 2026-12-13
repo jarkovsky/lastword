@@ -145,12 +145,12 @@ Product:
 7. **Suggestions for a block.** Whether variations can cover several texts together, such as a card's heading and its description.
 8. **Name.**
 
-Technical, to settle in a technical spec:
+Technical questions, and how the first version answers them:
 
-9. **How Send reaches an open session.** MCP lets an agent ask for work; it does not let a tool push work to it. The options are an agent that waits on a tool call, a push channel where the agent has one, and a one-line command as a fallback.
-10. **How fast suggestions are.** If the connected agent writes them, each request waits on that session. Flipping through wording needs answers in seconds, and the same question as Send applies: how the request reaches the agent at all.
-11. **How reach is computed**, and what counts as a place: instances on this page, or across every route.
-12. **Markdown and MDX.** Mapping rendered text back to a position in the file is unproven.
-13. **Next.js server components.** Whether text rendered only on the server can be mapped to its source.
-14. **React 19.** It removed the built-in source location on elements, so the plugin has to supply it.
-15. **Other places that quote the old text**, such as tests. Whether the agent's instructions cover them and whether they count toward the reach.
+9. **How Send reaches an open session.** The agent waits on a tool call (`wait_for_edits`) and gets the batch the moment you send. A push channel for Claude Code is built but not yet tried with a real session.
+10. **How fast suggestions are.** They are written by the connected agent, so they need an agent that is watching. In a trial with Claude Code, four options arrived in about three seconds.
+11. **How reach is computed.** A place is a text on the current page that comes from the same position in the source. Other routes are not counted.
+12. **Markdown and MDX.** Rendered text is found by searching the Markdown files for its words, which gives the file, line and column. Typography a renderer adds (curled quotes, joined dashes) is evened out before comparing.
+13. **Next.js server components.** They can be mapped. In development React keeps the props of server components, which is where the plugin's marks are read from.
+14. **React 19.** The plugin marks every JSX element with its file, line and column itself.
+15. **Other places that quote the old text**, such as tests. Still open: the agent is told to change only what the edit asks, and such places do not count toward the reach.

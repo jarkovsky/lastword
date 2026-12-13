@@ -139,7 +139,11 @@ export class Session {
   private trial: { node: Text; shown: string } | null = null;
   private timers = new Set<string>();
   private tasks = new Set<Promise<unknown>>();
+  /** The page has loaded and had a moment: what React was going to hydrate at once, it has. */
   private settled = false;
+  /** Long enough after loading that an element React has still not claimed is not going to be. */
+  private patient = false;
+  private reactSeen = false;
   private observer: MutationObserver;
   private reconcileTimer: number | null = null;
 
@@ -154,6 +158,10 @@ export class Session {
         this.settled = true;
         this.refresh();
       }, 1200);
+      window.setTimeout(() => {
+        this.patient = true;
+        this.refresh();
+      }, 6000);
     };
     if (document.readyState === 'complete') settle();
     else window.addEventListener('load', settle, { once: true });
@@ -317,7 +325,7 @@ export class Session {
   /** Where an edit's elements may be, from the stamps it was made with. `loose` means the stamps no longer match. */
   private elementsFor(edit: Edit): { elements: HTMLElement[]; loose: boolean } {
     const { parent, callers, tag } = edit.target;
-    if (!parent) return { elements: [], loose: true };
+    if (!parent) return { elements: this.unstamped(tag, callers), loose: true };
     const wanted = [parent, ...callers];
     const stamped = elementsWithStamp(parent);
     const exact = stamped.filter((element) => sameChain(this.fullChain(element), wanted));
@@ -332,6 +340,22 @@ export class Session {
       // An unusual tag name; nothing to find.
     }
     return { elements, loose: true };
+  }
+
+  /**
+   * Elements without a stamp of their own, which is what a Markdown file renders:
+   * every element of that kind that the same components put on the page.
+   */
+  private unstamped(tag: string, callers: string[]): HTMLElement[] {
+    let elements: HTMLElement[] = [];
+    try {
+      elements = [...document.querySelectorAll<HTMLElement>(`${tag}:not([${STAMP_ATTR}])`)];
+    } catch {
+      // An unusual tag name; nothing to find.
+    }
+    return elements.filter(
+      (element) => !inUi(element) && !cloneOf(element) && sameChain(this.fullChain(element), callers),
+    );
   }
 
   /** The framework's text nodes an edit applies to: every place on the page fed by the same source. */
@@ -960,9 +984,30 @@ export class Session {
     this.observer.takeRecords();
   }
 
-  /** Whether an element's text can be changed without getting in the framework's way. */
+  /**
+   * Whether the editor may change an element yet. On a server-rendered page React
+   * has to hydrate it first: markup that changed under React before that makes it
+   * throw the page away and build it again. An element React has claimed carries
+   * its fiber. One that never gets a fiber, such as markup React did not render,
+   * is free once the page has settled.
+   */
   private ready(element: Element | null): boolean {
-    return !!element && (this.settled || hasFiber(element));
+    if (!element) return false;
+    if (hasFiber(element)) return true;
+    const free = this.patient || (this.settled && !(element.closest(`[${STAMP_ATTR}]`) && this.reactRuns()));
+    if (!free) this.later('ready', 150);
+    return free;
+  }
+
+  /** Whether React renders this page: some element written in JSX carries a fiber. */
+  private reactRuns(): boolean {
+    if (this.reactSeen) return true;
+    let checked = 0;
+    for (const element of document.querySelectorAll(`[${STAMP_ATTR}]`)) {
+      if (hasFiber(element)) return (this.reactSeen = true);
+      if (++checked > 200) break;
+    }
+    return false;
   }
 
   /** Shows a text edit in every place fed by the same source. Returns how many places. */
@@ -1133,6 +1178,7 @@ export class Session {
     }
     if (!preview || !preview.clone.isConnected || preview.block !== block) {
       if (preview) this.release(edit.id, false);
+      if (!this.ready(block)) return;
       const clone = copyOf(block);
       fillPreview(clone, edit.afterHtml ?? '');
       block.after(clone);
@@ -1164,6 +1210,7 @@ export class Session {
     }
     if (!removal || !removal.placeholder.isConnected || removal.block !== block) {
       if (removal) this.release(edit.id, false);
+      if (!this.ready(block)) return;
       this.hide(edit, block);
     }
     if (this.overdue(edit)) {
@@ -1198,6 +1245,7 @@ export class Session {
     }
     if (!preview || !preview.clone.isConnected) {
       if (preview) this.release(edit.id, false);
+      if (!this.ready(block)) return;
       const clone = copyOf(block, 'added');
       fillPreview(clone, edit.afterHtml ?? '');
       block.after(clone);

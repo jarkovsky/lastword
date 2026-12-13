@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { type HubInfo, findHub, hubFile } from './ensure.js';
 import { startHub } from './server.js';
@@ -45,8 +45,17 @@ async function main(): Promise<void> {
     return;
   }
 
+  // The hub comes back on the port and with the token it had before, when it can:
+  // an open page, and a build cache that holds the loader, then still point at it.
+  let previous: Partial<HubInfo> = {};
+  try {
+    previous = JSON.parse(readFileSync(hubFile(root), 'utf8')) as Partial<HubInfo>;
+  } catch {
+    // First start in this project.
+  }
+  const options = { onParent: (pid: number) => void parents.add(pid), token: previous.token };
   // Dev servers register themselves so the hub outlives a restart of any one of them.
-  const hub = await startHub(root, { onParent: (pid) => parents.add(pid) });
+  const hub = await startHub(root, { ...options, port: previous.port }).catch(() => startHub(root, options));
   const info: HubInfo = { port: hub.port, token: hub.token, pid: process.pid, root };
   writeFileSync(hubFile(root), JSON.stringify(info, null, 2), { mode: 0o600 });
   log(`started on port ${hub.port}`);
@@ -56,11 +65,8 @@ async function main(): Promise<void> {
     if (closing) return;
     closing = true;
     log(`stopping: ${reason}`);
-    try {
-      rmSync(hubFile(root), { force: true });
-    } catch {
-      // Nothing to clean up.
-    }
+    // The hub file stays: it is how the next start finds the same port and token.
+    // Nothing takes it for a running hub, because every reader asks the hub itself first.
     await hub.close();
     process.exit(0);
   };

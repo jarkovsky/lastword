@@ -1,14 +1,16 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { ResolveQuery, Resolution, SourceRange, TextPart } from '../shared/protocol.js';
-import { type ElementInfo, type FileAnalysis, analyzeSource } from './analyze.js';
+import { type ElementInfo, type FileAnalysis, type Literal, analyzeSource } from './analyze.js';
+import { analyzeMarkdown, foldTypography } from './markdown.js';
 import { parseStamp } from './stamp.js';
 
 const IGNORED_DIRS = new Set([
   'node_modules', '.git', '.next', 'dist', 'build', 'out', 'coverage', 'public',
   '.better-editor', '.turbo', '.vercel', '.cache', '.output', '.svelte-kit',
 ]);
-const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
+const SOURCE_FILE = /\.([cm]?[jt]sx?|mdx?|markdown)$/;
+const MARKDOWN_FILE = /\.(mdx?|markdown)$/;
 const MAX_FILE_SIZE = 512 * 1024;
 const REFRESH_INTERVAL_MS = 300;
 
@@ -22,6 +24,14 @@ export type { ResolveQuery, Resolution, TextPart };
 
 export function normalizeText(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
+}
+
+/** Whether a piece of source text is what the page shows. `wanted` is already normalized. */
+function shows(literal: Literal, wanted: string): boolean {
+  const value = normalizeText(literal.value);
+  if (value === wanted) return true;
+  // A Markdown renderer may curl quotes and join dashes on the way to the page.
+  return literal.kind === 'markdown' && foldTypography(value) === foldTypography(wanted);
 }
 
 /** Reads a project's source files and answers where a rendered text was written. */
@@ -68,7 +78,8 @@ export class ProjectIndex {
         let analysis: FileAnalysis | null = null;
         if (stat.size <= MAX_FILE_SIZE) {
           try {
-            analysis = analyzeSource(readFileSync(absolute, 'utf8'), file);
+            const code = readFileSync(absolute, 'utf8');
+            analysis = MARKDOWN_FILE.test(file) ? analyzeMarkdown(code, file) : analyzeSource(code, file);
           } catch {
             analysis = null;
           }
@@ -106,7 +117,7 @@ export class ProjectIndex {
     for (const cached of this.files.values()) {
       if (!cached.analysis) continue;
       for (const literal of cached.analysis.literals) {
-        if (normalizeText(literal.value) === wanted) count++;
+        if (shows(literal, wanted)) count++;
       }
     }
     return count;
@@ -141,7 +152,7 @@ export class ProjectIndex {
     for (const cached of this.files.values()) {
       if (!cached.analysis) continue;
       for (const literal of cached.analysis.literals) {
-        if (normalizeText(literal.value) === wanted) matches.push({ source: literal.range, attribute: literal.attribute });
+        if (shows(literal, wanted)) matches.push({ source: literal.range, attribute: literal.attribute });
       }
     }
     if (matches.length === 1) {

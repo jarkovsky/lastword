@@ -31,9 +31,12 @@ function clip(text: string, length: number): string {
   return text.length > length ? `${text.slice(0, length)}…` : text;
 }
 
-function whereOf(edit: Pick<Edit, 'target' | 'resolution'>, base: string, hubRoot: string): Record<string, unknown> {
+function whereOf(edit: Pick<Edit, 'target' | 'resolution'> & { kind?: Edit['kind'] }, base: string, hubRoot: string): Record<string, unknown> {
   const where: Record<string, unknown> = {};
-  const resolution = edit.resolution;
+  // For a text, the resolution says where its words are written. For anything else it
+  // only says where the element's first words are, which is told with the element.
+  const wholeElement = edit.kind !== undefined && edit.kind !== 'text';
+  const resolution = wholeElement ? undefined : edit.resolution;
   if (resolution?.kind === 'literal') {
     where.source = placeOf(base, hubRoot, resolution.source);
     where.sourceFoundBy = resolution.confidence === 'exact' ? 'element' : 'search';
@@ -49,6 +52,9 @@ function whereOf(edit: Pick<Edit, 'target' | 'resolution'>, base: string, hubRoo
   }
   const element: Record<string, unknown> = { tag: edit.target.tag };
   if (edit.target.parent) element.at = placeFrom(base, hubRoot, edit.target.parent);
+  else if (wholeElement && edit.resolution?.kind === 'literal') {
+    element.firstWordsAt = placeOf(base, hubRoot, edit.resolution.source);
+  }
   if (edit.target.callers.length) {
     element.inside = edit.target.callers.slice(0, MAX_CALLERS).map((stamp) => placeFrom(base, hubRoot, stamp));
   }

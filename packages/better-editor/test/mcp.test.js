@@ -54,6 +54,8 @@ before(async () => {
   mkdirSync(join(app, 'src'), { recursive: true });
   writeFileSync(join(app, 'package.json'), '{"name":"web"}');
   writeFileSync(join(app, 'src/App.tsx'), 'export function App() {\n  return <h1>Old words</h1>;\n}\n');
+  mkdirSync(join(app, 'content'));
+  writeFileSync(join(app, 'content/news.mdx'), '## News\n\n- Recurring invoices that send themselves\n- Reminders for late payers\n');
   hub = await startHub(app);
   writeFileSync(join(app, '.better-editor/hub.json'), JSON.stringify({ port: hub.port, token: hub.token, pid: process.pid, root: app }));
   client = await connect();
@@ -102,6 +104,29 @@ test('an edit reaches the agent with its place in the code, and the report confi
   const report = await client.callTool({ name: 'report_edits', arguments: { results: [{ id: 'm1', status: 'applied' }] } });
   assert.match(textOf(report), /m1: landed/);
   assert.equal((await page('GET', '/api/state')).edits[0].status, 'landed');
+});
+
+test('a block from a Markdown file reaches the agent with the place of its first words', async () => {
+  const block = edit('md1', 'Recurring invoices that send themselves', 'Recurring invoices that send themselves', {
+    kind: 'block',
+    target: { callers: ['src/App.tsx:2:10'], tag: 'li', context: 'News' },
+    beforeHtml: '<li>Recurring invoices that send themselves</li>',
+    afterHtml: '<li><strong>Recurring invoices</strong> that send themselves</li>',
+  });
+  await page('POST', '/api/edits', block);
+  await page('POST', '/api/send', {});
+  const text = textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 5 } }));
+  const sent = JSON.parse(text.slice(text.indexOf('{'))).edits.find((item) => item.id === 'md1');
+  assert.equal(sent.kind, 'block');
+  assert.equal(sent.source, undefined);
+  assert.deepEqual(sent.element, {
+    tag: 'li',
+    firstWordsAt: 'apps/web/content/news.mdx:3:3',
+    inside: ['apps/web/src/App.tsx:2:10'],
+    near: 'News',
+  });
+  await client.callTool({ name: 'report_edits', arguments: { results: [{ id: 'md1', status: 'failed', note: 'Only a test.' }] } });
+  await page('DELETE', '/api/edits/md1');
 });
 
 test('a waiting agent shows as listening and gets a send at once', async () => {

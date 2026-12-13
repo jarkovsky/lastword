@@ -112,6 +112,12 @@ export class Store extends EventEmitter {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
+    if (saved.kind !== 'text' && !saved.target.parent && !saved.resolution) {
+      // An element with no place of its own, as a Markdown file renders them: find it by its first words.
+      const words = firstWords(saved.beforeHtml ?? '') || saved.before;
+      const found = words ? this.index.resolve({ text: words, callers: saved.target.callers }) : undefined;
+      if (found?.kind === 'literal') saved.resolution = found;
+    }
     this.countsAtSend.delete(saved.id);
     this.edits.set(saved.id, saved);
     this.changed();
@@ -386,4 +392,12 @@ export class Store extends EventEmitter {
       // The project folder may be read-only; edits then live only as long as the hub.
     }
   }
+}
+
+/** The first run of words in a piece of HTML, as the text node that holds it reads. */
+function firstWords(html: string): string {
+  const run = />([^<>]*[^<>\s][^<>]*)</.exec(html)?.[1] ?? '';
+  return run
+    .replace(/&(lt|gt|quot|#39|nbsp|amp);/g, (_, name: string) => ({ lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: '\u00a0', amp: '&' })[name] ?? '')
+    .trim();
 }

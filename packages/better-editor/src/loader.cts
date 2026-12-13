@@ -21,7 +21,7 @@ module.exports = function betterEditorLoader(this: LoaderContext, source: string
   const resourcePath = this.resourcePath;
 
   (async () => {
-    const [{ stampSource }, { loaderSnippet }, path, fs] = await Promise.all([
+    const [{ stampSource }, { loaderSnippet, loaderExpression }, path, fs] = await Promise.all([
       import('./core/stamp.js'),
       import('./inject.js'),
       import('node:path'),
@@ -32,12 +32,17 @@ module.exports = function betterEditorLoader(this: LoaderContext, source: string
 
     const bodyInsert = ROOT_LAYOUT.test(file)
       ? (): string | null => {
+          // Next.js keeps compiled files between runs, and the hub may come back on
+          // another port. So the layout reads the hub's address each time it renders;
+          // the address known now is only what it falls back to.
+          const hubFile = path.join(root, '.better-editor', 'hub.json');
+          let known = '';
           try {
-            const info = JSON.parse(fs.readFileSync(path.join(root, '.better-editor', 'hub.json'), 'utf8')) as HubInfo;
-            return `<script dangerouslySetInnerHTML={{ __html: ${JSON.stringify(loaderSnippet(info))} }} />`;
+            known = loaderSnippet(JSON.parse(fs.readFileSync(hubFile, 'utf8')) as HubInfo);
           } catch {
-            return null;
+            // No hub yet: the layout finds it when it renders.
           }
+          return `<script dangerouslySetInnerHTML={{ __html: ${loaderExpression(hubFile, known)} }} />`;
         }
       : undefined;
 

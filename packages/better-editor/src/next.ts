@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ensureHub } from './hub/ensure.js';
 
@@ -39,7 +40,9 @@ export function withBetterEditor(config: NextConfig | ConfigFunction = {}, optio
       return resolved;
     }
 
-    const loader = { loader: fileURLToPath(new URL('./loader.cjs', import.meta.url)), options: { root } };
+    // Turbopack keeps compiled files between runs and does not notice a new version of
+    // a loader. The version is an option so that an upgrade compiles everything again.
+    const loader = { loader: fileURLToPath(new URL('./loader.cjs', import.meta.url)), options: { root, version: ownVersion() } };
     const rule = { loaders: [loader], condition: { not: 'foreign' } };
     const userWebpack = resolved.webpack;
 
@@ -60,6 +63,15 @@ export function withBetterEditor(config: NextConfig | ConfigFunction = {}, optio
       },
     };
   };
+}
+
+function ownVersion(): string {
+  try {
+    const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: string };
+    return manifest.version ?? '';
+  } catch {
+    return '';
+  }
 }
 
 export default withBetterEditor;

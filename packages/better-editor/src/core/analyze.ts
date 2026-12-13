@@ -9,7 +9,7 @@ export interface Literal {
   /** The text as it reaches the page. */
   value: string;
   range: SourceRange;
-  kind: 'jsx-text' | 'string' | 'template';
+  kind: 'jsx-text' | 'string' | 'template' | 'markdown';
   /** For a string that is a JSX attribute value, the attribute's name. */
   attribute?: string;
 }

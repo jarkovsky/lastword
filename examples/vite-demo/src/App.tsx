@@ -1,6 +1,7 @@
 import { Button } from './components/Button';
 import { Card } from './components/Card';
 import { Dashboard } from './components/Dashboard';
+import WhatsNew from './content/whats-new.mdx';
 import { features } from './data';
 
 export function App() {
@@ -29,6 +30,10 @@ export function App() {
             <Card key={feature.title} title={feature.title} body={feature.body} />
           ))}
         </div>
+      </section>
+
+      <section className="prose">
+        <WhatsNew />
       </section>
 
       <Dashboard />

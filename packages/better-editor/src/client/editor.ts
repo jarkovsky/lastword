@@ -82,7 +82,7 @@ function clip(text: string, length = 60): string {
 
 /** What to tell the person about where a text comes from. */
 function describe(resolution: Resolution | undefined): { text: string; locked: boolean } {
-  if (!resolution) return { text: 'Text', locked: false };
+  if (!resolution) return { text: 'Looking up where this is written…', locked: false };
   switch (resolution.kind) {
     case 'literal':
       return { text: `${shortFile(resolution.source.file)}:${resolution.source.line}`, locked: false };
@@ -124,6 +124,9 @@ function summary(edit: Edit): Child[] {
     case 'add':
       return [`Add “${clip(edit.after, 48)}”`];
     default:
+      if (edit.kind === 'block' && normalize(edit.before) === normalize(edit.after)) {
+        return [`Formatting or link in “${clip(edit.before, 40)}”`];
+      }
       return [h('s', null, clip(edit.before, 28)), ` → ${clip(edit.after, 34)}`];
   }
 }
@@ -590,7 +593,8 @@ class Editor {
     pop.close?.();
   }
 
-  private openEdit(editId: string, anchor: HTMLElement | Text): void {
+  /** Shows an edit's details next to it, or above the bar when its text is not on the page right now. */
+  private openEdit(editId: string, anchor: HTMLElement | Text | null): void {
     const build = (): Child[] | null => {
       const edit = this.session.edit(editId);
       if (!edit) return null;
@@ -627,6 +631,7 @@ class Editor {
       if (places > 1) meta.append(h('span', { class: 'warn' }, `Changes ${places} places on this page. They share one source.`));
       if (edit.result) meta.append(h('span', { class: edit.status === 'failed' || edit.status === 'mismatch' ? 'error' : '' }, edit.result));
       if (edit.reverts) meta.append(h('span', null, 'This puts the earlier text back.'));
+      if (!anchor) meta.append(h('span', null, 'This text is not on the page right now.'));
       if (meta.childNodes.length) nodes.push(meta);
 
       const actions = h('div', { class: 'actions' });
@@ -677,7 +682,7 @@ class Editor {
       {
         kind: 'edit',
         editId,
-        anchor: () => rectOf(anchor),
+        anchor: () => (anchor?.isConnected ? rectOf(anchor) : this.bar.getBoundingClientRect()),
         update: () => {
           const next = build();
           if (next) this.popover.replaceChildren(...next.filter((child): child is Node | string => !!child));
@@ -1041,13 +1046,8 @@ class Editor {
       location.assign(edit.page);
       return;
     }
-    const anchor = this.session.anchors(edit)[0];
+    const anchor = this.session.anchors(edit)[0] ?? null;
     this.panelOpen = false;
-    if (!anchor) {
-      this.toast('This text is not on the page right now.');
-      this.render();
-      return;
-    }
     (anchor instanceof Text ? anchor.parentElement : anchor)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     this.openEdit(edit.id, anchor);
     this.render();

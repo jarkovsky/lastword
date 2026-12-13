@@ -3,6 +3,10 @@
   "version": "0.0.0",
   "description": "Edit the copy on your running page and hand the changes to your coding agent.",
   "license": "MIT",
+  "keywords": ["copy", "editor", "wysiwyg", "mcp", "vite", "nextjs", "react", "agent"],
+  "engines": {
+    "node": ">=20.19"
+  },
   "type": "module",
   "exports": {
     "./vite": {
