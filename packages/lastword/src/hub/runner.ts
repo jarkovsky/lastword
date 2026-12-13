@@ -11,8 +11,9 @@ import type { Store } from './store.js';
  * agent of their own is there to take them, the hub starts Claude Code without
  * a terminal, hands it the edits, and shows on the page what it is doing.
  *
- * The hub still writes no source file: Claude Code does, as the person's own
- * agent, with their sign-in and their settings. It is given the tools to read,
+ * What the hub writes into a source file by itself is in `direct.ts`, and is never
+ * more than the words of one text. Everything else is changed here, by Claude Code, as
+ * the person's own agent, with their sign-in and their settings. It is given the tools to read,
  * search and change files, and nothing that runs a command.
  */
 
@@ -21,6 +22,8 @@ export interface RunnerOptions {
   command?: string;
   /** The model to ask for. Empty leaves the choice to the person's Claude Code. */
   model?: string;
+  /** How hard it should think: low, medium, high, xhigh or max. Empty leaves that to Claude Code as well. */
+  effort?: string;
 }
 
 /** The name the hub's own agent takes work under. */
@@ -71,6 +74,7 @@ export class Runner {
   private readonly command: string;
   private readonly settingsFile: string;
   private model: string;
+  private effort: string;
   private child: ChildProcess | null = null;
   private wordings = new Set<ChildProcess>();
   private timer: NodeJS.Timeout | null = null;
@@ -86,14 +90,16 @@ export class Runner {
   ) {
     this.command = options.command || process.env.LASTWORD_CLAUDE || 'claude';
     this.settingsFile = join(root, '.lastword', 'settings.json');
-    let saved = '';
+    let saved: { model?: unknown; effort?: unknown } = {};
     try {
-      saved = String((JSON.parse(readFileSync(this.settingsFile, 'utf8')) as { model?: unknown }).model ?? '');
+      saved = JSON.parse(readFileSync(this.settingsFile, 'utf8')) as typeof saved;
     } catch {
       // Nothing was chosen yet.
     }
-    this.model = cleanModel(saved || options.model || '');
-    store.setOwn({ enabled: true, running: false, model: this.model });
+    // What the person picked in the page stays picked; the project's own choice is where they start from.
+    this.model = cleanModel(typeof saved.model === 'string' ? saved.model : options.model || '');
+    this.effort = cleanEffort(typeof saved.effort === 'string' ? saved.effort : options.effort || '');
+    store.setOwn({ enabled: true, running: false, model: this.model, effort: this.effort });
     store.on('change', this.onChange);
     void this.look();
   }
@@ -118,14 +124,21 @@ export class Runner {
     this.schedule();
   }
 
-  setModel(model: string): void {
-    this.model = cleanModel(model);
-    this.store.setOwn({ model: this.model });
+  /** Changes the model, how hard it thinks, or both. They hold from the next run on. */
+  set(choice: { model?: string; effort?: string }): void {
+    if (choice.model !== undefined) this.model = cleanModel(choice.model);
+    if (choice.effort !== undefined) this.effort = cleanEffort(choice.effort);
+    this.store.setOwn({ model: this.model, effort: this.effort });
     try {
-      writeFileSync(this.settingsFile, `${JSON.stringify({ model: this.model }, null, 2)}\n`);
+      writeFileSync(this.settingsFile, `${JSON.stringify({ model: this.model, effort: this.effort }, null, 2)}\n`);
     } catch {
       // Not remembered across restarts; nothing else is lost.
     }
+  }
+
+  /** The arguments that carry the person's choices to Claude Code. */
+  private choices(): string[] {
+    return [...(this.model ? ['--model', this.model] : []), ...(this.effort ? ['--effort', this.effort] : [])];
   }
 
   /** Stops the run that is going. What it had in hand waits on the page again, unsent. */
@@ -240,7 +253,7 @@ export class Runner {
       '--strict-mcp-config',
       '--mcp-config', NO_SERVERS,
       '--disable-slash-commands',
-      ...(this.model ? ['--model', this.model] : []),
+      ...this.choices(),
       ...(resume ? ['--resume', resume] : []),
     ];
     return new Promise((done) => {
@@ -354,7 +367,7 @@ export class Runner {
       '--mcp-config', NO_SERVERS,
       '--disable-slash-commands',
       '--no-session-persistence',
-      ...(this.model ? ['--model', this.model] : []),
+      ...this.choices(),
     ];
     const answer = await new Promise<{ options: string[]; failure?: string }>((done) => {
       let child: ChildProcess;
@@ -419,4 +432,10 @@ function failureOf(outcome: Outcome): string {
 function cleanModel(model: string): string {
   const name = model.trim();
   return /^[\w.[\]-]{1,80}$/.test(name) ? name : '';
+}
+
+/** The levels of effort Claude Code knows. Anything else means: leave it to Claude Code. */
+function cleanEffort(effort: string): string {
+  const level = effort.trim().toLowerCase();
+  return ['low', 'medium', 'high', 'xhigh', 'max'].includes(level) ? level : '';
 }

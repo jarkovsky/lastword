@@ -30,7 +30,7 @@ export class HubClient {
     return this.call('DELETE', `/api/edits/${encodeURIComponent(id)}`);
   }
 
-  send(ids?: string[]): Promise<{ sent: number; agent: HubState['agent'] }> {
+  send(ids?: string[]): Promise<{ sent: number; handed?: number; agent: HubState['agent'] }> {
     return this.call('POST', '/api/send', { ids });
   }
 
@@ -67,8 +67,8 @@ export class HubClient {
     return this.call('POST', '/api/agent/stop', {});
   }
 
-  setModel(model: string): Promise<unknown> {
-    return this.call('POST', '/api/agent/model', { model });
+  setAgent(choice: { model?: string; effort?: string }): Promise<unknown> {
+    return this.call('POST', '/api/agent/settings', choice);
   }
 
   /** Calls `onState` now and on every change. `onDown` fires while the hub cannot be reached. */

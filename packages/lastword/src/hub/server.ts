@@ -49,10 +49,15 @@ export interface HubOptions {
   agent?: RunnerOptions;
   /** The command that opens a file in the person's code editor, when they named one. */
   editor?: string;
+  /**
+   * Lets the hub write a retyped text into its source file by itself, when the place is certain.
+   * Left out, the hub writes no source file and every change waits for an agent.
+   */
+  direct?: boolean;
 }
 
 export async function startHub(root: string, options: HubOptions = {}): Promise<Hub> {
-  const store = new Store(root);
+  const store = new Store(root, { direct: options.direct });
   const runner = options.agent ? new Runner(store, root, options.agent) : null;
   const token = options.token ?? randomBytes(24).toString('hex');
   const id = projectId(root);
@@ -126,7 +131,10 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     }
     if (route === 'POST /api/send') {
       const body = (await readJson(request)) as { ids?: string[] };
-      return send(response, 200, { sent: store.send(body.ids), agent: store.presence() });
+      const sent = store.send(body.ids);
+      // What was written into the code at once is done already; `handed` is what an agent has yet to take.
+      const handed = store.state().edits.filter((edit) => edit.status === 'sent' && (!body.ids || body.ids.includes(edit.id))).length;
+      return send(response, 200, { sent, handed, agent: store.presence() });
     }
     if (route === 'POST /api/observe') {
       const body = (await readJson(request)) as { id: string; shows: string; unchanged?: boolean };
@@ -165,9 +173,12 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
       runner?.stop();
       return send(response, 200, { ok: true });
     }
-    if (route === 'POST /api/agent/model') {
-      const body = (await readJson(request)) as { model?: string };
-      runner?.setModel(String(body.model ?? ''));
+    if (route === 'POST /api/agent/settings') {
+      const body = (await readJson(request)) as { model?: unknown; effort?: unknown };
+      runner?.set({
+        ...(typeof body.model === 'string' ? { model: body.model } : {}),
+        ...(typeof body.effort === 'string' ? { effort: body.effort } : {}),
+      });
       return send(response, 200, { ok: true, agent: store.presence() });
     }
 

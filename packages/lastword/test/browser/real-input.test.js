@@ -15,7 +15,8 @@ const { skip, api, edits, recorded, discardEdits, plan, lines, open, tidy, read 
 const TIMEOUT = 60_000;
 const HEADING = 'Unlock the power of seamless invoicing';
 
-before(() => demo.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort']));
+// Every change here is for the agent, which a stand-in plays. `everyday.test.js` covers what the hub writes by itself.
+before(() => demo.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort'], '', { LASTWORD_DIRECT: 'off' }));
 after(() => demo.stop());
 
 test('a click starts an edit, and what is typed replaces the words', { skip, timeout: TIMEOUT }, async () => {
@@ -448,11 +449,12 @@ test('in a narrow window the tools move out of the way of the text that is being
   await page.setViewportSize({ width: 820, height: 620 });
   const rail = ui(page, '.rail');
   const box = (locator) => locator.evaluate((element) => element.getBoundingClientRect().toJSON());
-  // Half way down the window, once they have followed it to its new size.
+  // On the right edge, half way between the top of the window and the agent's card, once they have followed it to its new size.
   const home = await until(async () => {
     const now = await box(rail);
-    return Math.abs(now.top - (620 - now.height) / 2) < 1 ? now : null;
-  }, 'the tools to be half way down the narrow window');
+    const card = await box(ui(page, '.dock'));
+    return now.right > 820 - 20 && Math.abs(now.top - Math.round((card.top - 8 - now.height) / 2)) < 1.5 ? now : null;
+  }, 'the tools to be half way down to the card in the narrow window');
   // Scrolled so that the heading lies where the tools are.
   const heading = page.locator('.features h2');
   await heading.evaluate((element, y) => window.scrollBy(0, element.getBoundingClientRect().top - y), home.top + 30);
@@ -463,7 +465,7 @@ test('in a narrow window the tools move out of the way of the text that is being
   await page.mouse.click(x, y);
   await typed(page).waitFor();
   const text = await box(typed(page));
-  assert.ok(text.left < home.right && text.bottom > home.top && text.top < home.bottom, 'the heading reaches under where the tools were');
+  assert.ok(text.right > home.left && text.bottom > home.top && text.top < home.bottom, 'the heading reaches under where the tools were');
   // Aside from the text, and from the card that belongs to it, which lies at the same edge here.
   const apart = (one, other) => one.bottom <= other.top || one.top >= other.bottom || one.right <= other.left || one.left >= other.right;
   const moved = await until(async () => {

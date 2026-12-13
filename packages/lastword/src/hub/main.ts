@@ -62,8 +62,9 @@ async function main(): Promise<void> {
     return true;
   };
   // The hub runs Claude Code for what the person sends, unless the project said not to.
-  const agent = argument('agent') === 'off' ? undefined : { model: argument('model'), command: argument('claude') };
-  const options = { onParent, token: previous.token, agent, editor: argument('editor') };
+  const agent = argument('agent') === 'off' ? undefined : { model: argument('model'), effort: argument('effort'), command: argument('claude') };
+  // A retyped text whose place in the code is certain is written there without the agent, unless the project said not to.
+  const options = { onParent, token: previous.token, agent, editor: argument('editor'), direct: argument('direct') !== 'off' };
   const hub = await startHub(root, { ...options, port: previous.port }).catch(() => startHub(root, options));
   const info: HubInfo = { port: hub.port, token: hub.token, pid: process.pid, root };
   writeFileSync(hubFile(root), JSON.stringify(info, null, 2), { mode: 0o600 });

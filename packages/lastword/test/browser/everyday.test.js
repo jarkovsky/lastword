@@ -1,0 +1,525 @@
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Demo, click, clickMarker, markers, noteField, pinNote, retype, switchOn, tool, typed, ui, until } from './support.js';
+
+/**
+ * The editor as a person meets it in their own app, in a real browser with a real
+ * mouse and keyboard: hidden until it is called, a retyped text written straight
+ * into the code, other wordings that wait until they are picked from, and every
+ * keyboard shortcut. The hub here may write source files by itself, which the other
+ * browser tests switch off; a stand-in still plays Claude Code for everything else.
+ */
+
+const app = 'src/App.tsx';
+const data = 'src/data.ts';
+const vite = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/vite-demo/', import.meta.url))), [app, data]);
+const { skip, api, edits, recorded, plan, lines, open, tidy, read } = vite;
+const TIMEOUT = 60_000;
+const HEADING = 'Unlock the power of seamless invoicing';
+
+// The Next.js demo adds what Vite cannot show: a page the server renders, made of server components.
+const home = 'app/page.tsx';
+const next = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/next-demo/', import.meta.url))), [home]);
+
+before(() => vite.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort']));
+before(() => next.start((port) => ['node_modules/next/dist/bin/next', 'dev', '--port', String(port)]), { timeout: 150_000 });
+after(() => vite.stop());
+after(() => next.stop());
+
+const shown = (page, selector) => page.locator(`${selector}:visible`).first().textContent();
+const inSight = (page, selector) => ui(page, selector).isVisible();
+const state = () => api('/api/state');
+const status = (page) => ui(page, '.dock .changes .count').textContent();
+/** Waits until the editor is in sight, or all of it but its button is gone. */
+const untilShown = (page, yes) =>
+  until(async () => (await inSight(page, '.rail')) === yes && (await inSight(page, '.dock')) === yes && (await inSight(page, '.launcher')) === !yes, `the editor to be ${yes ? 'in sight' : 'hidden'}`);
+
+test('the editor waits behind one small button, and comes and goes with a click or a key', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open('', 'off', { hidden: true });
+  await untilShown(page, false);
+  // Hidden, the page is used as it is: a link is followed.
+  await page.locator('nav a[href="#activity"]').click();
+  assert.equal(new URL(page.url()).hash, '#activity');
+
+  await click(page, ui(page, '.launcher'));
+  await untilShown(page, true);
+  // It comes back the way it was left, after a reload too.
+  await page.reload();
+  await untilShown(page, true);
+
+  await click(page, ui(page, '.dock .tool.hide'));
+  await untilShown(page, false);
+  await page.reload();
+  await ui(page, '.launcher').waitFor();
+  await untilShown(page, false);
+
+  await page.keyboard.press('Alt+L');
+  await untilShown(page, true);
+  await page.keyboard.press('Alt+L');
+  await untilShown(page, false);
+
+  // A mode key brings it back with that mode on.
+  await page.keyboard.press('Alt+E');
+  await untilShown(page, true);
+  await ui(page, '.rail .tool.on[data-mode="edit"]').waitFor();
+  await tidy(page);
+});
+
+test("the button steps aside for another tool's button in its corner, and the tools keep clear of the card", { skip, timeout: TIMEOUT }, async () => {
+  const page = await open('', 'off', { hidden: true });
+  const box = (selector) => ui(page, selector).boundingBox();
+  const home = await box('.launcher');
+  // Another tool puts its own round button in the bottom right corner, as devtools do.
+  await page.evaluate(() => {
+    const other = document.createElement('button');
+    other.id = 'other-tool';
+    other.style.cssText = 'position:fixed;right:12px;bottom:12px;width:48px;height:48px;border-radius:50%;z-index:99999';
+    document.body.append(other);
+  });
+  const moved = await until(async () => {
+    const now = await box('.launcher');
+    return now.x < home.x ? now : null;
+  }, 'the button to step aside');
+  const other = await page.locator('#other-tool').boundingBox();
+  assert.ok(moved.x + moved.width <= other.x, 'the two buttons do not overlap');
+  // Both can be pressed: the other one first, then ours.
+  let pressed = false;
+  await page.exposeFunction('otherPressed', () => (pressed = true));
+  await page.evaluate(() => document.querySelector('#other-tool').addEventListener('click', () => window.otherPressed()));
+  await page.mouse.click(other.x + other.width / 2, other.y + other.height / 2);
+  await until(() => pressed, 'the other tool to get its click');
+  await untilShown(page, false);
+
+  // When the other button goes, ours is back in the corner.
+  await page.evaluate(() => document.querySelector('#other-tool').remove());
+  await until(async () => (await box('.launcher')).x === home.x, 'the button to come back');
+
+  // Shown, the tools sit on the right edge over the card, and move up when the card opens.
+  await click(page, ui(page, '.launcher'));
+  await untilShown(page, true);
+  const clear = async () => {
+    const [rail, dock] = [await box('.rail'), await box('.dock')];
+    return rail.y + rail.height <= dock.y && rail.x + rail.width > page.viewportSize().width - 80;
+  };
+  await until(clear, 'the tools to be over the card');
+  await click(page, ui(page, '.dock .agent'));
+  await ui(page, '.dock.open').waitFor();
+  await until(clear, 'the tools to make room for the open card');
+  await tidy(page);
+});
+
+test('hiding the editor keeps what was changed and takes every mark off the page', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  await retype(page, page.locator('main h1'), 'Invoices that send themselves');
+  await recorded();
+  await pinNote(page, page.locator('.card').first(), 'Swap this card with the next one', 0.5, 0.04);
+  await recorded(2);
+  await until(async () => (await markers(page)).length === 2, 'two markers');
+
+  // In the middle of retyping another text: hiding keeps that too.
+  await switchOn(page, 'edit');
+  await click(page, page.locator('.features h2'));
+  await typed(page).waitFor();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('All you need');
+  await page.keyboard.press('Alt+L');
+  await untilShown(page, false);
+  await recorded(3);
+
+  assert.equal((await markers(page)).length, 0);
+  assert.equal(await typed(page).count(), 0);
+  assert.equal(await page.locator('last-word-pin .outline:visible').count(), 0);
+  // The page reads the new way, and is the app again: a click goes to the app.
+  assert.equal(await shown(page, 'main h1'), 'Invoices that send themselves');
+  assert.equal(await shown(page, '.features h2'), 'All you need');
+  await page.locator('nav a[href="#dashboard"]').click();
+  assert.equal(new URL(page.url()).hash, '#dashboard');
+  // The button says that something waits.
+  assert.equal(await ui(page, '.launcher .badge').textContent(), '3');
+  assert.match(await ui(page, '.launcher').getAttribute('title'), /3 waiting for you/);
+
+  await click(page, ui(page, '.launcher'));
+  await untilShown(page, true);
+  await until(async () => (await markers(page)).length === 3, 'the markers to come back');
+  assert.equal(await status(page), '3 to send');
+  await tidy(page);
+});
+
+test('a retyped text is written into the code at once, with no agent, and its marker goes by itself', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  const runsBefore = lines('claude.jsonl').length;
+  await retype(page, page.locator('main h1'), 'Invoices that send themselves');
+  await recorded();
+  assert.equal(await status(page), '1 to send');
+
+  await page.keyboard.press('ControlOrMeta+Enter');
+  const landed = await until(async () => {
+    const [edit] = await edits();
+    return edit.status === 'landed' && edit.confirmedBy === 'page' ? edit : null;
+  }, 'the page to show what was written');
+  assert.equal(landed.direct, true);
+  assert.match(read(app), /<h1>Invoices that send themselves<\/h1>/);
+  assert.equal(lines('claude.jsonl').length, runsBefore, 'Claude Code was not started');
+  assert.equal(await page.locator('main h1').textContent(), 'Invoices that send themselves');
+
+  // The card says what became of it, and the page is left without a mark on it.
+  await until(async () => (await status(page)) === '1 landed', 'the card to say it landed');
+  await until(async () => (await markers(page)).length === 0, 'the marker to go by itself', 8000);
+  assert.equal(await ui(page, '.dock .send').count(), 0);
+
+  // It is still on the list, where it can be looked at again and reverted.
+  await click(page, ui(page, '.dock .changes'));
+  await click(page, ui(page, '.dock .row').first());
+  await ui(page, '.popover .item').waitFor();
+  assert.match(await ui(page, '.popover .item .state').textContent(), /Written straight into the code/);
+  await click(page, ui(page, '.popover .btn:has-text("Revert")'));
+  await until(() => read(app).includes(`<h1>${HEADING}</h1>`), 'the old heading to be back in the file');
+  await until(async () => (await page.locator('main h1').textContent()) === HEADING, 'the page to show the old heading');
+  assert.equal(read(app), vite.original[app]);
+  assert.equal(lines('claude.jsonl').length, runsBefore);
+
+  // One press clears what has landed.
+  await until(async () => (await edits()).every((edit) => edit.status === 'landed' && edit.confirmedBy === 'page'), 'the revert to land');
+  await page.keyboard.press('Escape');
+  await click(page, ui(page, '.dock .head .btn.clear'));
+  await until(async () => (await edits()).length === 0, 'the list to be cleared');
+  await until(async () => (await status(page)) === 'No changes yet', 'the card to say so');
+  await tidy(page);
+});
+
+test('a text that comes from a data file is written there, and only what needs thought goes to the agent', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  const runsBefore = lines('claude.jsonl').length;
+  const title = page.locator('.card h3').first();
+  assert.equal(await title.textContent(), 'Seamless invoicing');
+  await retype(page, title, 'Invoices in one click');
+  await recorded();
+  await pinNote(page, page.locator('.activity h2'), 'Make this section shorter');
+  await recorded(2);
+
+  await click(page, ui(page, '.dock .send'));
+  await until(async () => (await edits()).every((edit) => edit.status === 'landed'), 'both to land');
+  assert.match(read(data), /title: 'Invoices in one click'/);
+  const [text, note] = await edits();
+  assert.deepEqual([text.direct, note.direct], [true, undefined]);
+  // One run of the agent, and the text change was not part of what it was given.
+  const runs = lines('claude.jsonl').slice(runsBefore);
+  assert.equal(runs.length, 1);
+  assert.match(runs[0].prompt, /Make this section shorter/);
+  assert.doesNotMatch(runs[0].prompt, /Invoices in one click/);
+  await until(async () => (await page.locator('.card h3').first().textContent()) === 'Invoices in one click', 'the page to show the new title');
+  await tidy(page);
+});
+
+test('with Live on, a text is in the code a moment after it is typed', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  const runsBefore = lines('claude.jsonl').length;
+  await click(page, ui(page, '.dock .switch'));
+  await ui(page, '.dock .switch.on').waitFor();
+  try {
+    await retype(page, page.locator('.activity h2'), 'What happened lately');
+    await until(() => read(app).includes('<h2>What happened lately</h2>'), 'the file to hold the new words');
+    await until(async () => (await edits())[0]?.confirmedBy === 'page', 'the page to confirm it');
+    assert.equal(lines('claude.jsonl').length, runsBefore);
+  } finally {
+    await click(page, ui(page, '.dock .switch'));
+    await tidy(page);
+  }
+});
+
+test('other wordings stay until one is picked: through Escape, a click elsewhere and a reload', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  const lead = page.locator('main .lead');
+  const first = (await lead.textContent()).trim();
+  await click(page, lead);
+  await typed(page).waitFor();
+  await click(page, tool(page, 'See variations'));
+  const where = ui(page, '.wordings .where');
+  await where.waitFor();
+  assert.equal(await where.textContent(), '1 / 4');
+
+  // Escape puts them aside, and the text reads as it did.
+  await page.keyboard.press('Escape');
+  await ui(page, '.wordings').waitFor({ state: 'hidden' });
+  await page.keyboard.press('Escape');
+  assert.equal((await shown(page, 'main .lead')).trim(), first);
+  assert.equal((await state()).variations.length, 1);
+  assert.equal((await edits()).length, 0);
+  const marker = () => markers(page).then((all) => all.find((one) => one.title.startsWith('Other wordings')));
+  await until(marker, 'a marker for the wordings that wait');
+  assert.equal(await status(page), '1 to pick');
+
+  // Opened from the marker, then left by clicking somewhere else.
+  await clickMarker(page, lead, 'Other wordings');
+  await where.waitFor();
+  assert.equal(await where.textContent(), '1 / 4');
+  assert.equal((await shown(page, 'main .lead')).trim(), `${first}, take 1`);
+  await click(page, page.locator('.footer'));
+  await ui(page, '.wordings').waitFor({ state: 'hidden' });
+  await page.keyboard.press('Escape');
+  assert.equal((await state()).variations.length, 1);
+
+  // A reload later they are still there, on the page and on the list.
+  await page.reload();
+  await until(marker, 'the marker after a reload');
+  await click(page, ui(page, '.dock .changes'));
+  await click(page, ui(page, '.dock .row:has-text("to pick from")'));
+  await where.waitFor();
+  await page.keyboard.press('ArrowRight');
+  await until(async () => (await where.textContent()) === '2 / 4', 'the second wording');
+  await page.keyboard.press('Enter');
+
+  // Picked: it is a change like any other, and the rest is gone.
+  const [edit] = await recorded();
+  assert.equal(edit.after, `${first}, take 2`);
+  assert.equal(edit.status, 'pending');
+  await until(async () => (await state()).variations.length === 0, 'the wordings to be done with');
+  assert.equal(await marker(), undefined);
+  await tidy(page);
+});
+
+test('"Keep the original" turns the other wordings down for good', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  await click(page, page.locator('main .lead'));
+  await typed(page).waitFor();
+  await click(page, tool(page, 'See variations'));
+  await ui(page, '.wordings .where').waitFor();
+  await click(page, ui(page, '.wordings .do:has-text("Keep the original")'));
+  await ui(page, '.wordings').waitFor({ state: 'hidden' });
+  await until(async () => (await state()).variations.length === 0, 'the wordings to be gone');
+  await page.keyboard.press('Escape');
+  assert.equal((await markers(page)).length, 0);
+  await tidy(page);
+});
+
+test('the model and the effort picked in the card are what Claude Code is started with', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  const model = ui(page, '.dock select[aria-label="Model"]');
+  const effort = ui(page, '.dock select[aria-label="Effort"]');
+  assert.deepEqual(await model.locator('option').allTextContents(), ['Default model', 'Haiku', 'Sonnet', 'Opus', 'Fable']);
+  assert.deepEqual(await effort.locator('option').allTextContents(), ['Default effort', 'Low effort', 'Medium effort', 'High effort', 'Extra high', 'Max effort']);
+  try {
+    await model.selectOption('fable');
+    await effort.selectOption('xhigh');
+    await until(async () => (await state()).agent.own.effort === 'xhigh', 'the choice to reach the dev server');
+
+    await pinNote(page, page.locator('.activity h2'), 'Make this friendlier');
+    await recorded();
+    const runsBefore = lines('claude.jsonl').length;
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the note to be done');
+    const run = lines('claude.jsonl')[runsBefore];
+    assert.equal(run.args[run.args.indexOf('--model') + 1], 'fable');
+    assert.equal(run.args[run.args.indexOf('--effort') + 1], 'xhigh');
+
+    // The choice is still made after a reload.
+    await page.reload();
+    await until(async () => (await ui(page, '.dock select[aria-label="Effort"]').inputValue()) === 'xhigh', 'the effort to be shown again');
+    assert.equal(await ui(page, '.dock select[aria-label="Model"]').inputValue(), 'fable');
+  } finally {
+    await api('/api/agent/settings', { method: 'POST', body: JSON.stringify({ model: '', effort: '' }) });
+    await tidy(page);
+  }
+});
+
+test('every keyboard shortcut does what it says', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open('', 'off');
+  const mode = (name) => ui(page, `.rail .tool.on[data-mode="${name}"]`).waitFor();
+
+  // Alt+E and Alt+N switch a mode on, the same key switches it off again, Escape goes back to the page.
+  await page.keyboard.press('Alt+E');
+  await mode('edit');
+  await page.keyboard.press('Alt+N');
+  await mode('note');
+  await page.keyboard.press('Alt+N');
+  await mode('off');
+  await page.keyboard.press('Alt+E');
+  await mode('edit');
+  await page.keyboard.press('Escape');
+  await mode('off');
+
+  // Escape in a text that is being retyped throws away what was typed.
+  await page.keyboard.press('Alt+E');
+  await click(page, page.locator('main h1'));
+  await typed(page).waitFor();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('Thrown away');
+  await page.keyboard.press('Escape');
+  assert.equal(await typed(page).count(), 0);
+  assert.equal(await shown(page, 'main h1'), HEADING);
+  assert.equal((await edits()).length, 0);
+
+  // Tab goes on to the next text and keeps what was typed; Shift+Tab goes back.
+  await click(page, page.locator('.activity-list li').nth(0));
+  await typed(page).waitFor();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('First line');
+  await page.keyboard.press('Tab');
+  await until(async () => (await typed(page).textContent()) === 'A reminder went out to Northwind', 'the caret in the next text');
+  await page.keyboard.press('Shift+Tab');
+  await until(async () => (await typed(page).textContent()) === 'First line', 'the caret back in the first text');
+  // Enter is done with the text.
+  await page.keyboard.press('Enter');
+  assert.equal(await typed(page).count(), 0);
+  const [typedEdit] = await recorded();
+  assert.equal(typedEdit.after, 'First line');
+
+  // Alt+click opens the code behind a text.
+  const opened = lines('editor.jsonl').length;
+  const at = await page.locator('.activity h2').boundingBox();
+  await page.keyboard.down('Alt');
+  await page.mouse.click(at.x + 20, at.y + at.height / 2);
+  await page.keyboard.up('Alt');
+  await until(() => lines('editor.jsonl').length > opened, 'the code editor to be asked for the file');
+  assert.equal(await typed(page).count(), 0);
+
+  // In a note: Escape leaves it unwritten, Enter keeps it, and Ctrl or ⌘ with Enter sends it at once.
+  await page.keyboard.press('Alt+N');
+  await click(page, page.locator('.activity h2'));
+  await noteField(page).waitFor();
+  await page.keyboard.type('Not kept');
+  await page.keyboard.press('Escape');
+  await noteField(page).waitFor({ state: 'detached' });
+  assert.equal((await edits()).length, 1);
+  await click(page, page.locator('.activity h2'));
+  await noteField(page).waitFor();
+  await page.keyboard.type('Kept for later');
+  await page.keyboard.press('Enter');
+  await recorded(2);
+  await click(page, page.locator('.features h2'));
+  await noteField(page).waitFor();
+  await page.keyboard.type('Sent at once');
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await until(async () => (await edits()).find((edit) => edit.note === 'Sent at once')?.status === 'landed', 'the note that was sent to be done');
+  assert.equal((await edits()).find((edit) => edit.note === 'Kept for later').status, 'pending');
+
+  // Ctrl or ⌘ with Enter, with the caret nowhere, sends everything that waits.
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await until(async () => (await edits()).every((edit) => edit.status === 'landed'), 'everything to land');
+  assert.ok(read(app).includes('<li>First line</li>'));
+
+  // Ctrl or ⌘ with Enter while typing is done with the text and sends it too.
+  await page.keyboard.press('Alt+E');
+  await click(page, page.locator('.activity-list li').nth(2));
+  await typed(page).waitFor();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('Third line');
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await until(() => read(app).includes('<li>Third line</li>'), 'the text typed last to be in the file');
+
+  // Alt+L hides all of it, whatever is going on, and brings it back.
+  await page.keyboard.press('Alt+L');
+  await untilShown(page, false);
+  await page.keyboard.press('Alt+L');
+  await untilShown(page, true);
+  await mode('off');
+
+  // It hides from the editor's own fields too. After a message the caret is still in the box it was written in.
+  const box = ui(page, 'textarea[aria-label="Message for the agent"]');
+  await click(page, box);
+  await page.keyboard.type('Half a thought');
+  await page.keyboard.press('Alt+L');
+  await untilShown(page, false);
+  await page.keyboard.press('Alt+L');
+  await untilShown(page, true);
+  assert.equal(await box.inputValue(), 'Half a thought', 'what was typed is still there, and the key typed nothing');
+  await click(page, box);
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Backspace');
+
+  // A note that was being written is kept when the editor is hidden, as when the person clicks on.
+  // (The caret is in a field of the editor's, where Alt+N types: the tool is clicked instead.)
+  await click(page, ui(page, '.rail .tool[data-mode="note"]'));
+  await mode('note');
+  await click(page, page.locator('.features h2'));
+  await noteField(page).waitFor();
+  await page.keyboard.type('Written, then hidden');
+  await page.keyboard.press('Alt+L');
+  await untilShown(page, false);
+  await until(async () => (await edits()).find((edit) => edit.note === 'Written, then hidden')?.status === 'pending', 'the note to be kept');
+  await page.keyboard.press('Alt+L');
+  await untilShown(page, true);
+  await tidy(page);
+});
+
+test('in a field of the app the mode keys type, and the key that shows and hides the editor still works', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open('', 'off');
+  await page.evaluate(() => {
+    const field = document.createElement('input');
+    field.id = 'app-field';
+    document.querySelector('nav').append(field);
+  });
+  await page.locator('#app-field').click();
+  // The mode keys are left to the field: on many keyboards they type there.
+  await page.keyboard.press('Alt+E');
+  await page.keyboard.type('x');
+  await untilShown(page, true);
+  assert.equal(await ui(page, '.rail .tool.on[data-mode="off"]').count(), 1);
+  assert.match(await page.locator('#app-field').inputValue(), /x$/);
+
+  // An app may put the caret in a field on every page, so the key that hides everything works from there, and types nothing.
+  await page.keyboard.press('Alt+L');
+  await untilShown(page, false);
+  assert.match(await page.locator('#app-field').inputValue(), /x$/);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'app-field', 'hiding leaves the caret where it was');
+
+  // Shown from the field, the editor takes the keyboard, so that the mode keys work next.
+  await page.keyboard.press('Alt+L');
+  await untilShown(page, true);
+  await page.keyboard.press('Alt+E');
+  await ui(page, '.rail .tool.on[data-mode="edit"]').waitFor();
+  await tidy(page);
+});
+
+test('on a page the server rendered, the hidden editor adds its button and nothing else', { skip: next.skip, timeout: 120_000 }, async () => {
+  const sent = await (await fetch(next.url)).text();
+  assert.doesNotMatch(sent, /data-lw-pin|data-lw-clone|last-word-pin|data-lw-mode/);
+
+  const page = await next.open('', 'off', { hidden: true });
+  const problems = [];
+  page.on('console', (message) => message.type() === 'error' && problems.push(message.text()));
+  page.on('pageerror', (error) => problems.push(error.message));
+  await page.reload();
+  await ui(page, '.launcher').waitFor();
+  await untilShown(page, false);
+  // The page is as the app made it: no mark of the editor's on any element, and React had nothing to complain about.
+  assert.equal(await page.locator('[data-lw-pin], [data-lw-clone], [data-lw-mode]').count(), 0);
+  assert.equal(await page.locator('last-word-pin').evaluateAll((pins) => pins.filter((pin) => pin.style.display !== 'none').length), 0);
+  await page.keyboard.press('Alt+L');
+  await untilShown(page, true);
+  await page.keyboard.press('Alt+L');
+  await untilShown(page, false);
+  assert.deepEqual(problems, []);
+  await next.tidy(page);
+});
+
+test("a text of a server component is written into its file, and the page shows it without loading again", { skip: next.skip, timeout: 120_000 }, async () => {
+  const page = await next.open();
+  const runsBefore = next.lines('claude.jsonl').length;
+  try {
+    await page.evaluate(() => (window.__kept = true));
+    await retype(page, page.locator('main h1'), 'Get paid sooner');
+    await next.recorded();
+    await page.keyboard.press('ControlOrMeta+Enter');
+    const landed = await until(async () => {
+      const [edit] = await next.edits();
+      return edit.status === 'landed' && edit.confirmedBy === 'page' ? edit : null;
+    }, 'the page to show what was written', 30_000);
+    assert.equal(landed.direct, true);
+    assert.match(next.read(home), /<h1>Get paid sooner<\/h1>/);
+    assert.equal(await page.locator('main h1').textContent(), 'Get paid sooner');
+    assert.equal(await page.evaluate(() => window.__kept === true), true, 'the page was not loaded again');
+    assert.equal(next.lines('claude.jsonl').length, runsBefore, 'Claude Code was not started');
+    await until(async () => (await markers(page)).length === 0, 'the marker to go by itself', 8000);
+  } finally {
+    await next.tidy(page);
+  }
+});

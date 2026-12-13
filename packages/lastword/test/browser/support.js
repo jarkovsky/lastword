@@ -203,8 +203,11 @@ export class Demo {
     this.sources = sources;
   }
 
-  /** Starts the dev server: `command(port)` gives the arguments for Node. `ready` is a path that answers once it is up. */
-  start = async (command, ready = '') => {
+  /**
+   * Starts the dev server: `command(port)` gives the arguments for Node. `ready` is a path that answers once it is up.
+   * `env` is added to its environment: `LASTWORD_DIRECT: 'off'` leaves every change to the stand-in agent.
+   */
+  start = async (command, ready = '', env = {}) => {
     if (this.skip) return;
     for (const file of this.sources) this.original[file] = readFileSync(join(this.root, file), 'utf8');
     this.#notes = realpathSync(mkdtempSync(join(tmpdir(), 'lw-browser-')));
@@ -221,6 +224,9 @@ export class Demo {
         LASTWORD_EDITOR: join(fixtures, 'fake-editor.mjs'),
         LASTWORD_AGENT: '',
         LASTWORD_MODEL: '',
+        LASTWORD_EFFORT: '',
+        LASTWORD_DIRECT: '',
+        ...env,
         FAKE_CLAUDE_LOG: join(this.#notes, 'claude.jsonl'),
         FAKE_CLAUDE_PLAN: join(this.#notes, 'plan.json'),
         FAKE_EDITOR_LOG: join(this.#notes, 'editor.jsonl'),
@@ -264,6 +270,8 @@ export class Demo {
 
   discardEdits = async () => {
     for (const edit of await this.edits()) await this.api(`/api/edits/${edit.id}`, { method: 'DELETE' });
+    // Other wordings that were asked for are kept by the hub like edits are.
+    for (const request of (await this.api('/api/state')).variations) await this.api(`/api/variations/${request.id}`, { method: 'DELETE' });
   };
 
   /** Tells the stand-in for Claude Code how to behave from its next run on. */
@@ -275,12 +283,17 @@ export class Demo {
     return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
   };
 
-  /** A page of the demo, with the editor switched on from the keyboard unless `mode` is "off". */
-  open = async (path = '', mode = 'edit') => {
+  /**
+   * A page of the demo, with the editor in sight and switched on from the keyboard unless `mode` is "off".
+   * `hidden` leaves the editor as a person first meets it: only its button is there, and `mode` is not used.
+   */
+  open = async (path = '', mode = 'edit', { hidden = false } = {}) => {
     const context = await this.#browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage();
+    // The editor remembers whether it was in sight. Most tests start with it there.
+    if (!hidden) await page.addInitScript(() => localStorage.getItem('lastword:open') ?? localStorage.setItem('lastword:open', '1'));
     await page.goto(this.url + path);
-    await page.locator('last-word-root .rail').waitFor();
+    await page.locator(`last-word-root ${hidden ? '.launcher' : '.rail'}`).waitFor();
     if (!this.#hub) {
       this.#hub = await page.evaluate(() => window.__lastWord);
       this.#existing = new Set((await this.api('/api/state')).edits.map((edit) => edit.id));
@@ -288,9 +301,9 @@ export class Demo {
       // A test that failed half way left its edits behind.
       await this.discardEdits();
       await page.reload();
-      await page.locator('last-word-root .rail').waitFor();
+      await page.locator(`last-word-root ${hidden ? '.launcher' : '.rail'}`).waitFor();
     }
-    if (mode !== 'off') await switchOn(page, mode);
+    if (mode !== 'off' && !hidden) await switchOn(page, mode);
     return page;
   };
 

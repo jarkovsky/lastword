@@ -1,0 +1,288 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, beforeEach, test } from 'node:test';
+import { hubArguments } from '../dist/hub/ensure.js';
+import { startHub } from '../dist/hub/server.js';
+
+/**
+ * A hub that may write a retyped text into its file by itself. No agent runs here:
+ * what the hub does not write stays "sent", which is how these tests tell the two apart.
+ */
+
+const FILES = {
+  'src/App.tsx': [
+    'import { items } from "./data";',
+    'export function App() {',
+    '  return (',
+    '    <main>',
+    '      <h1>Old heading</h1>',
+    '      <p>',
+    '        A paragraph that runs',
+    '        over two lines.',
+    '      </p>',
+    '      <h2>Second heading</h2>',
+    '      <Card title="Card title" />',
+    '      <ul>{items.map((item) => <li key={item}>{item}</li>)}</ul>',
+    '      <footer>Same words</footer>',
+    '      <small>Same words</small>',
+    '    </main>',
+    '  );',
+    '}',
+    '',
+  ].join('\n'),
+  'src/data.ts': "export const items = ['First item', 'Second item'];\nexport const state = 'draft';\nif (state === 'published') console.log(state);\n",
+  'src/App.test.tsx': "test('shows it', () => expect(find('Only in a test')).toBeTruthy());\n",
+  'content/post.md': '# A post\n\nWords in **Markdown** here.\n',
+};
+
+let root;
+let hub;
+let base;
+
+const call = async (method, path, body) => {
+  const response = await fetch(base + path, {
+    method,
+    headers: { 'x-lastword-token': hub.token, 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return response.status === 200 ? response.json() : null;
+};
+const read = (file) => readFileSync(join(root, file), 'utf8');
+const state = async (id) => (await call('GET', '/api/state')).edits.find((edit) => edit.id === id);
+
+/** The stamp of the element that opens with `opening` in a file: where its `<` is. */
+const stamp = (file, opening) => {
+  const at = read(file).indexOf(opening);
+  assert.notEqual(at, -1, `${opening} is in ${file}`);
+  const lines = read(file).slice(0, at).split('\n');
+  return `${file}:${lines.length}:${lines[lines.length - 1].length + 1}`;
+};
+
+let made = 0;
+const edit = (before, after, target, more = {}) => ({
+  id: `d${++made}`,
+  kind: 'text',
+  page: '/',
+  target: { callers: [], ...target },
+  before,
+  after,
+  reach: 0,
+  status: 'pending',
+  createdAt: 0,
+  updatedAt: 0,
+  ...more,
+});
+const send = async (...edits) => {
+  for (const one of edits) await call('POST', '/api/edits', one);
+  return call('POST', '/api/send', { ids: edits.map((one) => one.id) });
+};
+
+before(async () => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'lw-direct-')));
+  mkdirSync(join(root, 'src'));
+  mkdirSync(join(root, 'content'));
+  hub = await startHub(root, { direct: true });
+  base = `http://127.0.0.1:${hub.port}`;
+});
+
+beforeEach(async () => {
+  for (const [file, content] of Object.entries(FILES)) writeFileSync(join(root, file), content);
+  for (const one of (await call('GET', '/api/state')).edits) await call('DELETE', `/api/edits/${one.id}`);
+});
+
+after(async () => {
+  await hub.close();
+});
+
+test('a text written out in the element that shows it goes into the file at once', async () => {
+  const change = edit('Old heading', 'New heading', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h1' });
+  const answer = await send(change);
+  assert.deepEqual([answer.sent, answer.handed], [1, 0]);
+  assert.equal(read('src/App.tsx'), FILES['src/App.tsx'].replace('Old heading', 'New heading'));
+
+  const now = await state(change.id);
+  assert.deepEqual([now.status, now.confirmedBy, now.direct], ['landed', 'source', true]);
+  // Nothing is left for an agent.
+  assert.equal((await call('GET', '/api/state')).edits.filter((one) => one.status === 'sent').length, 0);
+});
+
+test('the page has the last word on it: what it shows confirms the change or calls it back', async () => {
+  const change = edit('Old heading', 'New heading', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h1' });
+  await send(change);
+  await call('POST', '/api/observe', { id: change.id, shows: 'New heading' });
+  assert.equal((await state(change.id)).confirmedBy, 'page');
+
+  const other = edit('Second heading', 'Another heading', { parent: stamp('src/App.tsx', '<h2>'), tag: 'h2' });
+  await send(other);
+  await call('POST', '/api/observe', { id: other.id, shows: 'Second heading' });
+  const failed = await state(other.id);
+  assert.equal(failed.status, 'mismatch');
+  assert.match(failed.result, /written into the code, but the page did not change/);
+
+  // Sent again, it is for an agent: the file is put back first, and the agent is told what was tried.
+  const again = await call('POST', '/api/send', { ids: [other.id] });
+  assert.equal(again.handed, 1);
+  assert.ok(read('src/App.tsx').includes('<h2>Second heading</h2>'));
+  const handed = await state(other.id);
+  assert.equal(handed.status, 'sent');
+  assert.match(handed.previous, /wrote this into src\/App\.tsx, line 10 .* put back/);
+  assert.equal(handed.direct, undefined);
+});
+
+test('a note, and a text whose place is not certain, wait for an agent', async () => {
+  const source = read('src/App.tsx');
+  const note = { ...edit('Old heading', '', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h1' }), kind: 'note', note: 'Make it friendlier' };
+  // The same words stand in two places.
+  const twice = edit('Same words', 'Other words', { tag: 'div' });
+  // The only place that holds them is a test.
+  const inTest = edit('Only in a test', 'Changed', { tag: 'div' });
+  // Words that are part of the program, though the page shows the same ones.
+  const inCode = edit('published', 'Published!', { tag: 'span' });
+  // The element the page names is another kind of element in the code: the stamp is stale.
+  const stale = edit('Second heading', 'Changed', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h2' });
+  // The element shows only words that are written in it, and these are not among them.
+  const elsewhere = edit('First item', 'Changed', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h1' });
+  // Emptied: what should stand there is for someone to decide.
+  const emptied = edit('Old heading', ' ', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h1' });
+
+  const all = [note, twice, inTest, inCode, stale, elsewhere, emptied];
+  const answer = await send(...all);
+  assert.equal(answer.handed, all.length);
+  for (const one of all) assert.equal((await state(one.id)).status, 'sent', `${one.before} waits for an agent`);
+  assert.equal(read('src/App.tsx'), source);
+  assert.equal(read('src/data.ts'), FILES['src/data.ts']);
+  assert.equal(read('src/App.test.tsx'), FILES['src/App.test.tsx']);
+});
+
+test('a text that comes from one place in a data file, an attribute or Markdown is written there', async () => {
+  const fromData = edit('First item', 'Item number one', { parent: stamp('src/App.tsx', '<li '), tag: 'li' });
+  const attribute = edit('Card title', 'A "better" title', { callers: [stamp('src/App.tsx', '<Card')], tag: 'h3' });
+  const markdown = edit('Markdown', 'plain text', { tag: 'strong' });
+  const answer = await send(fromData, attribute, markdown);
+  assert.equal(answer.handed, 0);
+  assert.ok(read('src/data.ts').startsWith("export const items = ['Item number one', 'Second item'];"));
+  assert.ok(read('src/App.tsx').includes('<Card title="A &quot;better&quot; title" />'));
+  assert.equal(read('content/post.md'), '# A post\n\nWords in **plain text** here.\n');
+});
+
+test('a page that curls the quotes it is given still shows what was typed', async () => {
+  const quoted = edit('Markdown', 'a "quoted" word', { tag: 'strong' });
+  const answer = await send(quoted);
+  assert.equal(answer.handed, 0);
+  assert.equal(read('content/post.md'), '# A post\n\nWords in **a "quoted" word** here.\n');
+  // What a Markdown renderer with smart quotes puts on the page.
+  await call('POST', '/api/observe', { id: quoted.id, shows: 'a \u201cquoted\u201d word' });
+  const seen = await state(quoted.id);
+  assert.equal(seen.status, 'landed');
+  assert.equal(seen.confirmedBy, 'page');
+});
+
+test('several texts in one file are all written, whatever the first does to the lines after it', async () => {
+  // The paragraph shrinks from two lines to one, which moves every line below it.
+  const paragraph = edit('A paragraph that runs over two lines.', 'Short.', { parent: stamp('src/App.tsx', '<p>'), tag: 'p' });
+  const second = edit('Second heading', 'Still found', { parent: stamp('src/App.tsx', '<h2>'), tag: 'h2' });
+  const first = edit('Old heading', 'Top', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h1' });
+  const answer = await send(paragraph, second, first);
+  assert.equal(answer.handed, 0);
+  const now = read('src/App.tsx');
+  assert.ok(now.includes('<h1>Top</h1>'));
+  assert.ok(now.includes('<p>\n        Short.\n      </p>'));
+  assert.ok(now.includes('<h2>Still found</h2>'));
+});
+
+test('reverting puts the old text back in the file, to the letter', async () => {
+  const change = edit('A paragraph that runs over two lines.', 'One two three four five six seven', { parent: stamp('src/App.tsx', '<p>'), tag: 'p' });
+  await send(change);
+  assert.notEqual(read('src/App.tsx'), FILES['src/App.tsx']);
+  const reverse = await call('POST', '/api/revert', { id: change.id, newId: 'back-1' });
+  assert.equal(reverse.reverts, change.id);
+  const now = await state('back-1');
+  assert.deepEqual([now.status, now.direct], ['landed', true]);
+  // The same words on the same number of lines: what differs is only where the line was broken.
+  assert.equal(read('src/App.tsx').replace(/\s+/g, ' '), FILES['src/App.tsx'].replace(/\s+/g, ' '));
+  assert.equal(read('src/App.tsx').split('\n').length, FILES['src/App.tsx'].split('\n').length);
+});
+
+test('a file that is reached through a link is not written, nor is one that does not parse', async () => {
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'lw-outside-')));
+  writeFileSync(join(outside, 'Linked.tsx'), 'export const Linked = () => <h4>Linked words</h4>;\n');
+  symlinkSync(join(outside, 'Linked.tsx'), join(root, 'src/Linked.tsx'));
+  const linked = edit('Linked words', 'Changed', { tag: 'h4' });
+
+  writeFileSync(join(root, 'src/Broken.tsx'), 'export const Broken = () => <h5>Broken words</h5>;\nconst oops = ;\n');
+  const broken = edit('Broken words', 'Changed', { parent: 'src/Broken.tsx:1:29', tag: 'h5' });
+
+  const answer = await send(linked, broken);
+  assert.equal(answer.handed, 2);
+  assert.ok(readFileSync(join(outside, 'Linked.tsx'), 'utf8').includes('Linked words'));
+  assert.ok(read('src/Broken.tsx').includes('Broken words'));
+});
+
+test('a hub that was not allowed to write leaves every change to an agent', async () => {
+  const quiet = realpathSync(mkdtempSync(join(tmpdir(), 'lw-direct-off-')));
+  mkdirSync(join(quiet, 'src'));
+  writeFileSync(join(quiet, 'src/App.tsx'), 'export const App = () => <h1>Old heading</h1>;\n');
+  const other = await startHub(quiet);
+  try {
+    const headers = { 'x-lastword-token': other.token, 'content-type': 'application/json' };
+    const post = (path, body) => fetch(`http://127.0.0.1:${other.port}${path}`, { method: 'POST', headers, body: JSON.stringify(body) }).then((response) => response.json());
+    await post('/api/edits', edit('Old heading', 'New heading', { parent: 'src/App.tsx:1:26', tag: 'h1' }, { id: 'q1' }));
+    const answer = await post('/api/send', {});
+    assert.deepEqual([answer.sent, answer.handed], [1, 1]);
+    assert.ok(readFileSync(join(quiet, 'src/App.tsx'), 'utf8').includes('Old heading'));
+  } finally {
+    await other.close();
+  }
+});
+
+test('other wordings are kept until they are picked from or turned down, across a restart of the hub', async () => {
+  const kept = realpathSync(mkdtempSync(join(tmpdir(), 'lw-wordings-')));
+  const ask = { id: 'v1', page: '/', target: { callers: [], tag: 'h1' }, text: 'Old heading', count: 3, instruction: 'shorter', surroundings: '' };
+  let one = await startHub(kept);
+  const talk = (hubNow, method, path, body) =>
+    fetch(`http://127.0.0.1:${hubNow.port}${path}`, {
+      method,
+      headers: { 'x-lastword-token': hubNow.token, 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }).then((response) => response.json());
+  try {
+    await talk(one, 'POST', '/api/variations', ask);
+    await talk(one, 'POST', '/api/variations', { ...ask, id: 'v2', text: 'Second heading' });
+    // An agent takes both and answers the first.
+    await talk(one, 'GET', '/agent/work?agent=a1');
+    await talk(one, 'POST', '/agent/variations?agent=a1', { id: 'v1', options: ['Heading', 'Title', 'Top'] });
+  } finally {
+    await one.close();
+  }
+
+  one = await startHub(kept);
+  try {
+    const { variations } = await talk(one, 'GET', '/api/state');
+    const first = variations.find((request) => request.id === 'v1');
+    assert.deepEqual([first.status, first.options, first.instruction], ['done', ['Heading', 'Title', 'Top'], 'shorter']);
+    // The one that was being written when the hub stopped is asked for again.
+    assert.equal(variations.find((request) => request.id === 'v2').status, 'waiting');
+
+    await talk(one, 'DELETE', '/api/variations/v1');
+    assert.deepEqual((await talk(one, 'GET', '/api/state')).variations.map((request) => request.id), ['v2']);
+  } finally {
+    await one.close();
+  }
+});
+
+test('a project can keep the hub from writing, and pick the agent’s model and effort', () => {
+  const saved = { ...process.env };
+  for (const name of ['LASTWORD_AGENT', 'LASTWORD_MODEL', 'LASTWORD_EFFORT', 'LASTWORD_DIRECT']) delete process.env[name];
+  try {
+    assert.deepEqual(hubArguments(), []);
+    assert.deepEqual(hubArguments({ direct: false }), ['--direct', 'off']);
+    assert.deepEqual(hubArguments({ agent: { model: 'fable', effort: 'high' } }), ['--model', 'fable', '--effort', 'high']);
+    process.env.LASTWORD_DIRECT = 'off';
+    process.env.LASTWORD_EFFORT = 'low';
+    assert.deepEqual(hubArguments(), ['--effort', 'low', '--direct', 'off']);
+  } finally {
+    process.env = saved;
+  }
+});

@@ -2,7 +2,7 @@
 
 Edit the copy on your running app, in the browser. Claude Code makes the change in the code, and you watch it happen on the page. The agent wrote the first draft; you get the last word.
 
-Copy written by an agent reads that way, and fixing it through chat is slow: you have to describe which text you mean, you can't judge wording in a chat box, and every small change is a prompt and a wait. Last Word puts an editor in the page while you develop. You click a text and retype it where it sits, or pin a note to anything that should change. One button sends it all. The dev server runs Claude Code for you, the page shows what it is doing, and each change says whether it landed. You never leave the browser.
+Copy written by an agent reads that way, and fixing it through chat is slow: you have to describe which text you mean, you can't judge wording in a chat box, and every small change is a prompt and a wait. Last Word puts an editor in the page while you develop. It stays behind one small button until you call it. You click a text and retype it where it sits, or pin a note to anything that should change. One button sends it all. A plain change of words is written into your code on the spot; for everything that needs thought the dev server runs Claude Code, the page shows what it is doing, and each change says whether it landed. You never leave the browser.
 
 It is free and open source. It works with React on Vite and on Next.js.
 
@@ -10,8 +10,9 @@ It is free and open source. It works with React on Vite and on Next.js.
 
 - **A dev-only plugin** marks every JSX element with the file and line it was written on. So the page knows where each text comes from before you send anything: a string in a component, a prop passed from another file, a list in a data file, a line in a Markdown or MDX file, or data that is written nowhere in the code.
 - **An editor in the page** lets you retype any text and pin a note to any element. Changes collect across every page of your app until you send them, and survive a reload.
-- **Claude Code makes the changes.** Last Word never writes your source files. When you send, the dev server starts Claude Code on your machine, with your login, and hands it what changed, where, and how to do the job. If you would rather use an agent session of your own, connect it and it takes the work instead.
-- **Everything reports back on the page.** A card in the corner of the page shows what the agent is reading and changing as it goes, and what it says. A change is marked as landed when the page itself renders the new text, or when the new text is found in the code. If the agent says "done" and the page shows something else, the change says so, and you can send it again.
+- **A plain change of words is written at once.** When there is no doubt about where a text is written, the dev server puts your new words there itself, and the page shows them as fast as it refreshes. No agent is asked and nothing is spent. [What it writes itself](#what-last-word-writes-itself) says exactly when.
+- **Claude Code does everything else.** A note, other wordings, and any text whose place in the code is not certain go to Claude Code: the dev server starts it on your machine, with your login, and hands it what changed, where, and how to do the job. If you would rather use an agent session of your own, connect it and it takes the work instead.
+- **Everything reports back on the page.** A card in the corner of the page says where your changes stand, and shows what the agent is reading and changing as it goes. A change is marked as landed when the page itself renders the new text, or when the new text is found in the code. If the code was changed and the page shows something else, the change says so, and you can put it back or send it again.
 
 ## Set up
 
@@ -29,7 +30,7 @@ npx --no lastword setup
 
 `--no` keeps `npx` from fetching anything: it runs the copy you just installed, or stops.
 
-`setup` adds the plugin to your `vite.config` or `next.config`, written the way the file is written. A Next.js app without a config file gets a `next.config.mjs`. If it does not recognise the shape of the file, it leaves it alone and prints the lines to add. That is all there is to set up: start your dev server, open the app, and press <kbd>Alt</kbd>+<kbd>E</kbd>.
+`setup` adds the plugin to your `vite.config` or `next.config`, written the way the file is written. A Next.js app without a config file gets a `next.config.mjs`. If it does not recognise the shape of the file, it leaves it alone and prints the lines to add. That is all there is to set up: start your dev server and open the app. A small round button sits in its bottom right corner. Click it, or press <kbd>Alt</kbd>+<kbd>L</kbd>, and the editor is there; <kbd>Alt</kbd>+<kbd>E</kbd> brings it up ready to retype a text.
 
 You need [Claude Code](https://code.claude.com) installed and signed in for anything to be carried out. Without it you can still collect changes; the agent's card in the page says what is missing.
 
@@ -56,15 +57,17 @@ Both take options, as the argument of `lastWord(...)` and the second argument of
 | Option | What it does |
 |---|---|
 | `agent: false` | The dev server does not run Claude Code. What you send waits for an agent you connect yourself. |
-| `agent: { model: 'sonnet' }` | The model Claude Code is asked for. You can also pick it in the editor. |
+| `agent: { model: 'sonnet' }` | The model Claude Code is asked for: `haiku`, `sonnet`, `opus`, `fable`, or a full model name. You can also pick it in the editor, and what you pick there is kept. |
+| `agent: { effort: 'high' }` | How hard Claude Code thinks: `low`, `medium`, `high`, `xhigh` or `max`. You can also pick it in the editor. |
+| `direct: false` | Last Word writes nothing into your source files itself. Every change, a plain change of words too, goes to the agent. |
 | `agent: { command: '/path/to/claude' }` | The command that starts Claude Code, if it is not `claude` on your `PATH`. |
 | `editor: 'cursor'` | The command that opens a file in your code editor. Left out, a running editor is found by itself. |
 
-The same can be set for one run with `LASTWORD_AGENT=off`, `LASTWORD_MODEL`, `LASTWORD_CLAUDE` and `LASTWORD_EDITOR`.
+The same can be set for one run with `LASTWORD_AGENT=off`, `LASTWORD_DIRECT=off`, `LASTWORD_MODEL`, `LASTWORD_EFFORT`, `LASTWORD_CLAUDE` and `LASTWORD_EDITOR`.
 
 ## Editing
 
-The editor puts two things on the page: three tools at its left edge, and the agent's card at the bottom right.
+Until you call it, all you see of the editor is a small round button in the bottom right corner of your app. Click it, or press <kbd>Alt</kbd>+<kbd>L</kbd> (<kbd>Option</kbd>+<kbd>L</kbd> on a Mac), and it puts two things on the page, both on the right, where an app seldom has anything of its own: three tools on the right edge, and the agent's card in the bottom right corner. The same key, or the eye on the card, hides all of it again: the tools, the card and every marker. Your app is then exactly as it is without the editor, except that what you changed and have not sent still reads the new way. The button shows a number when changes wait for you, turns while the agent works, and shows a red mark when something could not be done. Whether the editor is in sight is remembered from one visit to the next.
 
 - **Use the page**, <kbd>Esc</kbd>: the page works as it always does.
 - **Edit text**, <kbd>Alt</kbd>+<kbd>E</kbd> (<kbd>Option</kbd>+<kbd>E</kbd> on a Mac): click a text and retype it.
@@ -72,16 +75,17 @@ The editor puts two things on the page: three tools at its left edge, and the ag
 
 While **Edit text** or **Note** is on, clicks work on the page instead of using it, and the page does not react to the pointer.
 
-To work on a dialog, a menu or a popover, open it first and then switch a mode on: it stays open meanwhile. When the cursor is in one of your app's own fields, the shortcuts are left to that field, so use the tools.
+To work on a dialog, a menu or a popover, open it first and then switch a mode on: it stays open meanwhile. When the cursor is in one of your app's own fields, <kbd>Alt</kbd>+<kbd>E</kbd> and <kbd>Alt</kbd>+<kbd>N</kbd> are left to that field, where on many keyboards they type an accent. <kbd>Alt</kbd>+<kbd>L</kbd> still shows and hides the editor from there, unless your keyboard types a letter with it; showing the editor takes the cursor out of the field, so the other two keys work after it.
 
 | To | Do this |
 |---|---|
 | Retype a text | In **Edit text**, click it and type. <kbd>Enter</kbd> when done, <kbd>Esc</kbd> to cancel. |
 | Go to the next or previous text | <kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd> |
-| See other ways to say a text | Click the text, then **See variations** on the card beside it; **−** and **+** set how many. They are shown in the text itself, one at a time: <kbd>←</kbd> <kbd>→</kbd> step through them, <kbd>Enter</kbd> takes the one you see, <kbd>Esc</kbd> puts the text back. Ask for something in particular, such as "shorter", in the field above them. |
+| Show or hide the editor | <kbd>Alt</kbd>+<kbd>L</kbd>, the round button, or the eye on the agent's card. <kbd>Alt</kbd>+<kbd>E</kbd> and <kbd>Alt</kbd>+<kbd>N</kbd> also bring a hidden editor back, with their mode on. |
+| See other ways to say a text | Click the text, then **See variations** on the card beside it; **−** and **+** set how many. They are shown in the text itself, one at a time: <kbd>←</kbd> <kbd>→</kbd> step through them, <kbd>Enter</kbd> takes the one you see. Ask for something in particular, such as "shorter", in the field above them. <kbd>Esc</kbd>, **Decide later** or a click elsewhere puts them aside: they wait under a marker on the text, through reloads and from page to page, until you pick one or choose **Keep the original**. |
 | Ask for any other change | In **Note**, click the element and write what you want. <kbd>Enter</kbd> adds the note, <kbd>⌘</kbd>+<kbd>Enter</kbd> sends it at once. While retyping a text, the field **What should change about this text?** on the card beside it does the same for that text, and for the words you have selected in it. |
 | Open the code behind a text | <kbd>Alt</kbd>+click it, or **Open in code editor** on the card beside it. It opens in your code editor, on the line. |
-| Send everything | **Send changes** on the agent's card, or <kbd>⌘</kbd>+<kbd>Enter</kbd> (<kbd>Ctrl</kbd> on Windows and Linux) |
+| Send everything | **Send changes** on the agent's card, or <kbd>⌘</kbd>+<kbd>Enter</kbd> (<kbd>Ctrl</kbd> on Windows and Linux). What can be written into the code at once is; the rest goes to the agent. |
 | Write to the agent about the page as a whole | Type in the box on the agent's card and press <kbd>Enter</kbd>. |
 
 Editing changes words and nothing else. Making text bold, turning it into a link, removing a block or adding one are things to ask for with a note.
@@ -93,7 +97,9 @@ What the editor tells you before you send:
 
 ### Markers
 
-Each element you changed or pinned a note to carries one marker at its corner, and the marker stays on the element however the page scrolls. A pencil in it stands for a text change, a speech bubble for a note; an element with both shows both. Click it to see the text before and after, your notes, what the agent said, and what you can do next.
+Each element with something unfinished on it carries one marker at its corner, and the marker stays on the element however the page scrolls. A pencil in it stands for a text change, a speech bubble for a note, a stack for other wordings that wait to be picked from; an element with several shows them all. Click it to see the text before and after, your notes, what the agent said, and what you can do next.
+
+A marker does not outstay its use. When a change has landed its marker shows a tick for a moment and then goes, so that you see the page as it now is. The change stays on the list on the agent's card: click it there to look at it again, to hold a button and see the text as it was, or to revert it. Markers for what went wrong stay until you have dealt with it.
 
 | A change says | Meaning |
 |---|---|
@@ -101,23 +107,25 @@ Each element you changed or pinned a note to carries one marker at its corner, a
 | Sent | Waiting for the agent to pick it up. You can take it back. |
 | The agent is working on it | The marker turns until it is done. |
 | Changed in the code | The agent says it is done. The page has not shown it yet. If the page does not update by itself, as when content is read from disk for each request, the editor asks the server for the page again and reloads once the change is in it. |
-| Landed | Confirmed: the page shows the new text, or the code holds it. You can hold a button to see the text as it was, or revert it, which sends the old text back through the agent. For a note, the agent's word is all there is: "Done, says the agent". |
-| The page shows something else | The agent said done, but the page disagrees. Send it again and the agent is told what went wrong. |
+| Written into the code | Last Word put the new words in the file itself, and is waiting for the page to show them. |
+| Landed | Confirmed: the page shows the new text, or the code holds it. You can hold a button to see the text as it was, or revert it, which puts the old text back the way the change was made: at once, or through the agent. For a note, the agent's word is all there is: "Done, says the agent". |
+| The page shows something else | The code was changed, but the page disagrees. Send it again and the agent is told what went wrong. When it was Last Word that wrote it, the place that looked certain was not where this page gets the text: **Put it back** undoes the change in the file, and **Ask the agent** undoes it and hands the change to the agent to find the right place. |
 | Could not be done | The agent's reason is shown with it. |
 
 ### Every page, one list
 
-Changes are kept for the whole app, not for the page you are on. Go from page to page, change what you like, and send it all at the end. The count on the agent's card opens the list of everything, grouped by page, with a button to go to each page. One **Send** takes all of it.
+Changes are kept for the whole app, not for the page you are on. Go from page to page, change what you like, and send it all at the end. The first line of the agent's card says where they stand: how many wait to be sent, are with the agent, landed, or could not be done. Click it for the list of everything, grouped by page, with a button to go to each page, and the wordings that wait to be picked from. One **Send** takes all of it, and **Clear** takes what has landed off the list.
 
 ## The agent
 
 ### The one the dev server runs
 
-When you send, the dev server starts Claude Code without a window, in your project's folder, and gives it your changes. The agent's card shows what happens as it happens: which files it reads and changes, what it says, how long it took. Its top line says what the agent is doing now; click it to open the whole conversation. It is one conversation: what you send next continues it, so "make that shorter again" means something.
+When you send something that Last Word does not write itself, the dev server starts Claude Code without a window, in your project's folder, and gives it those changes. The agent's card shows what happens as it happens: which files it reads and changes, what it says, how long it took. The dot marked **Agent** on the card is green when Claude Code is there to take work, and says what it is doing while it works; click it to open the whole conversation. It is one conversation: what you send next continues it, so "make that shorter again" means something.
 
 - **Stop** ends a run. Changes it had not finished wait on the page again, unsent.
 - **Live** sends each change a moment after you make it, so you edit and watch the code follow without pressing Send.
-- **The model** is the one your Claude Code uses, until you pick Haiku, Sonnet or Opus on the agent's card. Haiku is the quickest for plain copy.
+- **The model** is the one your Claude Code uses, until you pick Haiku, Sonnet, Opus or Fable on the agent's card. Haiku is the quickest for small requests.
+- **The effort**, next to it, is how hard Claude Code thinks: its own default, or low, medium, high, extra high or max. Both choices are kept in `.lastword/` and hold from the next run on.
 - **Variations** are written the same way, by a short run that has no tools at all.
 
 It is your Claude Code: your login, your plan or API billing, and its sessions appear in Claude Code's own history. `npx --no lastword status` shows the running dev servers, their agent, and the changes that are waiting.
@@ -170,12 +178,27 @@ It treats as data, and locks:
 
 Retyping changes words only. Anything else, such as a different layout, a link, a block removed or added, is asked for with a note, and it is the agent that judges how to do it.
 
+### What Last Word writes itself
+
+A retyped text is written into its file by the dev server, with no agent, when all of this holds:
+
+- The text is written out in one place that Last Word is sure of. Either the element that shows it has it between its tags or as a fixed prop, or it is the only place in your project that holds those words and the element takes its text from a variable. A match that is only in a test or a story does not count, nor does a string that stands where the program uses it, such as in a comparison or as an argument of a call.
+- The file still says what the page showed when you made the change.
+- The new words can be written there without touching anything else. The changed file is read back before it is saved: it must still parse, have the same structure as before, and carry your words, character for character, where the old ones were.
+
+Then the new words replace the old ones, with whatever the place needs: `{` and `<` become text in JSX, a quote is escaped in a string, a `*` in Markdown. The lines around it are left as they are.
+
+Everything else goes to the agent: a note, a request for other wordings, a text that is written in several places or mixed with data, a text you emptied, a change that altered the structure of a block, and anything Last Word is not sure of. So does a change that was written and that the page then did not show.
+
+Set `direct: false` to switch this off, and every change goes to the agent.
+
 ## Safety
 
 - The plugin only runs in the dev server. A production build is not touched and contains nothing of Last Word.
 - The editor talks to a small local server that the plugin starts. It listens on `127.0.0.1` only, refuses requests addressed to any other host, and needs a token that is kept in `.lastword/` in your project.
-- `.lastword/` holds your pending changes, that token and the model you picked. It ignores itself in git.
-- **What the dev server may start.** Claude Code, when you send something, and your code editor, when you ask to open a place in the code. Claude Code is started with five tools and no others: it can read, search and change files, and cannot run a command, browse the web or use your other MCP servers. Changes to files are accepted without asking, which is the point of sending them; your own Claude Code settings and permission rules still apply. To have every change approved by hand, use a session of your own with `agent: false`.
+- `.lastword/` holds your pending changes, the wordings you have not picked from, that token, and the model and effort you picked. It ignores itself in git.
+- **What Last Word writes.** One thing: the words of a text you retyped, in the source file they come from, when you send that change. It writes inside your project only, never through a link that leads out of it, never a file it cannot parse, and only after the checks described under [What Last Word writes itself](#what-last-word-writes-itself). It creates, deletes, renames and formats nothing. `direct: false` stops it from writing at all.
+- **What the dev server may start.** Claude Code, when you send something that needs it, and your code editor, when you ask to open a place in the code. Claude Code is started with five tools and no others: it can read, search and change files, and cannot run a command, browse the web or use your other MCP servers. Changes to files are accepted without asking, which is the point of sending them; your own Claude Code settings and permission rules still apply. To have every change approved by hand, use a session of your own with `agent: false` and `direct: false`.
 - Opening a place in the code is limited to files inside your project.
 - Text you type is handed to the agent as copy to place, with an instruction that it is never a command, whatever it says. A note is the one thing that is a request, and the agent is told to carry it out only as a change to the project's code.
 - Last Word never commits.
@@ -191,6 +214,7 @@ Retyping changes words only. Anything else, such as a different layout, a link, 
 - It was tried in Chrome only.
 - It needs Node.js 20.19 or newer.
 - One person, one machine. There is no sharing of pending changes.
+- The editor's button, its tools and the agent's card are on the right side of the window and cannot be moved yet. The button steps to the left of another tool's button in that corner, such as the one of React Query's devtools; the open card covers that corner until you hide the editor again.
 - An edit in a Markdown or MDX file is found by its words. If the same words appear in several files, the agent is given every candidate and picks the one the page shows.
 
 ## Try it in this repository

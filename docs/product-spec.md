@@ -26,11 +26,12 @@ This product knows where every text comes from before you send. Everything that 
 ## Principles
 
 1. **You decide the words.** The tool proposes wording only when you ask, and nothing it proposes reaches the code until you pick it and send.
-2. **You watch the page, not the chat.** Everything you need to know about an edit is shown on the element you edited, and what the agent is doing is shown in the page as it happens. You never have to go to a terminal.
+2. **You watch the page, not the chat.** Everything you need to know about an edit is shown on the element you edited while it is unfinished, and what the agent is doing is shown in the page as it happens. Once a change has landed the page is left clean, so what you look at is your app. You never have to go to a terminal.
 3. **Nothing to connect.** The dev server runs the Claude Code you already have for what you send. An agent session of your own can connect instead, and then takes the work.
-4. **Every change goes through the agent.** The tool never writes source files.
+4. **What is certain is done at once; what needs judgement goes to the agent.** A retyped text whose place in the code is beyond doubt is written there by the tool itself. Everything else, and anything it is not sure of, is the agent's.
 5. **It teaches the agent.** It ships its own instructions, so any agent that connects does the job properly.
 6. **Free and open source, built to the standard of a paid product.**
+7. **Out of the way until called.** It is a dev dependency in someone's app. Until they ask for it, it shows one small button and changes nothing about how the app looks or behaves.
 
 ## Core features
 
@@ -59,35 +60,40 @@ Suggestions follow these rules:
 
 - They are shown in the text itself, one at a time, and you step through them, so you judge each where it will sit.
 - The one you keep becomes an ordinary pending edit, which you can still retype.
+- Until you keep one or turn them all down they wait on the text, through reloads and from page to page. Closing their card loses nothing.
 - Nothing changes in the code until you send.
 - They are written from the surrounding page and your instruction. There is no learned voice and no voice guide.
 
 ### Batch and send
 
 - Edits and notes collect into one batch, across every page of the app. The batch is listed by page.
-- One Send button hands the batch to the agent. You do not leave the browser.
+- One Send button sends the batch. A retyped text whose place in the code is certain is written there at once; the rest is handed to the agent. You do not leave the browser.
 - A live mode sends each change as soon as you have made it.
 - You can write to the agent about the page as a whole, from the page, and read its answer there.
 
 ### Status on every element
 
-- Each element you changed or pinned a note to carries one marker, which says whether it holds a text change, a note or both, and how far along they are: pending, sent, being worked on, landed or could not be done.
+- Each element with something unfinished on it carries one marker, which says whether it holds a text change, a note, wordings to pick from, or several of these, and how far along they are: pending, sent, being worked on, landed or could not be done.
+- A marker for a change that has landed says so for a moment and then goes. Landed changes stay on the list, where they can be looked at again, reverted or cleared.
+- The whole editor, markers included, hides behind one small button and one key, and starts hidden.
 - The marker belongs to its element: it stays on it however the page or a panel inside it scrolls.
 - The page shows the new version as soon as it lands in the code.
 - The tool compares the reloaded page with what you typed and flags any edit that does not match.
 - When the agent could not apply an edit, the reason is shown on the element.
 - Each marker has a before and after view.
-- Each landed edit has a Revert, which sends the old text back through the agent like any other edit.
+- Each landed edit has a Revert, which puts the old text back the way the change was made: at once when the place is certain, through the agent otherwise.
 
 ### What the agent is doing
 
-- A card in the corner of the page shows the run as it happens: which files are read and changed, what the agent says, how long it took.
+- A card in the corner of the page leads with where the changes stand: how many wait to be sent, are with the agent, landed, or could not be done.
+- The same card shows the agent's run as it happens: which files are read and changed, what the agent says, how long it took.
+- The model, and how hard it thinks, are picked on the card.
 - A run can be stopped from there. What it had not finished waits on the page again.
 - It is one conversation, so what you send next can refer to what came before.
 
 ### Agent connection
 
-- The dev server starts Claude Code for each batch, without a window, in the project's folder, with the person's own login. It gives it the tools to read, search and change files, and no others.
+- The dev server starts Claude Code for what a batch leaves to the agent, without a window, in the project's folder, with the person's own login. It gives it the tools to read, search and change files, and no others.
 - The tool also runs an MCP server, for a person who wants a session of their own to do the work. While such a session is listening, the dev server leaves the work to it.
 - For each edit the agent receives the old text, the new text, the kind of edit, the source file and line, which part is data, and the reach.
 - The instructions it ships tell the agent how to apply an edit and how to report the result for each one.
@@ -113,7 +119,7 @@ Ruled out in the interview:
 
 - **No unprompted AI.** No one-click improve, no rewriting of other texts to match the one you edited, no flagging of text that reads as AI-written.
 - **No learned voice.** Suggestions do not learn from your edits and do not follow a voice guide.
-- **No direct writes.** The tool does not edit source files itself, even for a plain string.
+- **No writing of code beyond the words of a text.** The tool puts a retyped text into the file it comes from when the place is certain, and that is all it ever writes. It makes no other change to a source file, and none at all when it is in doubt.
 - **No style or layout editing.** Spacing, colors and layout stay with other tools.
 - **No formatting and no editing of blocks by hand.** Bold, italics, links, and deleting or adding a block were in the first working version and were taken out after trying it. Retyping changes words; the rest is asked for with a note.
 - **No model of its own.** It runs the Claude Code the person already has. It has no API key, no account and no hosted service.
@@ -177,3 +183,16 @@ On 13 December 2026 the person this is built for tried a working version on a re
 - **Changed:** the tool had no agent of its own and needed an MCP server set up and a terminal session told to watch. Now the dev server runs Claude Code itself, and the terminal session is the option.
 - **Changed:** the agent's work was only visible in its terminal. Now it is shown in the page, with a place to write to the agent and a live mode that sends each change as it is made.
 - **Changed:** the editor's look. Purple accents gave way to black on white with one blue for what is selected. The bar across the bottom gave way to what design tools have: a few tools at the left edge, a card of things to do beside the text that is selected, and the conversation with the agent in a card at the bottom right, with the place to write to it always there.
+
+## What the second trial changed
+
+Later the same day, after a longer session with it:
+
+- **Changed:** "every change goes through the agent" gave way. Waiting for an agent to replace one string with another, when the tool already knew the file and the place, was the slowest part of a copy pass. The tool now writes such a change itself and keeps the agent for what is not deterministic: notes, other wordings, and texts whose place is not certain. This was an anti-feature in the first spec; the rule that replaces it is that the tool writes only the words of a text, only where it is sure, and checks the file it is about to save.
+- **Changed:** the editor was on the page from the start. In an app that someone works in all day it has to be invisible until wanted, the way the devtools of other libraries are: one small button, one key to show and hide everything.
+- **Changed:** markers stayed on everything that had ever been changed, and so the page never looked like the app again. A marker is now for what is unfinished; a landed change says so for a moment and leaves the page clean.
+- **Changed:** other wordings were lost when their card closed. They are now kept, on the text and on the list, until one is picked or all are turned down.
+- **Changed:** the card led with the state of the agent ("Claude Code ready"), which is rarely what one wants to know. It now leads with the state of the changes, and how to be done with them.
+- **Changed:** the tools were on the left edge, which in a real app is where the navigation is. They are now on the right edge, over the agent's card, and the editor's button steps aside for another tool's button in its corner.
+- **Changed:** the key that shows and hides the editor works wherever the caret is, an app's own field included: the app this was tried in puts the caret in a field on its first page.
+- **In:** picking the model, Fable included, and how hard it thinks.

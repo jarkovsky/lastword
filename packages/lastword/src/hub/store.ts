@@ -1,7 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { foldTypography } from '../core/markdown.js';
 import { ProjectIndex, normalizeText } from '../core/project.js';
+import { placeFor, writeDirect } from './direct.js';
 import {
   type AgentActivity,
   type AgentPresence,
@@ -17,10 +19,21 @@ import {
 const AGENT_TIMEOUT_MS = 15_000;
 const MAX_FINISHED_EDITS = 200;
 const MAX_ACTIVITY = 60;
+const MAX_VARIATIONS = 40;
 const KINDS = new Set<Edit['kind']>(['text', 'block', 'note']);
 
 interface Persisted {
   edits: Edit[];
+  /** Other wordings that were asked for and not yet picked from or turned down. */
+  variations?: VariationRequest[];
+}
+
+export interface StoreOptions {
+  /**
+   * Lets the store write a retyped text into its source file by itself when the place
+   * is known beyond doubt. Left out, every change waits for an agent.
+   */
+  direct?: boolean;
 }
 
 /**
@@ -40,6 +53,8 @@ export class Store extends EventEmitter {
   private waiting = new Set<string>();
   /** Bridges that wake their agent when edits are sent: what is sent is left for them. */
   private wakers = new Set<string>();
+  /** Where each edit was written that the store put into the code by itself. */
+  private wrote = new Map<string, string>();
   /** Which agent has each edit or variation request in hand. */
   private taken = new Map<string, string>();
   /** The agent the hub runs by itself, when it has one. */
@@ -49,7 +64,10 @@ export class Store extends EventEmitter {
   private saveTimer: NodeJS.Timeout | null = null;
   private readonly file: string;
 
-  constructor(readonly root: string) {
+  constructor(
+    readonly root: string,
+    private readonly options: StoreOptions = {},
+  ) {
     super();
     this.setMaxListeners(0);
     this.index = new ProjectIndex(root);
@@ -73,6 +91,12 @@ export class Store extends EventEmitter {
         // What the code held when the edit was sent went with the last hub. Counted again,
         // the agent's report can still be checked against the code.
         if (edit.status === 'sent') this.countForCheck(edit);
+      }
+      for (const request of saved.variations ?? []) {
+        if (!request?.id || !request.text) continue;
+        // Whoever was writing them is gone with the last hub: they are asked for again.
+        if (request.status === 'working') request.status = 'waiting';
+        this.variations.set(request.id, request);
       }
     } catch {
       // No saved state yet.
@@ -105,7 +129,7 @@ export class Store extends EventEmitter {
 
   /** Says how the hub's own agent is doing. */
   setOwn(own: Partial<OwnAgent>): void {
-    const next = { enabled: true, running: false, model: '', ...this.own, ...own };
+    const next = { enabled: true, running: false, model: '', effort: '', ...this.own, ...own };
     if (JSON.stringify(next) === JSON.stringify(this.own)) return;
     this.own = next;
     this.emit('change');
@@ -154,6 +178,7 @@ export class Store extends EventEmitter {
       result: undefined,
       previous: undefined,
       confirmedBy: undefined,
+      direct: undefined,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
@@ -195,25 +220,81 @@ export class Store extends EventEmitter {
     return edit;
   }
 
-  /** Hands pending edits to the agent. Returns how many were sent. */
+  /**
+   * Sends edits on their way. A retyped text whose place in the code is certain is written
+   * there at once, when the store may do that; everything else is handed to the agent.
+   * Returns how many were sent.
+   */
   send(ids?: string[]): number {
     let count = 0;
+    const certain: Edit[] = [];
     for (const edit of this.edits.values()) {
       if (edit.status !== 'pending' && edit.status !== 'failed' && edit.status !== 'mismatch') continue;
       if (ids && !ids.includes(edit.id)) continue;
-      // An agent that tries again should know what went wrong the first time.
-      edit.previous = edit.status === 'pending' ? undefined : edit.result;
-      edit.status = 'sent';
-      edit.result = undefined;
-      edit.confirmedBy = undefined;
-      edit.updatedAt = Date.now();
-      this.countForCheck(edit);
-      // A message about the page is part of the conversation the person follows.
-      if (edit.kind === 'note' && edit.target.tag === PAGE_TAG) this.log('person', edit.note ?? '');
       count++;
+      // An edit that did not hold the first time needs someone who can look around: the agent.
+      if (this.options.direct && edit.status === 'pending' && edit.kind === 'text') {
+        certain.push(edit);
+        continue;
+      }
+      if (edit.direct && edit.status === 'mismatch') this.takeBack(edit);
+      this.handOver(edit);
     }
+    if (certain.length) this.writeAll(certain);
     if (count) this.changed();
     return count;
+  }
+
+  /**
+   * Undoes what was written for an edit that the page never showed, before an agent
+   * looks for the place the page really gets the text from.
+   */
+  private takeBack(edit: Edit): void {
+    const place = this.wrote.get(edit.id) ?? 'the code';
+    this.index.refresh(true);
+    const back = writeDirect(this.index, { ...edit, before: edit.after, after: edit.before });
+    this.wrote.delete(edit.id);
+    edit.result = back.written
+      ? `Last Word wrote this into ${place} by itself, but the page did not change, so that was put back. The page gets this text from somewhere else.`
+      : `Last Word wrote this into ${place} by itself, but the page did not change. The new text is still there, and the page gets its text from somewhere else.`;
+  }
+
+  private handOver(edit: Edit): void {
+    // An agent that tries again should know what went wrong the first time.
+    edit.previous = edit.status === 'pending' ? undefined : edit.result;
+    edit.status = 'sent';
+    edit.result = undefined;
+    edit.confirmedBy = undefined;
+    edit.direct = undefined;
+    edit.updatedAt = Date.now();
+    this.countForCheck(edit);
+    // A message about the page is part of the conversation the person follows.
+    if (edit.kind === 'note' && edit.target.tag === PAGE_TAG) this.log('person', edit.note ?? '');
+  }
+
+  /** Writes each text into its file, last place in a file first, so the places before it stay where the page said. */
+  private writeAll(edits: Edit[]): void {
+    this.index.refresh(true);
+    const placed = edits.map((edit) => {
+      const place = placeFor(this.index, edit);
+      return { edit, file: 'source' in place ? place.source.file : '', start: 'source' in place ? place.source.start : -1 };
+    });
+    placed.sort((a, b) => (a.file === b.file ? b.start - a.start : a.file < b.file ? -1 : 1));
+    for (const { edit, start } of placed) {
+      const done = start === -1 ? null : writeDirect(this.index, edit);
+      if (!done?.written) {
+        this.handOver(edit);
+        continue;
+      }
+      this.wrote.set(edit.id, `${done.file}, line ${done.line}`);
+      edit.status = 'landed';
+      edit.confirmedBy = 'source';
+      edit.direct = true;
+      edit.result = undefined;
+      edit.previous = undefined;
+      edit.updatedAt = Date.now();
+      this.countsAtSend.delete(edit.id);
+    }
   }
 
   /**
@@ -224,7 +305,9 @@ export class Store extends EventEmitter {
   observe(id: string, shows: string, unchanged = false): void {
     const edit = this.edits.get(id);
     if (!edit || (edit.status !== 'applied' && edit.status !== 'landed' && edit.status !== 'working')) return;
-    const matches = !unchanged && normalizeText(shows) === normalizeText(edit.after);
+    // A Markdown renderer may curl the quotes it is given: the page then shows the new text in its own typography.
+    const reads = (text: string): string => foldTypography(normalizeText(text));
+    const matches = !unchanged && reads(shows) === reads(edit.after);
     if (matches) {
       if (edit.status === 'landed' && edit.confirmedBy === 'page') return;
       edit.status = 'landed';
@@ -234,9 +317,8 @@ export class Store extends EventEmitter {
     } else {
       edit.status = 'mismatch';
       const same = unchanged || normalizeText(shows) === normalizeText(edit.before);
-      edit.result = same
-        ? 'The agent reported this as done, but the page did not change.'
-        : `The agent reported this as done, but the page shows "${shows}".`;
+      const done = edit.direct ? 'This was written into the code' : 'The agent reported this as done';
+      edit.result = same ? `${done}, but the page did not change.` : `${done}, but the page shows "${shows}".`;
     }
     edit.updatedAt = Date.now();
     this.changed();
@@ -259,6 +341,7 @@ export class Store extends EventEmitter {
       result: undefined,
       previous: undefined,
       confirmedBy: undefined,
+      direct: undefined,
       reverts: edit.id,
       createdAt: now,
       updatedAt: now,
@@ -272,6 +355,13 @@ export class Store extends EventEmitter {
   saveVariation(request: VariationRequest): VariationRequest {
     const saved: VariationRequest = { ...request, status: 'waiting', options: [], createdAt: Date.now() };
     this.variations.set(saved.id, saved);
+    // They are kept until the person picks one or turns them down. The oldest give way to new ones.
+    const kept = [...this.variations.values()].sort((a, b) => a.createdAt - b.createdAt);
+    for (const old of kept.slice(0, Math.max(0, kept.length - MAX_VARIATIONS))) {
+      if (old.status === 'working') continue;
+      this.variations.delete(old.id);
+      this.taken.delete(old.id);
+    }
     this.changed();
     return saved;
   }
@@ -546,7 +636,7 @@ export class Store extends EventEmitter {
   }
 
   save(): void {
-    const data: Persisted = { edits: [...this.edits.values()] };
+    const data: Persisted = { edits: [...this.edits.values()], variations: [...this.variations.values()] };
     const temporary = `${this.file}.tmp`;
     try {
       writeFileSync(temporary, JSON.stringify(data, null, 2));

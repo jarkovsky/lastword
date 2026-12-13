@@ -1,0 +1,71 @@
+import { lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
+import type { ProjectIndex } from '../core/project.js';
+import { rewriteText } from '../core/write.js';
+import type { Edit, SourceRange } from '../shared/protocol.js';
+
+/**
+ * Writes a retyped text straight into the file it comes from, when there is no
+ * doubt about where that is. This is the one place where Last Word changes a
+ * source file by itself; everything it is not sure of goes to an agent instead.
+ */
+export type Written = { written: true; file: string; line: number } | { written: false; why: string };
+
+/** Files that repeat a page's words without being where the page gets them. */
+const NOT_THE_SOURCE = /(^|\/)(__tests__|__mocks__|__snapshots__|tests?|e2e|cypress|playwright|fixtures|stories)\/|\.(test|spec|stories|story|cy|e2e)\.[cm]?[jt]sx?$/;
+
+const skip = (why: string): Written => ({ written: false, why });
+
+/** Where a text edit would be written, or why it is left to an agent. */
+export function placeFor(index: ProjectIndex, edit: Edit): { source: SourceRange; guessed: boolean } | { why: string } {
+  if (edit.kind !== 'text') return { why: 'only a retyped text is written directly' };
+  if (!edit.after.trim()) return { why: 'the text was emptied' };
+  const found = index.resolve({ text: edit.before, parent: edit.target.parent, callers: edit.target.callers });
+  if (found.kind !== 'literal') return { why: `the text is not written in one known place (${found.kind})` };
+
+  const parent = edit.target.parent ? index.element(edit.target.parent) : null;
+  // The page's element and the one the code has at that place must be the same kind of element.
+  if (parent && /^[a-z][a-z0-9]*$/.test(parent.tag) && parent.tag !== edit.target.tag) {
+    return { why: 'the code has moved on since the page was rendered' };
+  }
+  if (found.confidence === 'exact') return { source: found.source, guessed: false };
+
+  // Found by its words alone: the one place in the project that holds them.
+  if (NOT_THE_SOURCE.test(found.source.file)) return { why: 'the only match is in a test or a story' };
+  // An element whose text is all written out, none of it matching, did not get this text from a variable.
+  if (parent && !parent.children.some((child) => child.kind === 'expression')) {
+    return { why: 'the element that shows the text does not take it from elsewhere' };
+  }
+  return { source: found.source, guessed: true };
+}
+
+/**
+ * Writes one edit. The index must have been refreshed since the files last changed;
+ * it is refreshed again here after a write, so that the next edit sees this one.
+ */
+export function writeDirect(index: ProjectIndex, edit: Edit): Written {
+  try {
+    const place = placeFor(index, edit);
+    if ('why' in place) return skip(place.why);
+    const { source, guessed } = place;
+
+    const root = realpathSync(index.root);
+    const path = join(index.root, source.file);
+    if (!lstatSync(path).isFile()) return skip('not a plain file');
+    const real = realpathSync(path);
+    if (!real.startsWith(root + sep)) return skip('the file is outside the project');
+
+    const bytes = readFileSync(real);
+    const code = bytes.toString('utf8');
+    // A file in another encoding would not come back the same.
+    if (!Buffer.from(code, 'utf8').equals(bytes)) return skip('the file is not UTF-8');
+
+    const result = rewriteText(code, source.file, source, edit.before, edit.after, guessed);
+    if (!result.ok) return skip(result.why);
+    writeFileSync(real, result.code);
+    index.refresh(true);
+    return { written: true, file: source.file, line: source.line };
+  } catch (error) {
+    return skip(`the file could not be changed: ${String(error)}`);
+  }
+}

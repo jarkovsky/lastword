@@ -18,7 +18,8 @@ const { skip, edits, recorded, plan, open, tidy, read } = demo;
 const TIMEOUT = 120_000;
 const HEADING = 'Revolutionize the way you get paid';
 
-before(() => demo.start((port) => ['node_modules/next/dist/bin/next', 'dev', '--port', String(port)]), { timeout: 150_000 });
+// Every change here is for the agent, which a stand-in plays. `everyday.test.js` covers what the hub writes by itself.
+before(() => demo.start((port) => ['node_modules/next/dist/bin/next', 'dev', '--port', String(port)], '', { LASTWORD_DIRECT: 'off' }), { timeout: 150_000 });
 after(() => demo.stop());
 
 /** Marks the page, so that a later look tells whether it was loaded again. */

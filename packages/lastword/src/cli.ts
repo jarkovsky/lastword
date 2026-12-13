@@ -144,7 +144,7 @@ async function setup(): Promise<void> {
   const own = flag('mcp') || flag('channel');
   let config: { mcpServers?: Record<string, unknown> } = {};
   if (!own) {
-    steps.push('Start your dev server and open the app. "Edit text" (Alt+E, Option+E on a Mac) retypes any text; "Note" (Alt+N) pins a request to anything.');
+    steps.push('Start your dev server and open the app. The round button in its bottom right corner, or Alt+L (Option+L on a Mac), shows the editor and hides it again. "Edit text" (Alt+E) retypes any text; "Note" (Alt+N) pins a request to anything.');
     steps.push('Press Send. The dev server runs Claude Code for you, and the page shows what it does. This needs Claude Code installed and signed in.');
     steps.push('To have a Claude Code session of your own take the edits instead, run this again with --mcp.');
     say('\nNext:');
@@ -174,7 +174,7 @@ async function setup(): Promise<void> {
     }
   }
 
-  steps.push('Start your dev server and open the app. "Edit text" (Alt+E, Option+E on a Mac) retypes any text; "Note" (Alt+N) pins a request to anything.');
+  steps.push('Start your dev server and open the app. The round button in its bottom right corner, or Alt+L (Option+L on a Mac), shows the editor and hides it again. "Edit text" (Alt+E) retypes any text; "Note" (Alt+N) pins a request to anything.');
   const where = agentDir === project ? 'this folder' : agentDir;
   // Claude Code starts on "Continue without using this MCP server": say which choice is the right one.
   const approve = 'When it asks about the lastword server, choose "Use this MCP server".';

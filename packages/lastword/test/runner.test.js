@@ -112,13 +112,17 @@ test('what the person sends is made in the code by the agent the hub runs, and t
   assert.ok(run.prompt.indexOf('"to": "New words"') > run.prompt.indexOf(DATA_NOTICE));
 });
 
-test('the next batch goes on in the same conversation, with the model the person chose', async () => {
+test('the next batch goes on in the same conversation, with the model and the effort the person chose', async () => {
   plan({ mode: 'apply' });
-  assert.equal((await call('POST', '/api/agent/model', { model: 'haiku' })).agent.own.model, 'haiku');
+  assert.equal((await call('POST', '/api/agent/settings', { model: 'haiku' })).agent.own.model, 'haiku');
   // A name that could not be a model is not passed on to a command line.
-  assert.equal((await call('POST', '/api/agent/model', { model: 'x; rm -rf' })).agent.own.model, '');
-  await call('POST', '/api/agent/model', { model: 'haiku' });
-  assert.deepEqual(JSON.parse(readFileSync(join(root, '.lastword/settings.json'), 'utf8')), { model: 'haiku' });
+  assert.equal((await call('POST', '/api/agent/settings', { model: 'x; rm -rf' })).agent.own.model, '');
+  await call('POST', '/api/agent/settings', { model: 'fable' });
+  // Effort is one of the levels Claude Code knows, or left to it. Setting one leaves the other as it was.
+  assert.equal((await call('POST', '/api/agent/settings', { effort: 'enormous' })).agent.own.effort, '');
+  const own = (await call('POST', '/api/agent/settings', { effort: 'xhigh' })).agent.own;
+  assert.deepEqual([own.model, own.effort], ['fable', 'xhigh']);
+  assert.deepEqual(JSON.parse(readFileSync(join(root, '.lastword/settings.json'), 'utf8')), { model: 'fable', effort: 'xhigh' });
 
   await call('POST', '/api/edits', edit('r2', 'New words', 'Newer words'));
   await call('POST', '/api/send', {});
@@ -126,7 +130,8 @@ test('the next batch goes on in the same conversation, with the model the person
   assert.match(source(), /<h1>Newer words<\/h1>/);
   const run = runs().at(-1);
   assert.equal(run.args[run.args.indexOf('--resume') + 1], 'stand-in-session');
-  assert.equal(run.args[run.args.indexOf('--model') + 1], 'haiku');
+  assert.equal(run.args[run.args.indexOf('--model') + 1], 'fable');
+  assert.equal(run.args[run.args.indexOf('--effort') + 1], 'xhigh');
   assert.match(run.prompt, /^The person sent more from Last Word\./);
 });
 

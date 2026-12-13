@@ -94,6 +94,13 @@ export interface SessionHooks {
 /** Statuses in which an edit can still be retyped or thrown away without asking the agent. */
 const REPLACEABLE = new Set<Edit['status']>(['pending', 'sent', 'failed', 'mismatch']);
 const SHOWN = new Set<Edit['status']>(['pending', 'sent', 'working', 'applied']);
+/**
+ * Whether the code is said to hold an edit while this page has yet to show it by itself:
+ * an agent reported it done, or Last Word wrote it into the file. Either way the page is
+ * the proof, and the edit is watched until the framework renders the new text.
+ */
+const unproven = (edit: Edit | undefined): boolean =>
+  !!edit && (edit.status === 'applied' || (edit.status === 'landed' && !!edit.direct && edit.confirmedBy === 'source'));
 /** How long the page waits for a code change to show after the agent reports it. */
 const APPLIED_GRACE_MS = 8000;
 /** How long the page is given to change by itself before the server is asked what it sends now. */
@@ -193,7 +200,7 @@ export class Session {
     }
     edits.sort((a, b) => a.createdAt - b.createdAt);
     for (const edit of edits) {
-      if (edit.status === 'applied') {
+      if (unproven(edit)) {
         if (!this.appliedSince.has(edit.id)) this.appliedSince.set(edit.id, now);
       } else {
         this.appliedSince.delete(edit.id);
@@ -854,18 +861,20 @@ export class Session {
   // ---- Sending and undoing ----
 
   /** Sends what is waiting on every page, or only the edits named. */
-  async send(only?: string[]): Promise<void> {
+  /** Sends what waits. Returns how many of those changes are left for an agent: the rest is in the code already. */
+  async send(only?: string[]): Promise<number> {
     if (this.active) this.commit();
     // Edits made a moment ago may still be on their way to the hub.
     while (this.tasks.size) await Promise.allSettled([...this.tasks]);
     const pending = this.state.edits.filter((edit) => edit.status === 'pending' && (!only || only.includes(edit.id)));
-    if (!pending.length) return;
+    if (!pending.length) return 0;
     for (const edit of pending) this.putEdit({ ...edit, status: 'sent', updatedAt: Date.now() });
     this.hooks.changed();
     try {
-      await this.api.send(pending.map((edit) => edit.id));
+      return (await this.api.send(pending.map((edit) => edit.id))).handed ?? pending.length;
     } catch {
       this.hooks.notify('Could not send. Is the dev server still running?');
+      return 0;
     }
   }
 
@@ -919,15 +928,28 @@ export class Session {
   }
 
   cancelVariations(id: string): void {
+    this.state = { ...this.state, variations: this.state.variations.filter((request) => request.id !== id) };
     void this.api.cancelVariations(id).catch(() => undefined);
+  }
+
+  /** The text other wordings were asked for, when this page still shows it. */
+  textFor(request: VariationRequest): Text | null {
+    if (request.page !== this.page) return null;
+    const words = normalize(request.text);
+    const probe = { id: request.id, kind: 'text', page: request.page, target: request.target, before: request.text, after: request.text } as Edit;
+    for (const element of this.elementsFor(probe).elements) {
+      for (const node of directTextNodes(element)) if (normalize(this.truthOf(node)) === words) return node;
+    }
+    return null;
   }
 
   stopAgent(): void {
     void this.api.stopAgent().catch(() => this.hooks.notify('Could not reach the dev server.'));
   }
 
-  setModel(model: string): void {
-    void this.api.setModel(model).catch(() => this.hooks.notify('Could not reach the dev server.'));
+  /** Picks the model the dev server's Claude Code is asked for, how hard it thinks, or both. */
+  setAgent(choice: { model?: string; effort?: string }): void {
+    void this.api.setAgent(choice).catch(() => this.hooks.notify('Could not reach the dev server.'));
   }
 
   // ---- Keeping the page in step ----
@@ -1109,7 +1131,7 @@ export class Session {
 
   /** True once the agent has said "done" for long enough that the page should have caught up. */
   private overdue(edit: Edit): boolean {
-    if (edit.status !== 'applied') return false;
+    if (!unproven(edit)) return false;
     const since = this.appliedSince.get(edit.id) ?? Date.now();
     const waited = Date.now() - since;
     if (waited < PEEK_AFTER_MS) {
@@ -1147,7 +1169,7 @@ export class Session {
         const fresh = new DOMParser().parseFromString(await response.text(), 'text/html');
         const reloaded = reloadedFor();
         for (const edit of this.pageEdits()) {
-          if (edit.status === 'applied' && !reloaded.has(edit.id) && this.serverShows(edit, fresh)) this.behind.add(edit.id);
+          if (unproven(edit) && !reloaded.has(edit.id) && this.serverShows(edit, fresh)) this.behind.add(edit.id);
         }
       })
       .catch(() => undefined)
@@ -1191,12 +1213,12 @@ export class Session {
   /** Loads the page again, once for each edit, because the server has what this page does not show. */
   private catchUp(): boolean {
     const reloaded = reloadedFor();
-    const waiting = [...this.behind].filter((id) => !reloaded.has(id) && this.edit(id)?.status === 'applied');
+    const waiting = [...this.behind].filter((id) => !reloaded.has(id) && unproven(this.edit(id)));
     this.behind.clear();
     if (!waiting.length) return false;
     try {
       // Every edit that is waiting on this page is covered by the one reload.
-      for (const edit of this.pageEdits()) if (edit.status === 'applied') reloaded.add(edit.id);
+      for (const edit of this.pageEdits()) if (unproven(edit)) reloaded.add(edit.id);
       sessionStorage.setItem(RELOADED_KEY, JSON.stringify([...reloaded].slice(-200)));
     } catch {
       // Without a place to remember it, a reload could repeat for ever. Leave the page as it is.
@@ -1211,17 +1233,17 @@ export class Session {
       this.release(edit.id, true);
       return;
     }
-    if (SHOWN.has(edit.status)) {
+    if (SHOWN.has(edit.status) || unproven(edit)) {
       const shown = this.applyText(edit);
       void this.widen(edit);
       if (edit.status === 'pending' || edit.status === 'sent') return;
-      // An agent has it or says it is done. A text that reads the new way by itself is the proof.
+      // An agent has it, or the code is said to hold it. A text that reads the new way by itself is the proof.
       const after = normalize(edit.after);
       for (const node of this.locate(edit)) {
         if (!this.overrides.has(node) && normalize(node.data) === after) this.report(edit.id, node.data);
       }
       if (shown > 0 && this.overdue(edit)) {
-        // The agent said it is done, but the framework never rendered the new text.
+        // The code is said to hold it, but the framework never rendered the new text.
         this.release(edit.id, true);
         this.report(edit.id, edit.before);
       }

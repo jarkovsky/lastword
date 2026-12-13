@@ -94,6 +94,8 @@ export interface Edit {
    * rendered it, or (for a note, which nothing can check) the agent said so.
    */
   confirmedBy?: 'source' | 'page' | 'agent';
+  /** True when Last Word wrote the new text into the file itself, and no agent was asked. */
+  direct?: boolean;
   /** For a revert, the edit it undoes. */
   reverts?: string;
   createdAt: number;
@@ -130,6 +132,8 @@ export interface OwnAgent {
   running: boolean;
   /** The model it was told to use. Empty means whatever the person's Claude Code uses. */
   model: string;
+  /** How hard it is told to think: low, medium, high, xhigh or max. Empty leaves that to Claude Code too. */
+  effort: string;
 }
 
 export interface AgentPresence {

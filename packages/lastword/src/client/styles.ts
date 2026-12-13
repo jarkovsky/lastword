@@ -100,13 +100,13 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 .tool.primary:hover { background: #2e2e33; }
 kbd { font: 11px ui-sans-serif, system-ui, sans-serif; color: inherit; opacity: .6; }
 
-/* The tools, down the left edge. */
-.rail { position: fixed; left: 12px; top: calc(50% - 56px); transition: top .16s ease-out; display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: 12px; box-shadow: var(--shadow-small); z-index: 100; }
+/* The tools, down the right edge, over the agent's card. The left edge is where an app keeps its own navigation. */
+.rail { position: fixed; right: 12px; top: calc(50% - 120px); transition: top .16s ease-out; display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: 12px; box-shadow: var(--shadow-small); z-index: 100; }
 .rail .tool { position: relative; width: 32px; height: 32px; padding: 0; border-radius: 8px; color: var(--soft); }
 .rail .tool svg { width: 18px; height: 18px; }
 .rail .tool.on, .rail .tool.on:hover { background: var(--ink); color: var(--ink-text); }
 .rail .tool::after {
-  content: attr(data-tip) "  " attr(data-keys); white-space: pre; position: absolute; left: calc(100% + 10px); top: 50%; transform: translateY(-50%);
+  content: attr(data-tip) "  " attr(data-keys); white-space: pre; position: absolute; right: calc(100% + 10px); top: 50%; transform: translateY(-50%);
   height: 24px; padding: 0 8px; border-radius: 6px; background: var(--ink); color: var(--ink-text); font-size: 12px; font-weight: 500; line-height: 24px;
   opacity: 0; pointer-events: none; transition: opacity .1s;
 }
@@ -190,9 +190,30 @@ button.field:hover { border-color: var(--faint); }
 /* The agent, bottom right: what it is doing, what waits to be sent, and a place to write to it. */
 .dock { position: fixed; right: 12px; bottom: 12px; width: 372px; max-width: calc(100vw - 76px); padding: 4px; border-radius: 16px; background: var(--bg-soft); display: none; flex-direction: column; gap: 4px; z-index: 100; }
 .dock.on { display: flex; }
+.rail.off { display: none; }
+.launcher { position: fixed; right: 14px; bottom: 14px; width: 34px; height: 34px; border-radius: 50%; display: none; align-items: center; justify-content: center; pointer-events: auto; background: var(--ink); color: var(--ink-text); box-shadow: 0 0 0 1px rgba(255,255,255,.14), 0 4px 14px rgba(24,24,27,.28); z-index: 100; opacity: .9; transition: transform .12s ease-out, opacity .12s ease-out; }
+.launcher.on { display: flex; }
+.launcher:hover { opacity: 1; transform: scale(1.07); }
+.launcher:active { transform: scale(.96); }
+.launcher svg { width: 15px; height: 15px; }
+.launcher .badge { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: var(--pending); color: #fff; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px var(--bg); }
+.launcher.bad .badge { background: var(--bad); }
+.launcher .ring { position: absolute; inset: -4px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--sent) 22%, transparent); border-top-color: var(--sent); animation: spin .8s linear infinite; }
 .dock > .head { display: flex; align-items: center; gap: 2px; min-height: 30px; padding: 0 0 0 2px; }
 .agent, .changes { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 8px; color: var(--muted); font-size: 12.5px; font-weight: 500; white-space: nowrap; min-width: 0; }
-.agent { max-width: 230px; }
+/* Where the changes stand is what the line is for: the agent's words give way first. */
+.agent { flex: 0 100 auto; max-width: 190px; min-width: 28px; gap: 7px; }
+.changes { flex: 0 1 auto; overflow: hidden; }
+.changes .count { overflow: hidden; text-overflow: ellipsis; }
+.changes .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
+.changes svg { width: 13px; height: 13px; flex: none; }
+.changes[data-tone="pending"] { color: var(--text); }
+.changes[data-tone="pending"] .dot { background: var(--pending); }
+.changes[data-tone="working"] { color: var(--text); }
+.changes[data-tone="working"] .spinner { color: var(--sent); }
+.changes[data-tone="landed"] svg { color: var(--done); }
+.changes[data-tone="failed"] { color: var(--bad); }
+.dock > .head .btn.clear { height: 24px; padding: 0 7px; font-size: 12px; color: var(--muted); }
 .agent .text { overflow: hidden; text-overflow: ellipsis; }
 .agent:hover, .changes:hover { background: var(--bg-hover); color: var(--text); }
 .agent.on, .agent.busy, .changes.on { color: var(--text); }
@@ -294,6 +315,8 @@ const paths: Record<string, string> = {
   stop: '<path d="M4.6 4.6h6.8v6.8H4.6z"/>',
   file: '<path d="M4.2 2.6h5l2.6 2.6v8.2H4.2zM9 2.8v2.6h2.6"/>',
   search: '<path d="M7.2 11.4a4.2 4.2 0 100-8.4 4.2 4.2 0 000 8.4zM10.4 10.4l3 3"/>',
+  hide: '<path d="M2.2 8s2.1-3.8 5.8-3.8S13.8 8 13.8 8s-2.1 3.8-5.8 3.8S2.2 8 2.2 8z"/><path d="M3.2 12.8l9.6-9.6"/>',
+  clock: '<circle cx="8" cy="8" r="5.4"/><path d="M8 5.2V8l1.9 1.4"/>',
 };
 
 export function icon(name: keyof typeof paths | string): string {

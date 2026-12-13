@@ -56,9 +56,16 @@ export async function dependOn(hub: Pick<HubInfo, 'port' | 'token'>, pid: number
 export interface HubChoices {
   /**
    * False keeps the dev server from running Claude Code by itself: what you send then waits
-   * for an agent you connect. An object picks the model it asks for, or the command that starts it.
+   * for an agent you connect. An object picks the model it asks for ("fable", "opus", "sonnet", "haiku"
+   * or a full model name), how hard it thinks ("low", "medium", "high", "xhigh" or "max"), or the
+   * command that starts it. The person can change the model and the effort in the page.
    */
-  agent?: boolean | { model?: string; command?: string };
+  agent?: boolean | { model?: string; effort?: string; command?: string };
+  /**
+   * False keeps Last Word from writing to your source files by itself. Left on, a retyped text
+   * whose place in the code is certain is written there at once, and only the rest goes to the agent.
+   */
+  direct?: boolean;
   /** The command that opens a file in your code editor, such as "cursor" or "code". Found by itself when left out. */
   editor?: string;
 }
@@ -71,6 +78,9 @@ export function hubArguments(choices: HubChoices = {}): string[] {
   if (off) args.push('--agent', 'off');
   const model = (typeof agent === 'object' ? agent.model : undefined) ?? process.env.LASTWORD_MODEL;
   if (model) args.push('--model', model);
+  const effort = (typeof agent === 'object' ? agent.effort : undefined) ?? process.env.LASTWORD_EFFORT;
+  if (effort) args.push('--effort', effort);
+  if (choices.direct === false || /^(off|false|0|no)$/i.test(process.env.LASTWORD_DIRECT ?? '')) args.push('--direct', 'off');
   const command = typeof agent === 'object' ? agent.command : undefined;
   if (command) args.push('--claude', command);
   if (choices.editor) args.push('--editor', choices.editor);
