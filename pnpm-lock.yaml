@@ -84,13 +84,13 @@ importers:
       '@babel/parser':
         specifier: ^8.1.0
         version: 8.1.7
-      '@modelcontextprotocol/sdk':
-        specifier: ^1.32.2
-        version: 1.32.2(zod@4.6.7)
       magic-string:
         specifier: ^1.4.5
         version: 1.4.5
     devDependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: ^1.32.2
+        version: 1.32.2(zod@4.6.7)
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.5

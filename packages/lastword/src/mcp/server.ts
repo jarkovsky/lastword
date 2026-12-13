@@ -1,7 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { EditResult } from '../shared/protocol.js';
 import { type Described, describeEdit, describeVariation, nextStep, workMessage } from './describe.js';
 import {
@@ -13,11 +10,12 @@ import {
   WAIT_DESCRIPTION,
 } from './guide.js';
 import { type HubLink, Hubs, type TakenWork } from './hubs.js';
+import { type CallContext, StdioServer, type ToolResult } from './stdio.js';
 
 /**
  * The bridge between a coding agent and the hubs of the dev servers running in
- * its project. It speaks MCP over stdio: the agent's app starts it and talks to
- * it through stdin and stdout, so nothing here may print to stdout.
+ * its project. It speaks MCP over stdio (`stdio.ts`): the agent's app starts it
+ * and talks to it through stdin and stdout, so nothing here may print to stdout.
  */
 
 /** A waiting tool call must come back before the agent's app gives up on it or moves it aside (two minutes in Claude Code). */
@@ -39,8 +37,6 @@ interface Queued {
   described: Record<string, unknown>;
   size: number;
 }
-
-type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
 
 const text = (message: string, isError = false): ToolResult => ({
   content: [{ type: 'text', text: message }],
@@ -64,17 +60,6 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
   let waiters = 0;
   /** The agent last asked for work without waiting for any. */
   let once = false;
-
-  const server = new Server(
-    { name: 'lastword', version: version() },
-    {
-      capabilities: {
-        tools: {},
-        ...(options.channel ? { experimental: { 'claude/channel': {} } } : {}),
-      },
-      instructions: options.channel ? `${INSTRUCTIONS}\n\n${CHANNEL_INSTRUCTIONS}` : INSTRUCTIONS,
-    },
-  );
 
   const enqueue = (taken: TakenWork[]): void => {
     for (const { link, work } of taken) {
@@ -200,77 +185,64 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
     }
   }
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [
-      {
-        name: 'wait_for_edits',
-        description: WAIT_DESCRIPTION,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            timeout_seconds: {
-              type: 'number',
-              description: `How long to wait when nothing is there yet, 0 to ${MAX_WAIT_SECONDS}. Default ${DEFAULT_WAIT_SECONDS}. Use 0 to only check.`,
-            },
+  const tools = [
+    {
+      name: 'wait_for_edits',
+      description: WAIT_DESCRIPTION,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          timeout_seconds: {
+            type: 'number',
+            description: `How long to wait when nothing is there yet, 0 to ${MAX_WAIT_SECONDS}. Default ${DEFAULT_WAIT_SECONDS}. Use 0 to only check.`,
           },
         },
       },
-      {
-        name: 'report_edits',
-        description: REPORT_DESCRIPTION,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            results: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  id: { type: 'string', description: 'The id of the edit.' },
-                  status: { type: 'string', enum: ['applied', 'failed'] },
-                  note: { type: 'string', description: 'Why it failed, or one sentence the person should know.' },
-                },
-                required: ['id', 'status'],
+    },
+    {
+      name: 'report_edits',
+      description: REPORT_DESCRIPTION,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          results: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', description: 'The id of the edit.' },
+                status: { type: 'string', enum: ['applied', 'failed'] },
+                note: { type: 'string', description: 'Why it failed, or one sentence the person should know.' },
               },
+              required: ['id', 'status'],
             },
           },
-          required: ['results'],
         },
+        required: ['results'],
       },
-      {
-        name: 'submit_variations',
-        description: VARIATIONS_DESCRIPTION,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            id: { type: 'string', description: 'The id of the request.' },
-            options: { type: 'array', items: { type: 'string' }, description: 'The wordings, best first.' },
-            failed: { type: 'string', description: 'Why no options could be written. Leave out when options are given.' },
-          },
-          required: ['id'],
+    },
+    {
+      name: 'submit_variations',
+      description: VARIATIONS_DESCRIPTION,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'The id of the request.' },
+          options: { type: 'array', items: { type: 'string' }, description: 'The wordings, best first.' },
+          failed: { type: 'string', description: 'Why no options could be written. Leave out when options are given.' },
         },
+        required: ['id'],
       },
-    ],
-  }));
+    },
+  ];
 
-  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-    const input = (request.params.arguments ?? {}) as Record<string, unknown>;
+  const call = async (name: string, input: Record<string, unknown>, context: CallContext): Promise<ToolResult> => {
     try {
-      switch (request.params.name) {
+      switch (name) {
         case 'wait_for_edits': {
           const asked = Number(input.timeout_seconds ?? DEFAULT_WAIT_SECONDS);
           const seconds = Math.max(0, Math.min(Number.isFinite(asked) ? asked : DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS));
-          const token = extra._meta?.progressToken;
-          const progress = (elapsed: number): void => {
-            if (token === undefined) return;
-            void extra
-              .sendNotification({
-                method: 'notifications/progress',
-                params: { progressToken: token, progress: elapsed, total: seconds, message: 'Watching for edits' },
-              })
-              .catch(() => undefined);
-          };
-          return await waitForEdits(seconds, extra.signal, progress);
+          return await waitForEdits(seconds, context.signal, (elapsed) => context.progress(elapsed, seconds, 'Watching for edits'));
         }
         case 'report_edits': {
           const results = Array.isArray(input.results) ? (input.results as Record<string, unknown>[]) : [];
@@ -294,17 +266,39 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
           return await submitVariations(id, options_, options_.length ? undefined : failure);
         }
         default:
-          return text(`Last Word has no tool named ${request.params.name}.`, true);
+          return text(`Last Word has no tool named ${name}.`, true);
       }
     } catch (error) {
       return text(`Last Word could not do that: ${String((error as Error).message ?? error)}`, true);
     }
+  };
+
+  let closing = false;
+  let discovery: ReturnType<typeof setInterval> | undefined;
+  const close = async (): Promise<void> => {
+    if (closing) return;
+    closing = true;
+    clearInterval(discovery);
+    await Promise.race([hubs.close(), new Promise((resolve) => setTimeout(resolve, 800))]);
+    process.exit(0);
+  };
+
+  const server = new StdioServer({
+    info: { name: 'lastword', version: version() },
+    capabilities: {
+      tools: {},
+      ...(options.channel ? { experimental: { 'claude/channel': {} } } : {}),
+    },
+    instructions: options.channel ? `${INSTRUCTIONS}\n\n${CHANNEL_INSTRUCTIONS}` : INSTRUCTIONS,
+    tools,
+    call,
+    closed: () => void close(),
   });
 
   // Staying linked to the dev servers shows the person their agent is there,
   // also between tool calls.
   const tick = (): void => void hubs.discover().catch(() => undefined);
-  const discovery = setInterval(tick, DISCOVER_EVERY_MS);
+  discovery = setInterval(tick, DISCOVER_EVERY_MS);
   tick();
 
   if (options.channel) {
@@ -315,34 +309,13 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
       if (!work) announced = false;
       if (!work || announced || waiters) return;
       announced = true;
-      void server
-        .notification({
-          method: 'notifications/claude/channel',
-          params: {
-            content: CHANNEL_MESSAGE,
-            meta: { kind: 'edits' },
-          },
-        })
-        .catch(() => undefined);
+      server.notify('notifications/claude/channel', { content: CHANNEL_MESSAGE, meta: { kind: 'edits' } });
     });
   }
 
-  let closing = false;
-  const close = async (): Promise<void> => {
-    if (closing) return;
-    closing = true;
-    clearInterval(discovery);
-    await Promise.race([hubs.close(), new Promise((resolve) => setTimeout(resolve, 800))]);
-    process.exit(0);
-  };
-
-  const transport = new StdioServerTransport();
-  server.onclose = () => void close();
-  process.stdin.on('end', () => void close());
-  process.stdin.on('close', () => void close());
   process.on('SIGTERM', () => void close());
   process.on('SIGINT', () => void close());
-  await server.connect(transport);
+  server.start();
 }
 
 function verdict(status: string): string {

@@ -2,10 +2,15 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+// The bridge speaks MCP itself (`src/mcp/stdio.ts`). The published SDK plays the agent's app here,
+// so that what the bridge says is what a real client understands.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ErrorCode, ListResourcesResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { startHub } from '../dist/hub/server.js';
 import { CHANNEL_INSTRUCTIONS, CHANNEL_MESSAGE, INSTRUCTIONS } from '../dist/mcp/guide.js';
 
@@ -305,4 +310,81 @@ test('a note reaches the agent with the words it is about, and a message about t
   assert.equal(state.edits.find((item) => item.id === 'm7').status, 'landed');
   assert.equal(state.edits.find((item) => item.id === 'm8'), undefined);
   assert.deepEqual(state.activity.map((line) => `${line.kind}: ${line.text}`).slice(-2), ['person: Make this friendlier', 'say: Done across the page.']);
+});
+
+test('a wait the agent cancels stops at once, and the bridge goes on answering', async () => {
+  // Earlier tests left edits that were taken and never reported. Finish them, so that there is nothing to hand over.
+  for (;;) {
+    const message = textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 0 } }));
+    if (/Nothing is waiting/.test(message)) break;
+    const work = JSON.parse(message.match(/\{[\s\S]*\}/)[0]);
+    if (work.edits?.length) await client.callTool({ name: 'report_edits', arguments: { results: work.edits.map((item) => ({ id: item.id, status: 'applied' })) } });
+    for (const request of work.variations ?? []) await client.callTool({ name: 'submit_variations', arguments: { id: request.id, failed: 'Left over from a test.' } });
+  }
+
+  const stop = new AbortController();
+  const waiting = client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 60 } }, undefined, { signal: stop.signal });
+  for (let i = 0; i < 40 && !(await page('GET', '/api/state')).agent.waiting; i++) await pause(50);
+  assert.equal((await page('GET', '/api/state')).agent.waiting, true);
+  stop.abort();
+  await assert.rejects(waiting);
+  // The bridge itself has stopped watching: the dev server shows no listening agent.
+  for (let i = 0; i < 60 && (await page('GET', '/api/state')).agent.waiting; i++) await pause(50);
+  assert.equal((await page('GET', '/api/state')).agent.waiting, false);
+  assert.match(textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 0 } })), /Nothing is waiting/);
+});
+
+test('the bridge answers a ping, and says so when it is asked for something it does not do', async () => {
+  await client.ping();
+  await assert.rejects(client.request({ method: 'resources/list' }, ListResourcesResultSchema), (error) => error.code === ErrorCode.MethodNotFound);
+  const unknown = await client.callTool({ name: 'no_such_tool', arguments: {} });
+  assert.equal(unknown.isError, true);
+  assert.match(textOf(unknown), /no tool named no_such_tool/);
+});
+
+test('on the wire: one message a line, whatever else is sent', async () => {
+  const bridge = spawn(process.execPath, [cli, 'mcp', '--root', root], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const answers = [];
+  const lines = createInterface({ input: bridge.stdout });
+  lines.on('line', (line) => answers.push(JSON.parse(line)));
+  const answered = async (id) => {
+    for (let i = 0; i < 100; i++) {
+      const found = answers.find((answer) => answer.id === id);
+      if (found) return found;
+      await pause(30);
+    }
+    throw new Error(`no answer to ${id}`);
+  };
+  const say = (message) => bridge.stdin.write(typeof message === 'string' ? message : `${JSON.stringify(message)}\n`);
+  try {
+    // What is not a message is passed over, and so is an answer to a question that was never asked.
+    say('this is not JSON\n');
+    say({ jsonrpc: '2.0', id: 99, result: {} });
+    // A version the bridge has not heard of gets the newest one it speaks.
+    say({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2999-01-01', capabilities: {}, clientInfo: { name: 'raw', version: '0' } } });
+    const hello = (await answered(1)).result;
+    assert.equal(hello.protocolVersion, '2025-11-25');
+    assert.equal(hello.serverInfo.name, 'lastword');
+    assert.deepEqual(hello.capabilities, { tools: {} });
+    assert.equal(hello.instructions, INSTRUCTIONS);
+    say({ jsonrpc: '2.0', method: 'notifications/initialized' });
+
+    // One it does speak is taken as asked. A message may come in pieces, and several may come as one list.
+    say('{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2024-11-05",');
+    say('"capabilities":{},"clientInfo":{"name":"raw","version":"0"}}}\n');
+    assert.equal((await answered(2)).result.protocolVersion, '2024-11-05');
+    say([
+      { jsonrpc: '2.0', id: 3, method: 'tools/list' },
+      { jsonrpc: '2.0', id: 'four', method: 'tools/call', params: { arguments: {} } },
+    ]);
+    assert.deepEqual((await answered(3)).result.tools.map((tool) => tool.name), ['wait_for_edits', 'report_edits', 'submit_variations']);
+    assert.equal((await answered('four')).error.code, ErrorCode.InvalidParams);
+    // Nothing was said that was not an answer to one of these.
+    assert.deepEqual(answers.map((answer) => answer.id), [1, 2, 3, 'four']);
+  } finally {
+    // The client going away ends the bridge.
+    const ended = new Promise((resolve) => bridge.once('exit', resolve));
+    bridge.stdin.end();
+    assert.equal(await ended, 0);
+  }
 });
