@@ -110,8 +110,10 @@ export class HubLink {
     return work;
   }
 
-  setWaiting(waiting: boolean): Promise<unknown> {
-    return this.call('POST', '/agent/waiting', { waiting }).catch(() => undefined);
+  /** Says whether the agent is waiting for work. A hub that hears "waiting" answers whether it has any, counting what this agent left unreported. */
+  async setWaiting(waiting: boolean): Promise<void> {
+    const answer = await this.call<{ work?: boolean }>('POST', '/agent/waiting', { waiting }).catch(() => undefined);
+    if (waiting && answer?.work) this.hasWork = true;
   }
 
   report(results: EditResult[]): Promise<{ results: { id: string; status: string }[] }> {

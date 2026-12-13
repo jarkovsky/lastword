@@ -16,6 +16,13 @@ Rules:
 - Never guess. If the text comes from a database or an API, or you cannot tell which of several places is meant, report the edit as failed with a short reason the person can act on.
 - Stay quiet in chat while watching. The person is looking at the page, where every edit shows its own result. Do not commit, and do not run builds or tests for copy changes, unless asked.`;
 
+/** Added to the instructions when the bridge may wake the session through a channel. */
+export const CHANNEL_INSTRUCTIONS = `A <channel source="better-editor"> message means the person sent edits while you were not watching. It carries no edit itself. Apply what is waiting, as above, and stop once wait_for_edits comes back empty: the next message tells you when more are sent.`;
+
+/** The message that wakes an idle session. It names both tools, so a client that loads tools on demand loads both. */
+export const CHANNEL_MESSAGE =
+  'The person sent edits from Better Editor. Call wait_for_edits with timeout_seconds 0 to get them, make them in the code, and report them with report_edits. Stop once wait_for_edits comes back empty: a message like this one arrives when more are sent.';
+
 export const WAIT_DESCRIPTION = `Waits for the person to send edits from Better Editor, then returns them. Returns at once if some are already waiting, and empty after timeout_seconds if none arrive: call it again to keep watching.
 
 Each edit has an id, a kind and a page (the URL path it was made on):

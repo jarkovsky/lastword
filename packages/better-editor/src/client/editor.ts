@@ -1108,7 +1108,7 @@ class Editor {
           agent.waiting
             ? 'Your agent is listening. Edits you send are picked up right away.'
             : agent.connected
-              ? 'Your agent is connected but not listening right now. Tell it: “Apply my Better Editor edits”, or “Watch for Better Editor edits” to keep it listening.'
+              ? 'Your agent is connected but not listening right now. It may be waiting for you to approve a step in its terminal. Otherwise tell it: “Apply my Better Editor edits”, or “Watch for Better Editor edits” to keep it listening.'
               : h(
                   'span',
                   null,

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { startHub } from '../dist/hub/server.js';
-import { INSTRUCTIONS } from '../dist/mcp/guide.js';
+import { CHANNEL_INSTRUCTIONS, CHANNEL_MESSAGE, INSTRUCTIONS } from '../dist/mcp/guide.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 let hub;
@@ -41,9 +41,9 @@ const edit = (id, before, after, extra = {}) => ({
 const textOf = (result) => result.content.map((part) => part.text).join('\n');
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function connect() {
+async function connect(...more) {
   const next = new Client({ name: 'test-agent', version: '0.0.0' });
-  await next.connect(new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp', '--root', root], stderr: 'inherit' }));
+  await next.connect(new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp', '--root', root, ...more], stderr: 'inherit' }));
   return next;
 }
 
@@ -69,6 +69,8 @@ after(async () => {
 test('what the agent is told fits where Claude Code cuts it', async () => {
   assert.equal(client.getInstructions(), INSTRUCTIONS);
   assert.ok(INSTRUCTIONS.length < 2048, `instructions are ${INSTRUCTIONS.length} characters`);
+  const withChannel = `${INSTRUCTIONS}\n\n${CHANNEL_INSTRUCTIONS}`;
+  assert.ok(withChannel.length < 2048, `instructions with a channel are ${withChannel.length} characters`);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((tool) => tool.name), ['wait_for_edits', 'report_edits', 'submit_variations']);
   for (const tool of tools) assert.ok(tool.description.length < 2048, `${tool.name} is ${tool.description.length} characters`);
@@ -154,11 +156,49 @@ test('a waiting agent shows as listening and gets a send at once', async () => {
   await page('POST', '/api/send', { ids: ['m2'] });
   const again = textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 5 } }));
   assert.match(again, /"lastAttempt": "That heading comes from the CMS\."/);
+  assert.doesNotMatch(again, /handedBefore/);
+});
+
+test('an edit the agent took and never reported comes back when it asks again', async () => {
+  // "m2" was handed out and not reported: the person turned the change down in the terminal, say.
+  assert.equal((await page('GET', '/api/state')).edits.find((item) => item.id === 'm2').status, 'working');
+  const message = textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 5 } }));
+  assert.match(message, /^1 edit from Better Editor/);
+  assert.match(message, /"id": "m2"/);
+  assert.match(message, /"handedBefore": true/);
+  assert.match(message, /given to you earlier and never reported/);
+
+  const report = await client.callTool({
+    name: 'report_edits',
+    arguments: { results: [{ id: 'm2', status: 'failed', note: 'The person turned the change down.' }] },
+  });
+  assert.match(textOf(report), /m2: recorded as failed/);
 });
 
 test('with nothing to do, the wait ends empty and says to call again', async () => {
   const message = textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 1 } }));
   assert.match(message, /Nothing was sent in the last 1 seconds\. Call wait_for_edits again/);
+});
+
+test('an agent that only came for what was waiting is not told to keep watching', async () => {
+  await page('POST', '/api/edits', edit('m5', 'Missing words', 'Other words'));
+  await page('POST', '/api/send', { ids: ['m5'] });
+  const work = textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 0 } }));
+  assert.match(work, /"id": "m5"/);
+  assert.match(work, /When these are done, call wait_for_edits with timeout_seconds 0 once more, in case more came in\./);
+  assert.doesNotMatch(work, /keep watching/);
+
+  const report = textOf(
+    await client.callTool({ name: 'report_edits', arguments: { results: [{ id: 'm5', status: 'failed', note: 'Those words are not in the code.' }] } }),
+  );
+  assert.match(report, /Call wait_for_edits with timeout_seconds 0 once more, in case more came in\./);
+  assert.doesNotMatch(report, /keep watching/);
+
+  // Nothing is left: the agent stops here.
+  assert.equal(textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 0 } })), 'Nothing is waiting.');
+  // Asked to wait, it is a watching agent again.
+  const watching = textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 1 } }));
+  assert.match(watching, /Call wait_for_edits again to keep watching\./);
 });
 
 test('variations are asked of the agent and shown to the person', async () => {
@@ -211,4 +251,32 @@ test('when the agent leaves with edits in hand, they are offered again', async (
   client = await connect();
   const message = textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 5 } }));
   assert.match(message, /"id": "m3"/);
+});
+
+test('with a channel, an agent that is not watching is told once when edits are sent', async () => {
+  const messages = [];
+  const idle = await connect('--channel');
+  try {
+    idle.fallbackNotificationHandler = async (notification) => void messages.push(notification);
+    assert.equal(idle.getInstructions(), `${INSTRUCTIONS}\n\n${CHANNEL_INSTRUCTIONS}`);
+    // The bridge needs a moment to find the dev server.
+    await pause(600);
+
+    await page('POST', '/api/edits', edit('m6', 'Missing words', 'Other words'));
+    await page('POST', '/api/send', { ids: ['m6'] });
+    for (let i = 0; i < 50 && !messages.length; i++) await pause(100);
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].method, 'notifications/claude/channel');
+    assert.deepEqual(messages[0].params, { content: CHANNEL_MESSAGE, meta: { kind: 'edits' } });
+    // The message is ours alone: it never carries what the person typed.
+    assert.doesNotMatch(messages[0].params.content, /Other words/);
+
+    const work = textOf(await idle.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 0 } }));
+    assert.match(work, /"id": "m6"/);
+    await idle.callTool({ name: 'report_edits', arguments: { results: [{ id: 'm6', status: 'failed', note: 'Those words are not in the code.' }] } });
+    await pause(500);
+    assert.equal(messages.length, 1);
+  } finally {
+    await idle.close();
+  }
 });

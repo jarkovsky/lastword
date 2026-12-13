@@ -112,8 +112,15 @@ export interface Described {
   variations: Record<string, unknown>[];
 }
 
+/** What the agent does after a batch: an agent that watches goes on waiting, one that came for what was waiting looks once more. */
+export function nextStep(once: boolean): string {
+  return once
+    ? 'call wait_for_edits with timeout_seconds 0 once more, in case more came in'
+    : 'call wait_for_edits again to keep watching';
+}
+
 /** The text of a tool result that hands work to the agent. */
-export function workMessage(work: Described, more: number): string {
+export function workMessage(work: Described, more: number, once = false): string {
   const counts = [
     work.edits.length ? `${work.edits.length} ${work.edits.length === 1 ? 'edit' : 'edits'}` : '',
     work.variations.length
@@ -123,10 +130,13 @@ export function workMessage(work: Described, more: number): string {
   const steps: string[] = [];
   if (work.edits.length) steps.push('Make each edit in the code, then call report_edits once with a result for every id.');
   if (work.variations.length) steps.push('Answer each request for variations with submit_variations; change no code for those.');
+  if ([...work.edits, ...work.variations].some((item) => item.handedBefore)) {
+    steps.push('Those marked "handedBefore" were given to you earlier and never reported: look whether the change is already in the code, and report them this time.');
+  }
   steps.push(
     more
       ? `${more} more are waiting: call wait_for_edits again when these are done.`
-      : 'When these are done, call wait_for_edits again to keep watching.',
+      : `When these are done, ${nextStep(once)}.`,
   );
   const body: Record<string, unknown> = {};
   if (work.edits.length) body.edits = work.edits;

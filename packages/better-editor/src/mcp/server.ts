@@ -3,8 +3,15 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { EditResult } from '../shared/protocol.js';
-import { type Described, describeEdit, describeVariation, workMessage } from './describe.js';
-import { INSTRUCTIONS, REPORT_DESCRIPTION, VARIATIONS_DESCRIPTION, WAIT_DESCRIPTION } from './guide.js';
+import { type Described, describeEdit, describeVariation, nextStep, workMessage } from './describe.js';
+import {
+  CHANNEL_INSTRUCTIONS,
+  CHANNEL_MESSAGE,
+  INSTRUCTIONS,
+  REPORT_DESCRIPTION,
+  VARIATIONS_DESCRIPTION,
+  WAIT_DESCRIPTION,
+} from './guide.js';
 import { type HubLink, Hubs, type TakenWork } from './hubs.js';
 
 /**
@@ -55,6 +62,8 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
   /** Which dev server each edit or request came from, by its project folder. */
   const origin = new Map<string, string>();
   let waiters = 0;
+  /** The agent last asked for work without waiting for any. */
+  let once = false;
 
   const server = new Server(
     { name: 'better-editor', version: version() },
@@ -63,20 +72,23 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
         tools: {},
         ...(options.channel ? { experimental: { 'claude/channel': {} } } : {}),
       },
-      instructions: INSTRUCTIONS,
+      instructions: options.channel ? `${INSTRUCTIONS}\n\n${CHANNEL_INSTRUCTIONS}` : INSTRUCTIONS,
     },
   );
 
   const enqueue = (taken: TakenWork[]): void => {
     for (const { link, work } of taken) {
+      const again = new Set(work.again);
       for (const edit of work.edits) {
         origin.set(edit.id, link.info.root);
         const described = describeEdit(edit, options.root, link.info.root);
+        if (again.has(edit.id)) described.handedBefore = true;
         queue.push({ kind: 'edit', described, size: JSON.stringify(described).length });
       }
       for (const request of work.variations) {
         origin.set(request.id, link.info.root);
         const described = describeVariation(request, options.root, link.info.root);
+        if (again.has(request.id)) described.handedBefore = true;
         queue.push({ kind: 'variation', described, size: JSON.stringify(described).length });
       }
     }
@@ -93,7 +105,13 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
       size += next.size;
       (next.kind === 'edit' ? batch.edits : batch.variations).push(next.described);
     }
-    return text(workMessage(batch, queue.length));
+    return text(workMessage(batch, queue.length, once));
+  };
+
+  /** The sentence that ends a result: what the agent does next. */
+  const then = (): string => {
+    const step = nextStep(once);
+    return `${step[0].toUpperCase()}${step.slice(1)}.`;
   };
 
   const linkFor = (id: string): HubLink | undefined => {
@@ -102,6 +120,9 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
   };
 
   async function waitForEdits(seconds: number, signal: AbortSignal, progress: (elapsed: number) => void): Promise<ToolResult> {
+    // An agent that does not wait came for what is there, asked by the person or woken by a
+    // message. What it is told next keeps it to that; an agent that waits is kept watching.
+    once = seconds === 0;
     if (queue.length) return nextBatch();
     const started = Date.now();
     const deadline = started + seconds * 1000;
@@ -134,7 +155,7 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
     }
     return text(
       seconds
-        ? `Nothing was sent in the last ${seconds} seconds. Call wait_for_edits again to keep watching.`
+        ? `Nothing was sent in the last ${seconds} seconds. ${then()}`
         : 'Nothing is waiting.',
     );
   }
@@ -163,7 +184,7 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
       }
     }
     const waiting = queue.length ? ` ${queue.length} more are waiting.` : '';
-    return text(`${lines.join('\n')}\n\nCall wait_for_edits again to keep watching.${waiting}`);
+    return text(`${lines.join('\n')}\n\n${then()}${waiting}`);
   }
 
   async function submitVariations(id: string, options_: string[], failure?: string): Promise<ToolResult> {
@@ -173,9 +194,9 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
     try {
       await link.answerVariation(id, options_, failure);
       origin.delete(id);
-      return text('Shown to the person. Call wait_for_edits again to keep watching.');
+      return text(`Shown to the person. ${then()}`);
     } catch {
-      return text('The person closed that request, so there is nothing to answer. Call wait_for_edits again to keep watching.');
+      return text(`The person closed that request, so there is nothing to answer. ${then()}`);
     }
   }
 
@@ -298,7 +319,7 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
         .notification({
           method: 'notifications/claude/channel',
           params: {
-            content: 'The person sent edits from Better Editor. Call wait_for_edits to get them.',
+            content: CHANNEL_MESSAGE,
             meta: { kind: 'edits' },
           },
         })

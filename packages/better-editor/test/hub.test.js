@@ -169,6 +169,23 @@ test('an edit the agent has in hand cannot be replaced from the page', async () 
   assert.equal(kept.before, 'New words');
 });
 
+test('an agent that asks again gets back what it took and never reported; another agent does not', async () => {
+  // "a2" is still in the hands of agent "t": the person turned its change down, or stopped it.
+  const other = (await call('GET', '/agent/work?agent=other&wait=0')).body;
+  assert.deepEqual(other.edits, []);
+  await call('POST', '/agent/bye?agent=other');
+
+  const work = (await call('GET', '/agent/work?agent=t&wait=0')).body;
+  assert.deepEqual(work.edits.map((e) => e.id), ['a2']);
+  assert.deepEqual(work.again, ['a2']);
+  assert.equal((await call('GET', '/api/state')).body.edits.find((e) => e.id === 'a2').status, 'working');
+
+  await call('POST', '/agent/results?agent=t', { results: [{ id: 'a2', status: 'failed', note: 'The person turned the change down.' }] });
+  const empty = (await call('GET', '/agent/work?agent=t&wait=0')).body;
+  assert.deepEqual(empty.edits, []);
+  assert.equal(empty.again, undefined);
+});
+
 test('a waiting agent is woken by a send', async () => {
   const waiting = call('GET', '/agent/work?agent=t&wait=5');
   await new Promise((resolve) => setTimeout(resolve, 150));
@@ -201,6 +218,35 @@ test('variations go to the agent and come back to the page', async () => {
   const state = (await call('GET', '/api/state')).body;
   assert.deepEqual(state.variations[0].options, ['Old', 'Words']);
   assert.equal(state.variations[0].status, 'done');
+});
+
+test('an edit sent before the dev server was restarted is still confirmed in the code', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'be-hub-restart-'));
+  mkdirSync(join(folder, 'src'));
+  writeFileSync(join(folder, 'src/App.tsx'), 'export function App() {\n  return <h1>Old words</h1>;\n}\n');
+  const ask = (at, method, path, body) =>
+    fetch(`http://127.0.0.1:${at.port}${path}`, {
+      method,
+      headers: { 'x-better-editor-token': at.token, 'content-type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    }).then((response) => response.json());
+
+  const first = await startHub(folder);
+  await ask(first, 'POST', '/api/edits', edit('r1', 'Old words', 'New words'));
+  await ask(first, 'POST', '/api/send', { ids: ['r1'] });
+  await first.close();
+
+  const second = await startHub(folder);
+  try {
+    const work = await ask(second, 'GET', '/agent/work?agent=t&wait=0');
+    assert.deepEqual(work.edits.map((e) => e.id), ['r1']);
+    writeFileSync(join(folder, 'src/App.tsx'), 'export function App() {\n  return <h1>New words</h1>;\n}\n');
+    const { results } = await ask(second, 'POST', '/agent/results?agent=t', { results: [{ id: 'r1', status: 'applied' }] });
+    assert.deepEqual(results, [{ id: 'r1', status: 'landed' }]);
+    assert.equal((await ask(second, 'GET', '/api/state')).edits[0].confirmedBy, 'source');
+  } finally {
+    await second.close();
+  }
 });
 
 test('edits are kept on disk', async () => {

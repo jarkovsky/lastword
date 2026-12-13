@@ -57,6 +57,9 @@ export class Store extends EventEmitter {
         // An agent that held an edit when the hub stopped is gone: offer the edit again.
         if (edit.status === 'working') edit.status = 'sent';
         this.edits.set(edit.id, edit);
+        // What the code held when the edit was sent went with the last hub. Counted again,
+        // the agent's report can still be checked against the code.
+        if (edit.status === 'sent') this.countForCheck(edit);
       }
     } catch {
       // No saved state yet.
@@ -162,10 +165,7 @@ export class Store extends EventEmitter {
       edit.result = undefined;
       edit.confirmedBy = undefined;
       edit.updatedAt = Date.now();
-      this.countsAtSend.set(edit.id, {
-        before: this.index.count(edit.before),
-        after: this.index.count(edit.after),
-      });
+      this.countForCheck(edit);
       count++;
     }
     if (count) this.changed();
@@ -286,29 +286,49 @@ export class Store extends EventEmitter {
     }
   }
 
-  hasWork(): boolean {
-    for (const edit of this.edits.values()) if (edit.status === 'sent') return true;
-    for (const request of this.variations.values()) if (request.status === 'waiting') return true;
+  /**
+   * Whether anything is waiting for an agent. For an agent that asks for work, that
+   * includes what it took before and never reported: it would not ask if it were still
+   * on it. The person turned its change down, or stopped it, or the answer never reached it.
+   */
+  hasWork(asking?: string): boolean {
+    for (const edit of this.edits.values()) if (edit.status === 'sent' || this.leftBy(asking, edit)) return true;
+    for (const request of this.variations.values()) if (request.status === 'waiting' || this.leftBy(asking, request)) return true;
     return false;
   }
 
-  /** Gives the agent everything that is waiting and marks it as being worked on. */
+  private leftBy(agent: string | undefined, item: { id: string; status: string }): boolean {
+    return agent !== undefined && item.status === 'working' && this.taken.get(item.id) === agent;
+  }
+
+  /** Gives the agent everything that is waiting, and what it left unreported, and marks it as being worked on. */
   takeWork(agent = 'agent'): AgentWork {
     const work: AgentWork = { edits: [], variations: [], root: this.root };
+    const again: string[] = [];
+    let fresh = false;
     for (const edit of this.edits.values()) {
-      if (edit.status !== 'sent') continue;
-      edit.status = 'working';
-      edit.updatedAt = Date.now();
-      this.taken.set(edit.id, agent);
+      if (this.leftBy(agent, edit)) again.push(edit.id);
+      else if (edit.status !== 'sent') continue;
+      else {
+        edit.status = 'working';
+        edit.updatedAt = Date.now();
+        this.taken.set(edit.id, agent);
+        fresh = true;
+      }
       work.edits.push(edit);
     }
     for (const request of this.variations.values()) {
-      if (request.status !== 'waiting') continue;
-      request.status = 'working';
-      this.taken.set(request.id, agent);
+      if (this.leftBy(agent, request)) again.push(request.id);
+      else if (request.status !== 'waiting') continue;
+      else {
+        request.status = 'working';
+        this.taken.set(request.id, agent);
+        fresh = true;
+      }
       work.variations.push(request);
     }
-    if (work.edits.length || work.variations.length) this.changed();
+    if (again.length) work.again = again;
+    if (fresh) this.changed();
     return work;
   }
 
@@ -363,6 +383,11 @@ export class Store extends EventEmitter {
    * True when the source now holds the new text in a place it did not before,
    * or no longer holds the old text where it used to.
    */
+  /** Notes how often the code holds an edit's old and new words, before an agent changes it. */
+  private countForCheck(edit: Edit): void {
+    this.countsAtSend.set(edit.id, { before: this.index.count(edit.before), after: this.index.count(edit.after) });
+  }
+
   private confirmedInSource(edit: Edit): boolean {
     if (edit.kind !== 'text') return false;
     const then = this.countsAtSend.get(edit.id);

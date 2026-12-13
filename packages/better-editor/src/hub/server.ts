@@ -163,7 +163,7 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     if (route === 'POST /agent/waiting') {
       const body = (await readJson(request)) as { waiting?: boolean };
       store.setWaiting(agent, !!body.waiting);
-      return send(response, 200, { ok: true, work: store.hasWork() });
+      return send(response, 200, { ok: true, work: store.hasWork(body.waiting ? agent : undefined) });
     }
     if (route === 'GET /agent/events') return streamWork(request, response, agent);
     if (route === 'POST /agent/results') {
@@ -227,7 +227,7 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
   /** Answers at once when there is work, otherwise holds the request until there is or the time is up. */
   function waitForWork(request: IncomingMessage, response: ServerResponse, agent: string, seconds: number): void {
     store.agentSeen(agent);
-    if (store.hasWork() || seconds <= 0) return send(response, 200, store.takeWork(agent));
+    if (store.hasWork(agent) || seconds <= 0) return send(response, 200, store.takeWork(agent));
 
     store.agentLinked(agent, true);
     store.setWaiting(agent, true);

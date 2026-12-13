@@ -19,6 +19,7 @@ Better Editor lets a person edit the copy of their running app in the browser an
 - **The editor starts an edit from `mousedown`, so it never cancels what comes before it.** A browser that sees `pointerdown` or `touchstart` cancelled sends no mouse events after it. `src/client/events.ts` holds that decision.
 - **The editor's buttons are rebuilt on every render.** A button replaced while it is held down gets no click, so `render()` waits for the release. Keep new drawing code behind that same wait.
 - **While the editor is on, the page hears no clicks, no keys typed into an edit, and no pointer movement.** UI libraries move focus to what the pointer is over and pull it back into an open dialog; either takes the keyboard away from the text being typed.
+- **The bridge cannot tell whether Claude Code loaded its channel.** Claude Code drops a channel message without a word when it was started without the flag. So what the bridge tells the agent to do next follows how the agent last asked for work (`timeout_seconds` 0 or not), never whether `--channel` was given.
 - **Dev only.** The Vite plugin applies to `serve`, the Next.js wrapper to the development phase. Nothing may reach a production build.
 - **Next.js keeps compiled files between runs.** Nothing that can differ from one run to the next, such as the hub's port or token, may be written into code the loader produces. The root layout reads the hub's file each time it renders instead.
 

@@ -134,6 +134,8 @@ export interface AgentWork {
   variations: VariationRequest[];
   /** The project folder the file paths in the edits are relative to. */
   root?: string;
+  /** Ids of what this agent was handed before and never reported. */
+  again?: string[];
 }
 
 export interface EditResult {

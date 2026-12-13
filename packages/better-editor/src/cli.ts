@@ -142,14 +142,18 @@ async function setup(): Promise<void> {
   }
 
   steps.push('Start your dev server and open the app. Press Alt+E (Option+E on a Mac) or the "Edit text" button to edit.');
-  steps.push(
-    `Start Claude Code in ${agentDir === project ? 'this folder' : agentDir} (restart it if it is running) and approve the better-editor server.`,
-  );
-  steps.push(
-    flag('channel')
-      ? 'Start it with: claude --dangerously-load-development-channels server:better-editor\n   Edits you send then wake it up by themselves.'
-      : 'Tell it: "Watch for Better Editor edits." It applies what you send until you stop it.',
-  );
+  const where = agentDir === project ? 'this folder' : agentDir;
+  // Claude Code starts on "Continue without using this MCP server": say which choice is the right one.
+  const approve = 'When it asks about the better-editor server, choose "Use this MCP server".';
+  if (flag('channel')) {
+    steps.push(
+      `Start Claude Code in ${where} with: claude --dangerously-load-development-channels server:better-editor\n   ${approve} Confirm that the channel is for local development.`,
+    );
+    steps.push('Send an edit from the page. It wakes the agent by itself.');
+  } else {
+    steps.push(`Start Claude Code in ${where} (restart it if it is running). ${approve}`);
+    steps.push('Tell it: "Watch for Better Editor edits." It applies what you send until you stop it.');
+  }
   say('\nNext:');
   steps.forEach((step, index) => say(`${index + 1}. ${step}`));
 }

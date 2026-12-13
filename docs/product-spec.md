@@ -147,7 +147,7 @@ Product:
 
 Technical questions, and how the first version answers them:
 
-9. **How Send reaches an open session.** The agent waits on a tool call (`wait_for_edits`) and gets the batch the moment you send. A push channel for Claude Code is built but not yet tried with a real session.
+9. **How Send reaches an open session.** The agent waits on a tool call (`wait_for_edits`) and gets the batch the moment you send. A push channel for Claude Code wakes a session that is not waiting; it was tried with a real session, and rests on a research preview of Claude Code.
 10. **How fast suggestions are.** They are written by the connected agent, so they need an agent that is watching. In a trial with Claude Code, four options arrived in about three seconds.
 11. **How reach is computed.** A place is a text on the current page that comes from the same position in the source. Other routes are not counted.
 12. **Markdown and MDX.** Rendered text is found by searching the Markdown files for its words, which gives the file, line and column. Typography a renderer adds (curled quotes, joined dashes) is evened out before comparing.

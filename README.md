@@ -53,7 +53,7 @@ export default withBetterEditor(nextConfig);
 Then:
 
 1. Start your dev server and open the app.
-2. Start Claude Code in your repository and approve the `better-editor` server. Restart it if it was already running.
+2. Start Claude Code in your repository, and restart it if it was already running. When it asks about the `better-editor` server, choose "Use this MCP server".
 3. Tell it: **"Watch for Better Editor edits."**
 
 The bar at the bottom of the page shows whether an agent is connected and whether it is listening.
@@ -118,7 +118,9 @@ Any agent that reads `.mcp.json` or can start a stdio MCP server can connect:
 
 The bridge finds the dev servers running under the folder the agent works in, so one agent at the root of a monorepo serves every app in it.
 
-**Waking an idle session (experimental).** Claude Code has a research preview called channels, which lets a tool push a message into a session. Run `npx better-editor setup --channel`, then start Claude Code with `claude --dangerously-load-development-channels server:better-editor`. Edits you send then start the agent without you asking it to watch. This part has not been tested yet.
+**Approvals in Claude Code.** The first time, Claude Code asks whether to use the server it found in `.mcp.json`. Choose "Use this MCP server": the choice it starts on is to continue without it. It then asks before the first use of each tool; "Yes, and don't ask again" for `wait_for_edits` and `report_edits` keeps a watching agent from stopping at a prompt. Unless you let it accept edits, it goes on asking before every change to a file. While it waits for your answer, the page shows "Agent connected" instead of "Agent listening", and the edit stays with the agent. An edit whose change you refuse also stays with the agent: take it back on the page, or tell the agent to go on, and it is handed the edit again.
+
+**Waking an idle session (experimental).** Claude Code has a research preview called channels, which lets a tool push a message into a session. Run `npx better-editor setup --channel`, then start Claude Code with `claude --dangerously-load-development-channels server:better-editor` and confirm that it is for local development. An edit you send then starts the agent without you asking it to watch: it applies what is waiting and stops until you send the next one. It still stops at every approval prompt. A session started without that flag never gets the message, and works as it does without a channel. This was tried with Claude Code 2.1.346; a research preview can change.
 
 `npx better-editor status` shows the running dev servers, whether an agent is listening, and the edits that are waiting.
 
