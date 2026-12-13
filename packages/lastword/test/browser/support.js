@@ -287,9 +287,24 @@ export class Demo {
    * A page of the demo, with the editor in sight and switched on from the keyboard unless `mode` is "off".
    * `hidden` leaves the editor as a person first meets it: only its button is there, and `mode` is not used.
    */
-  open = async (path = '', mode = 'edit', { hidden = false } = {}) => {
+  /**
+   * @param asked false leaves out what a driven browser has to say to get the editor, so the page
+   *   comes as it does to an end-to-end test of the app itself: without it
+   */
+  open = async (path = '', mode = 'edit', { hidden = false, asked = true } = {}) => {
     const context = await this.#browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage();
+    if (!asked) {
+      await page.goto(this.url + path);
+      await page.waitForFunction(() => window.__lastWordLoaded);
+      if (!this.#hub) {
+        this.#hub = await page.evaluate(() => window.__lastWord);
+        this.#existing = new Set((await this.api('/api/state')).edits.map((edit) => edit.id));
+      }
+      return page;
+    }
+    // The editor stays out of a browser that a program drives, such as this one, unless it asks.
+    await page.addInitScript(() => localStorage.setItem('lastword:driven', '1'));
     // The editor remembers whether it was in sight. Most tests start with it there.
     if (!hidden) await page.addInitScript(() => localStorage.getItem('lastword:open') ?? localStorage.setItem('lastword:open', '1'));
     await page.goto(this.url + path);

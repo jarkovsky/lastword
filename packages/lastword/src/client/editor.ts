@@ -2517,10 +2517,29 @@ class Editor {
   }
 }
 
+/**
+ * Whether a program drives this browser, as an end-to-end test or an agent that takes a screenshot does.
+ * Neither is a person editing copy, and both should meet the app as it is: no button to click by mistake,
+ * nothing of the editor's in the picture. Such a browser gets the editor only when it asks for it.
+ */
+function driven(): boolean {
+  if (!navigator.webdriver) return false;
+  try {
+    return localStorage.getItem('lastword:driven') !== '1';
+  } catch {
+    // Storage is blocked, so it cannot have asked.
+    return true;
+  }
+}
+
 function start(): void {
   const config = window.__lastWord;
   if (!config || window.__lastWordLoaded || !document.body) return;
   window.__lastWordLoaded = true;
+  if (driven()) {
+    console.info("Last Word stays out of a browser that a program drives. To have it there, run localStorage.setItem('lastword:driven', '1') and load the page again.");
+    return;
+  }
   new Editor(config);
 }
 

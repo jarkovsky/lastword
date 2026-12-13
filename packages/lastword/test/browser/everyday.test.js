@@ -67,6 +67,26 @@ test('the editor waits behind one small button, and comes and goes with a click 
   await tidy(page);
 });
 
+test('a browser that a program drives gets no editor unless it asks for one', { skip, timeout: TIMEOUT }, async () => {
+  // As an end-to-end test of the app itself would open it.
+  const page = await open('', 'off', { asked: false });
+  assert.equal(await page.locator('last-word-root').count(), 0);
+  await page.keyboard.press('Alt+L');
+  await page.keyboard.press('Alt+E');
+  assert.equal(await page.locator('last-word-root').count(), 0);
+  // The page is the app's own: a link is followed.
+  await page.locator('nav a[href="#activity"]').click();
+  assert.equal(new URL(page.url()).hash, '#activity');
+
+  // Asked for, the editor is there from the next load on.
+  await page.evaluate(() => localStorage.setItem('lastword:driven', '1'));
+  await page.reload();
+  await ui(page, '.launcher').waitFor();
+  await page.keyboard.press('Alt+L');
+  await untilShown(page, true);
+  await tidy(page);
+});
+
 test("the button steps aside for another tool's button in its corner, and the tools keep clear of the card", { skip, timeout: TIMEOUT }, async () => {
   const page = await open('', 'off', { hidden: true });
   const box = (selector) => ui(page, selector).boundingBox();
