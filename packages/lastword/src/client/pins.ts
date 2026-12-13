@@ -1,0 +1,238 @@
+import { PIN_ATTR, PIN_TAG } from './dom.js';
+
+/**
+ * Keeps pieces of the editor's interface attached to elements of the page.
+ *
+ * A marker placed from a script follows its element a frame late: the browser
+ * scrolls the page before the script hears of it, so the marker swims behind
+ * its text. Here the browser does the following itself. Each element that
+ * carries a marker gets a name (CSS `anchor-name`), and the marker is positioned
+ * against that name. It then moves with the element in the same frame, in the
+ * page, in a scrolling panel inside the page, and under a header that sticks.
+ *
+ * The script still says where on the element the marker belongs, which changes
+ * with the layout and not with scrolling. Where a browser cannot attach one
+ * element to another, the marker is placed from the script on every frame.
+ */
+
+const NATIVE = typeof CSS !== 'undefined' && CSS.supports('anchor-name: --a') && CSS.supports('left: anchor(left)');
+const SHEETS = 'adoptedStyleSheets' in Document.prototype && 'replaceSync' in CSSStyleSheet.prototype;
+
+/**
+ * How long after a scroll a pin's own place cannot be trusted. Right after a
+ * scroll the browser still reports an attached pin where it was before.
+ */
+const SCROLL_SETTLE_MS = 120;
+
+/** Hides a pin whose element is scrolled out of its scroller. The value was renamed; older browsers know only the first name. */
+const VISIBLE = typeof CSS !== 'undefined' && CSS.supports('position-visibility', 'anchor-visible') ? 'anchor-visible' : 'anchors-visible';
+
+export class Pin {
+  /** The element the browser moves this pin with, when it does. */
+  anchor: Element | null = null;
+  /** Where the pin was last asked to be, as an offset from its anchor's box. */
+  private rx = 0;
+  private ry = 0;
+  /** The shift written to the pin. */
+  private tx = NaN;
+  private ty = NaN;
+  shown = false;
+
+  constructor(
+    readonly el: HTMLElement,
+    readonly root: ShadowRoot,
+  ) {}
+
+  private write(x: number, y: number): void {
+    if (x === this.tx && y === this.ty) return;
+    this.tx = x;
+    this.ty = y;
+    this.el.style.translate = `${Math.round(x * 100) / 100}px ${Math.round(y * 100) / 100}px`;
+  }
+
+  show(on: boolean): void {
+    if (on === this.shown) return;
+    this.shown = on;
+    this.el.style.display = on ? '' : 'none';
+    if (!on) this.detach();
+  }
+
+  private detach(): void {
+    if (!this.anchor) return;
+    this.anchor = null;
+    this.el.style.removeProperty('position-anchor');
+    this.el.style.left = '0';
+    this.el.style.top = '0';
+    this.tx = NaN;
+  }
+
+  /** Places the pin from the script, with nothing to hold on to. */
+  free(x: number, y: number): void {
+    this.detach();
+    if (Number.isNaN(this.tx)) {
+      this.write(x, y);
+      return;
+    }
+    // Where the pin is tells where its own corner of the window is: not at the
+    // window's corner when something around the editor moves its layer.
+    const at = this.el.getBoundingClientRect();
+    this.write(x - (at.left - this.tx), y - (at.top - this.ty));
+  }
+
+  /**
+   * Attaches the pin to a named element, at a point of the window. `settled` says the
+   * pin's own place can be trusted. Returns false when the browser did not attach it.
+   */
+  attach(anchor: Element, name: string, x: number, y: number, settled: boolean): boolean {
+    const box = anchor.getBoundingClientRect();
+    const rx = x - box.left;
+    const ry = y - box.top;
+    if (this.anchor !== anchor) {
+      this.anchor = anchor;
+      this.el.style.setProperty('position-anchor', name);
+      this.el.style.left = 'anchor(left)';
+      this.el.style.top = 'anchor(top)';
+      this.rx = rx;
+      this.ry = ry;
+      this.write(rx, ry);
+    } else {
+      // The browser has moved the pin with its element. Only a change against the element is written.
+      const dx = rx - this.rx;
+      const dy = ry - this.ry;
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+        this.rx = rx;
+        this.ry = ry;
+        this.write(this.tx + dx, this.ty + dy);
+      }
+    }
+    if (!settled) return true;
+    const at = this.el.getBoundingClientRect();
+    const ex = x - at.left;
+    const ey = y - at.top;
+    if (Math.abs(ex) <= 0.75 && Math.abs(ey) <= 0.75) return true;
+    // A pin the browser could not attach sits where its shift alone puts it. That happens when
+    // the element is in a layer of the page that comes after the editor's own element.
+    if (Math.abs(at.left - this.tx) < 0.75 && Math.abs(at.top - this.ty) < 0.75) return false;
+    // Whatever else is off, such as an element in the middle of an animation, is corrected at rest.
+    this.write(this.tx + ex, this.ty + ey);
+    return true;
+  }
+}
+
+export class Pins {
+  private names = new Map<Element, number>();
+  private spare: number[] = [];
+  private count = 0;
+  private used = new Set<Element>();
+  /** Elements the browser would not attach a pin to. */
+  private loose = new WeakSet<Element>();
+  private rules: CSSStyleSheet | null = null;
+  private readonly sheet: CSSStyleSheet | null = null;
+  private scrolledAt = 0;
+
+  /**
+   * @param host The editor's own element. Pins are its children, so the page's styles and scripts leave them alone.
+   * @param css The editor's styles, shared by every pin.
+   * @param mayName Whether an element of the page may be given a name yet.
+   */
+  constructor(
+    private readonly host: HTMLElement,
+    private readonly css: string,
+    private readonly mayName: (element: Element) => boolean,
+  ) {
+    if (SHEETS) {
+      this.sheet = new CSSStyleSheet();
+      this.sheet.replaceSync(css);
+    }
+    // Heard for every scrolling element, not only the page.
+    window.addEventListener('scroll', () => (this.scrolledAt = performance.now()), { capture: true, passive: true });
+  }
+
+  /** Gives a shadow root the editor's styles. */
+  style(root: ShadowRoot): void {
+    if (this.sheet) {
+      root.adoptedStyleSheets = [this.sheet];
+      return;
+    }
+    const style = document.createElement('style');
+    style.textContent = this.css;
+    root.prepend(style);
+  }
+
+  /** Whether nothing has scrolled for a moment, so that what is measured now is what is on screen. */
+  get settled(): boolean {
+    return performance.now() - this.scrolledAt > SCROLL_SETTLE_MS;
+  }
+
+  /** Makes a pin. `layer` orders pins that overlap; `clipped` hides it when its element is scrolled out of a panel. */
+  create(layer: number, clipped = false): Pin {
+    const el = document.createElement(PIN_TAG);
+    el.style.cssText = `z-index:${layer};display:none;${clipped ? `position-visibility:${VISIBLE};` : ''}`;
+    const root = el.attachShadow({ mode: 'open' });
+    this.style(root);
+    this.host.append(el);
+    return new Pin(el, root);
+  }
+
+  remove(pin: Pin): void {
+    pin.el.remove();
+  }
+
+  /** Forgets which elements could not hold a pin: the editor's element has moved, and they may hold one now. */
+  retry(): void {
+    this.loose = new WeakSet();
+  }
+
+  /** Shows a pin at a point of the window, attached to `anchor` when the browser can do that. */
+  place(pin: Pin, anchor: Element | null, x: number, y: number): void {
+    pin.show(true);
+    const name = anchor && !this.loose.has(anchor) ? this.nameOf(anchor) : null;
+    if (!anchor || !name) {
+      pin.free(x, y);
+      return;
+    }
+    this.used.add(anchor);
+    if (pin.attach(anchor, name, x, y, this.settled)) return;
+    this.loose.add(anchor);
+    pin.free(x, y);
+  }
+
+  /** Call once every frame after placing: elements that no pin holds on to any more lose their name. */
+  sweep(): void {
+    for (const [element, number] of this.names) {
+      if (this.used.has(element) && element.isConnected && !this.loose.has(element)) continue;
+      if (element.getAttribute(PIN_ATTR) === String(number)) element.removeAttribute(PIN_ATTR);
+      this.names.delete(element);
+      this.spare.push(number);
+    }
+    this.used.clear();
+  }
+
+  private nameOf(element: Element): string | null {
+    if (!NATIVE || !SHEETS || !element.isConnected) return null;
+    let number = this.names.get(element);
+    if (number === undefined) {
+      if (!this.mayName(element)) return null;
+      // An element that is not drawn has no place to hold a pin at.
+      if (!element.getClientRects().length) return null;
+      const spare = this.spare.pop();
+      number = spare ?? ++this.count;
+      if (spare === undefined) this.rule(number);
+      this.names.set(element, number);
+    }
+    // A page that replaces its style sheets takes the names with them.
+    if (this.rules && !document.adoptedStyleSheets.includes(this.rules)) {
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, this.rules];
+    }
+    if (element.getAttribute(PIN_ATTR) !== String(number)) element.setAttribute(PIN_ATTR, String(number));
+    return `--lw-pin-${number}`;
+  }
+
+  private rule(number: number): void {
+    if (!this.rules) {
+      this.rules = new CSSStyleSheet();
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, this.rules];
+    }
+    this.rules.insertRule(`[${PIN_ATTR}="${number}"] { anchor-name: --lw-pin-${number}; }`);
+  }
+}

@@ -1,0 +1,566 @@
+import { EventEmitter } from 'node:events';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ProjectIndex, normalizeText } from '../core/project.js';
+import {
+  type AgentActivity,
+  type AgentPresence,
+  type AgentWork,
+  type Edit,
+  type EditResult,
+  type HubState,
+  type OwnAgent,
+  PAGE_TAG,
+  type VariationRequest,
+} from '../shared/protocol.js';
+
+const AGENT_TIMEOUT_MS = 15_000;
+const MAX_FINISHED_EDITS = 200;
+const MAX_ACTIVITY = 60;
+const KINDS = new Set<Edit['kind']>(['text', 'block', 'note']);
+
+interface Persisted {
+  edits: Edit[];
+}
+
+/**
+ * Holds the edits of one project and moves them through their statuses.
+ * Emits `change` whenever anything a page or an agent can see has changed.
+ */
+export class Store extends EventEmitter {
+  readonly index: ProjectIndex;
+  private edits = new Map<string, Edit>();
+  private variations = new Map<string, VariationRequest>();
+  /** How many source literals matched an edit's old and new text when it was sent. */
+  private countsAtSend = new Map<string, { before: number; after: number }>();
+  /** When each agent's bridge was last heard from. */
+  private agents = new Map<string, number>();
+  /** How many connections each bridge holds open right now. */
+  private links = new Map<string, number>();
+  private waiting = new Set<string>();
+  /** Bridges that wake their agent when edits are sent: what is sent is left for them. */
+  private wakers = new Set<string>();
+  /** Which agent has each edit or variation request in hand. */
+  private taken = new Map<string, string>();
+  /** The agent the hub runs by itself, when it has one. */
+  private own: OwnAgent | undefined;
+  private activity: AgentActivity[] = [];
+  private activityId = 0;
+  private saveTimer: NodeJS.Timeout | null = null;
+  private readonly file: string;
+
+  constructor(readonly root: string) {
+    super();
+    this.setMaxListeners(0);
+    this.index = new ProjectIndex(root);
+    const dir = join(root, '.lastword');
+    mkdirSync(dir, { recursive: true });
+    // The folder holds this machine's edits and the hub's token: it ignores itself, so it never reaches git.
+    try {
+      writeFileSync(join(dir, '.gitignore'), '*\n', { flag: 'wx' });
+    } catch {
+      // Already there, or the folder cannot be written.
+    }
+    this.file = join(dir, 'state.json');
+    try {
+      const saved = JSON.parse(readFileSync(this.file, 'utf8')) as Persisted;
+      for (const edit of saved.edits ?? []) {
+        // Kinds of edit that an earlier version made and this one no longer has.
+        if (!KINDS.has(edit.kind)) continue;
+        // An agent that held an edit when the hub stopped is gone: offer the edit again.
+        if (edit.status === 'working') edit.status = 'sent';
+        this.edits.set(edit.id, edit);
+        // What the code held when the edit was sent went with the last hub. Counted again,
+        // the agent's report can still be checked against the code.
+        if (edit.status === 'sent') this.countForCheck(edit);
+      }
+    } catch {
+      // No saved state yet.
+    }
+  }
+
+  state(): HubState {
+    return {
+      edits: [...this.edits.values()].sort((a, b) => a.createdAt - b.createdAt),
+      variations: [...this.variations.values()],
+      agent: this.presence(),
+      activity: this.activity,
+    };
+  }
+
+  presence(): AgentPresence {
+    this.sweep();
+    return {
+      connected: this.agents.size > 0,
+      waiting: [...this.waiting].some((id) => this.agents.has(id)),
+      ...(this.own ? { own: this.own } : {}),
+    };
+  }
+
+  /** Whether an agent of the person's own will take what is sent: one is waiting for it, or is woken by it. */
+  externalTakes(): boolean {
+    this.sweep();
+    return [...this.waiting, ...this.wakers].some((id) => this.agents.has(id));
+  }
+
+  /** Says how the hub's own agent is doing. */
+  setOwn(own: Partial<OwnAgent>): void {
+    const next = { enabled: true, running: false, model: '', ...this.own, ...own };
+    if (JSON.stringify(next) === JSON.stringify(this.own)) return;
+    this.own = next;
+    this.emit('change');
+  }
+
+  /** Adds a line to what the person can follow of the agent's work. */
+  log(kind: AgentActivity['kind'], text: string): void {
+    const line = text.replace(/\s+/g, ' ').trim().slice(0, 600);
+    if (!line) return;
+    const last = this.activity[this.activity.length - 1];
+    if (last && last.kind === kind && last.text === line && (kind === 'step' || kind === 'say')) return;
+    this.activity = [...this.activity, { id: ++this.activityId, at: Date.now(), kind, text: line }].slice(-MAX_ACTIVITY);
+    this.emit('change');
+  }
+
+  /**
+   * Forgets agents that have gone quiet and offers what they had in hand again.
+   * The hub runs this on a timer, so a page learns that its agent has left.
+   */
+  sweep(): void {
+    const now = Date.now();
+    let lost = false;
+    for (const [id, seen] of this.agents) {
+      if (this.links.get(id) || now - seen <= AGENT_TIMEOUT_MS) continue;
+      this.forget(id);
+      lost = true;
+    }
+    if (lost) this.changed();
+  }
+
+  // ---- The page ----
+
+  /**
+   * Creates an edit, or replaces one that no agent has in hand: it goes back to
+   * waiting to be sent. An edit an agent is working on, or has finished, is left as it is.
+   */
+  saveEdit(edit: Edit): Edit {
+    const existing = this.edits.get(edit.id);
+    if (existing && (existing.status === 'working' || existing.status === 'applied' || existing.status === 'landed')) {
+      return existing;
+    }
+    const now = Date.now();
+    const saved: Edit = {
+      ...edit,
+      status: 'pending',
+      result: undefined,
+      previous: undefined,
+      confirmedBy: undefined,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    if (saved.kind !== 'text' && !saved.target.parent && !saved.resolution) {
+      // An element with no place of its own, as a Markdown file renders them: find it by its first words.
+      const words = firstWords(saved.beforeHtml ?? '') || saved.before;
+      const found = words ? this.index.resolve({ text: words, callers: saved.target.callers }) : undefined;
+      if (found?.kind === 'literal') saved.resolution = found;
+    }
+    this.countsAtSend.delete(saved.id);
+    this.edits.set(saved.id, saved);
+    this.changed();
+    return saved;
+  }
+
+  removeEdit(id: string): void {
+    if (this.edits.delete(id)) this.changed();
+  }
+
+  /** Clears edits that are finished, so the page stops showing them. */
+  dismiss(ids: string[]): void {
+    let removed = false;
+    for (const id of ids) {
+      const edit = this.edits.get(id);
+      if (edit && edit.status !== 'sent' && edit.status !== 'working') removed = this.edits.delete(id) || removed;
+    }
+    if (removed) this.changed();
+  }
+
+  /** Takes an edit back from the agent, so it waits on the page again. */
+  recall(id: string): Edit | null {
+    const edit = this.edits.get(id);
+    if (!edit || (edit.status !== 'sent' && edit.status !== 'working')) return edit ?? null;
+    edit.status = 'pending';
+    edit.updatedAt = Date.now();
+    this.taken.delete(id);
+    this.countsAtSend.delete(id);
+    this.changed();
+    return edit;
+  }
+
+  /** Hands pending edits to the agent. Returns how many were sent. */
+  send(ids?: string[]): number {
+    let count = 0;
+    for (const edit of this.edits.values()) {
+      if (edit.status !== 'pending' && edit.status !== 'failed' && edit.status !== 'mismatch') continue;
+      if (ids && !ids.includes(edit.id)) continue;
+      // An agent that tries again should know what went wrong the first time.
+      edit.previous = edit.status === 'pending' ? undefined : edit.result;
+      edit.status = 'sent';
+      edit.result = undefined;
+      edit.confirmedBy = undefined;
+      edit.updatedAt = Date.now();
+      this.countForCheck(edit);
+      // A message about the page is part of the conversation the person follows.
+      if (edit.kind === 'note' && edit.target.tag === PAGE_TAG) this.log('person', edit.note ?? '');
+      count++;
+    }
+    if (count) this.changed();
+    return count;
+  }
+
+  /**
+   * The page reports what it shows for an edit once the code has changed.
+   * `unchanged` says the element is as it was, whatever its words: an edit
+   * that only changes formatting reads the same before and after.
+   */
+  observe(id: string, shows: string, unchanged = false): void {
+    const edit = this.edits.get(id);
+    if (!edit || (edit.status !== 'applied' && edit.status !== 'landed' && edit.status !== 'working')) return;
+    const matches = !unchanged && normalizeText(shows) === normalizeText(edit.after);
+    if (matches) {
+      if (edit.status === 'landed' && edit.confirmedBy === 'page') return;
+      edit.status = 'landed';
+      edit.confirmedBy = 'page';
+    } else if (edit.status === 'working') {
+      return;
+    } else {
+      edit.status = 'mismatch';
+      const same = unchanged || normalizeText(shows) === normalizeText(edit.before);
+      edit.result = same
+        ? 'The agent reported this as done, but the page did not change.'
+        : `The agent reported this as done, but the page shows "${shows}".`;
+    }
+    edit.updatedAt = Date.now();
+    this.changed();
+  }
+
+  /** Creates and sends an edit that puts a landed edit's old text back. */
+  revert(id: string, newId: string): Edit | null {
+    const edit = this.edits.get(id);
+    if (!edit || (edit.status !== 'landed' && edit.status !== 'applied' && edit.status !== 'mismatch')) return null;
+    const now = Date.now();
+    const reverse: Edit = {
+      ...edit,
+      id: newId,
+      before: edit.after,
+      after: edit.before,
+      beforeHtml: edit.afterHtml,
+      afterHtml: edit.beforeHtml,
+      resolution: undefined,
+      status: 'pending',
+      result: undefined,
+      previous: undefined,
+      confirmedBy: undefined,
+      reverts: edit.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.edits.delete(id);
+    this.edits.set(reverse.id, reverse);
+    this.send([reverse.id]);
+    return reverse;
+  }
+
+  saveVariation(request: VariationRequest): VariationRequest {
+    const saved: VariationRequest = { ...request, status: 'waiting', options: [], createdAt: Date.now() };
+    this.variations.set(saved.id, saved);
+    this.changed();
+    return saved;
+  }
+
+  removeVariation(id: string): void {
+    this.taken.delete(id);
+    if (this.variations.delete(id)) this.changed();
+  }
+
+  // ---- The agent ----
+
+  agentSeen(id: string): void {
+    const known = this.agents.has(id);
+    this.agents.set(id, Date.now());
+    if (!known) this.emit('change');
+  }
+
+  /** A bridge opened or closed a connection it keeps open. An agent with one is present. */
+  agentLinked(id: string, open: boolean): void {
+    const count = (this.links.get(id) ?? 0) + (open ? 1 : -1);
+    if (count > 0) this.links.set(id, count);
+    else this.links.delete(id);
+    // A connection that closes after the bridge said goodbye must not bring the agent back.
+    if (open || this.agents.has(id)) this.agentSeen(id);
+  }
+
+  /** The bridge said goodbye: its agent's session is over. */
+  agentGone(id: string): void {
+    if (!this.agents.has(id) && !this.waiting.has(id)) return;
+    this.forget(id);
+    this.changed();
+  }
+
+  /** A bridge that wakes its agent when edits are sent. */
+  agentWakes(id: string): void {
+    this.wakers.add(id);
+  }
+
+  /** Puts back what an agent took and will not finish, without the agent itself having left. */
+  giveBack(id: string): void {
+    this.returnTaken(id);
+    this.changed();
+  }
+
+  /**
+   * Looks in the code for the edits an agent has in hand, while it is still at work.
+   * One that is found there has landed; the agent's report later does not undo that.
+   */
+  confirmTaken(id: string): void {
+    let landed = false;
+    this.index.refresh(true);
+    for (const [item, agent] of this.taken) {
+      const edit = this.edits.get(item);
+      if (agent !== id || edit?.status !== 'working' || !this.confirmedInSource(edit)) continue;
+      edit.status = 'landed';
+      edit.confirmedBy = 'source';
+      edit.updatedAt = Date.now();
+      landed = true;
+    }
+    if (landed) this.changed();
+  }
+
+  setWaiting(id: string, waiting: boolean): void {
+    const before = this.presence().waiting;
+    if (waiting) this.waiting.add(id);
+    else this.waiting.delete(id);
+    this.agents.set(id, Date.now());
+    if (before !== this.presence().waiting) this.emit('change');
+  }
+
+  private forget(id: string): void {
+    this.agents.delete(id);
+    this.links.delete(id);
+    this.waiting.delete(id);
+    this.wakers.delete(id);
+    this.returnTaken(id);
+  }
+
+  private returnTaken(id: string): void {
+    for (const [item, agent] of this.taken) {
+      if (agent !== id) continue;
+      this.taken.delete(item);
+      const edit = this.edits.get(item);
+      if (edit?.status === 'working') {
+        edit.status = 'sent';
+        edit.updatedAt = Date.now();
+      }
+      const request = this.variations.get(item);
+      if (request?.status === 'working') request.status = 'waiting';
+    }
+  }
+
+  /**
+   * Whether anything is waiting for an agent. For an agent that asks for work, that
+   * includes what it took before and never reported: it would not ask if it were still
+   * on it. The person turned its change down, or stopped it, or the answer never reached it.
+   */
+  hasWork(asking?: string): boolean {
+    for (const edit of this.edits.values()) if (edit.status === 'sent' || this.leftBy(asking, edit)) return true;
+    for (const request of this.variations.values()) if (request.status === 'waiting' || this.leftBy(asking, request)) return true;
+    return false;
+  }
+
+  private leftBy(agent: string | undefined, item: { id: string; status: string }): boolean {
+    return agent !== undefined && item.status === 'working' && this.taken.get(item.id) === agent;
+  }
+
+  /** How much is waiting for an agent to take. */
+  waitingWork(): { edits: number; variations: number } {
+    let edits = 0;
+    let variations = 0;
+    for (const edit of this.edits.values()) if (edit.status === 'sent') edits++;
+    for (const request of this.variations.values()) if (request.status === 'waiting') variations++;
+    return { edits, variations };
+  }
+
+  /**
+   * Takes back what an agent had in hand, so it waits on the page again, unsent.
+   * A message about the page is not a change that waits there: taken back, it is over.
+   * Returns how many edits wait on the page again.
+   */
+  recallTaken(agent: string): number {
+    let back = 0;
+    for (const [item, holder] of [...this.taken]) {
+      if (holder !== agent) continue;
+      this.taken.delete(item);
+      const edit = this.edits.get(item);
+      if (edit?.status !== 'working') continue;
+      this.countsAtSend.delete(item);
+      if (edit.kind === 'note' && edit.target.tag === PAGE_TAG) {
+        this.edits.delete(item);
+        continue;
+      }
+      edit.status = 'pending';
+      edit.updatedAt = Date.now();
+      back++;
+    }
+    this.changed();
+    return back;
+  }
+
+  /**
+   * Gives the agent everything that is waiting, and what it left unreported, and marks it as being worked on.
+   * `only` narrows that to edits or to requests for variations, and `limit` to so many of them.
+   * `leftToo` false leaves out what the agent took before: an agent that knows what it has in hand
+   * would otherwise be given the same thing twice and do it twice.
+   */
+  takeWork(agent = 'agent', only?: 'edits' | 'variations', limit = Infinity, leftToo = true): AgentWork {
+    const work: AgentWork = { edits: [], variations: [], root: this.root };
+    const again: string[] = [];
+    let fresh = false;
+    for (const edit of this.edits.values()) {
+      if (only === 'variations' || work.edits.length >= limit) break;
+      if (this.leftBy(agent, edit)) {
+        if (!leftToo) continue;
+        again.push(edit.id);
+      } else if (edit.status !== 'sent') continue;
+      else {
+        edit.status = 'working';
+        edit.updatedAt = Date.now();
+        this.taken.set(edit.id, agent);
+        fresh = true;
+      }
+      work.edits.push(edit);
+    }
+    for (const request of this.variations.values()) {
+      if (only === 'edits' || work.variations.length >= limit) break;
+      if (this.leftBy(agent, request)) {
+        if (!leftToo) continue;
+        again.push(request.id);
+      } else if (request.status !== 'waiting') continue;
+      else {
+        request.status = 'working';
+        this.taken.set(request.id, agent);
+        fresh = true;
+      }
+      work.variations.push(request);
+    }
+    if (again.length) work.again = again;
+    if (fresh) this.changed();
+    return work;
+  }
+
+  /** Records what the agent did with each edit, then checks the source for the ones it applied. */
+  report(results: EditResult[]): { id: string; status: Edit['status'] | 'unknown' }[] {
+    this.index.refresh(true);
+    const outcome = results.map((result) => {
+      const edit = this.edits.get(result.id);
+      if (!edit) return { id: result.id, status: 'unknown' as const };
+      this.taken.delete(edit.id);
+      // Taken back by the person, or already finished: the report changes nothing.
+      if (edit.status !== 'working' && edit.status !== 'sent' && edit.status !== 'landed') {
+        return { id: edit.id, status: edit.status };
+      }
+      if (edit.kind === 'note' && edit.target.tag === PAGE_TAG) {
+        // A message about the page lives on in the conversation, not in the list of changes.
+        if (result.status === 'failed') this.log('failed', result.note || 'The agent could not do that.');
+        else if (result.note) this.log('say', result.note);
+        this.edits.delete(edit.id);
+        this.countsAtSend.delete(edit.id);
+        return { id: edit.id, status: result.status === 'failed' ? ('failed' as const) : ('landed' as const) };
+      }
+      edit.result = result.note;
+      edit.updatedAt = Date.now();
+      if (edit.status === 'landed') {
+        // The page already showed the new text while the agent was still working.
+      } else if (result.status === 'failed') {
+        edit.status = 'failed';
+      } else if (edit.kind === 'note') {
+        // Nothing can check a request made in words: the agent's word is all there is.
+        edit.status = 'landed';
+        edit.confirmedBy = 'agent';
+      } else if (this.confirmedInSource(edit)) {
+        edit.status = 'landed';
+        edit.confirmedBy = 'source';
+      } else {
+        edit.status = 'applied';
+      }
+      this.countsAtSend.delete(edit.id);
+      return { id: edit.id, status: edit.status };
+    });
+    this.changed();
+    return outcome;
+  }
+
+  answerVariation(id: string, options: string[], failure?: string): boolean {
+    const request = this.variations.get(id);
+    if (!request) return false;
+    this.taken.delete(id);
+    request.options = options;
+    request.status = failure ? 'failed' : 'done';
+    request.result = failure;
+    this.changed();
+    return true;
+  }
+
+  // ---- Internals ----
+
+  /**
+   * True when the source now holds the new text in a place it did not before,
+   * or no longer holds the old text where it used to.
+   */
+  /** Notes how often the code holds an edit's old and new words, before an agent changes it. */
+  private countForCheck(edit: Edit): void {
+    this.countsAtSend.set(edit.id, { before: this.index.count(edit.before), after: this.index.count(edit.after) });
+  }
+
+  private confirmedInSource(edit: Edit): boolean {
+    if (edit.kind !== 'text') return false;
+    const then = this.countsAtSend.get(edit.id);
+    if (!then) return false;
+    const afterNow = this.index.count(edit.after);
+    const beforeNow = this.index.count(edit.before);
+    return afterNow > then.after && beforeNow < then.before;
+  }
+
+  private changed(): void {
+    this.prune();
+    this.emit('change');
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.save();
+    }, 200);
+  }
+
+  private prune(): void {
+    const finished = [...this.edits.values()].filter((edit) => edit.status === 'landed');
+    if (finished.length <= MAX_FINISHED_EDITS) return;
+    finished.sort((a, b) => a.updatedAt - b.updatedAt);
+    for (const edit of finished.slice(0, finished.length - MAX_FINISHED_EDITS)) this.edits.delete(edit.id);
+  }
+
+  save(): void {
+    const data: Persisted = { edits: [...this.edits.values()] };
+    const temporary = `${this.file}.tmp`;
+    try {
+      writeFileSync(temporary, JSON.stringify(data, null, 2));
+      renameSync(temporary, this.file);
+    } catch {
+      // The project folder may be read-only; edits then live only as long as the hub.
+    }
+  }
+}
+
+/** The first run of words in a piece of HTML, as the text node that holds it reads. */
+function firstWords(html: string): string {
+  const run = />([^<>]*[^<>\s][^<>]*)</.exec(html)?.[1] ?? '';
+  return run
+    .replace(/&(lt|gt|quot|#39|nbsp|amp);/g, (_, name: string) => ({ lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: '\u00a0', amp: '&' })[name] ?? '')
+    .trim();
+}

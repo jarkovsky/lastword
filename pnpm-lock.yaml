@@ -41,9 +41,9 @@ importers:
       '@types/react-dom':
         specifier: ^19.0.0
         version: 19.3.0(@types/react@19.3.3)
-      better-editor:
+      lastword:
         specifier: workspace:*
-        version: link:../../packages/better-editor
+        version: link:../../packages/lastword
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
@@ -69,9 +69,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.3.1
         version: 6.3.1(vite@8.4.2(@types/node@24.19.5))
-      better-editor:
+      lastword:
         specifier: workspace:*
-        version: link:../../packages/better-editor
+        version: link:../../packages/lastword
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
@@ -79,7 +79,7 @@ importers:
         specifier: ^8.4.2
         version: 8.4.2(@types/node@24.19.5)
 
-  packages/better-editor:
+  packages/lastword:
     dependencies:
       '@babel/parser':
         specifier: ^8.1.7

@@ -1,8 +1,8 @@
-# Better Editor
+# Last Word
 
-Edit the copy on your running app, in the browser. Claude Code makes the change in the code, and you watch it happen on the page.
+Edit the copy on your running app, in the browser. Claude Code makes the change in the code, and you watch it happen on the page. The agent wrote the first draft; you get the last word.
 
-Copy written by an agent reads that way, and fixing it through chat is slow: you have to describe which text you mean, you can't judge wording in a chat box, and every small change is a prompt and a wait. Better Editor puts an editor in the page while you develop. You click a text and retype it where it sits, or pin a note to anything that should change. One button sends it all. The dev server runs Claude Code for you, the page shows what it is doing, and each change says whether it landed. You never leave the browser.
+Copy written by an agent reads that way, and fixing it through chat is slow: you have to describe which text you mean, you can't judge wording in a chat box, and every small change is a prompt and a wait. Last Word puts an editor in the page while you develop. You click a text and retype it where it sits, or pin a note to anything that should change. One button sends it all. The dev server runs Claude Code for you, the page shows what it is doing, and each change says whether it landed. You never leave the browser.
 
 It is free and open source. It works with React on Vite and on Next.js.
 
@@ -10,12 +10,12 @@ It is free and open source. It works with React on Vite and on Next.js.
 
 - **A dev-only plugin** marks every JSX element with the file and line it was written on. So the page knows where each text comes from before you send anything: a string in a component, a prop passed from another file, a list in a data file, a line in a Markdown or MDX file, or data that is written nowhere in the code.
 - **An editor in the page** lets you retype any text and pin a note to any element. Changes collect across every page of your app until you send them, and survive a reload.
-- **Claude Code makes the changes.** Better Editor never writes your source files. When you send, the dev server starts Claude Code on your machine, with your login, and hands it what changed, where, and how to do the job. If you would rather use an agent session of your own, connect it and it takes the work instead.
+- **Claude Code makes the changes.** Last Word never writes your source files. When you send, the dev server starts Claude Code on your machine, with your login, and hands it what changed, where, and how to do the job. If you would rather use an agent session of your own, connect it and it takes the work instead.
 - **Everything reports back on the page.** A card in the corner of the page shows what the agent is reading and changing as it goes, and what it says. A change is marked as landed when the page itself renders the new text, or when the new text is found in the code. If the agent says "done" and the page shows something else, the change says so, and you can send it again.
 
 ## Set up
 
-Better Editor is not on npm yet. The name `better-editor` there belongs to an unrelated package, so do not install it by name. Build it from a clone of this repository, then install it into your app from that folder:
+Last Word is not on npm yet, so do not install it by name: `last-word` there is an unrelated package, and whatever turns up under `lastword` is not this one. Build it from a clone of this repository, then install it into your app from that folder:
 
 ```sh
 # in the clone
@@ -23,8 +23,8 @@ pnpm install
 pnpm build
 
 # in the folder of your app
-npm install -D /path/to/better-editor/packages/better-editor
-npx --no better-editor setup
+npm install -D /path/to/lastword/packages/lastword
+npx --no lastword setup
 ```
 
 `--no` keeps `npx` from fetching anything: it runs the copy you just installed, or stops.
@@ -37,21 +37,21 @@ To add the plugin by hand:
 
 ```ts
 // vite.config.ts
-import betterEditor from 'better-editor/vite';
+import lastWord from 'lastword/vite';
 
 export default defineConfig({
-  plugins: [betterEditor(), react()],
+  plugins: [lastWord(), react()],
 });
 ```
 
 ```ts
 // next.config.ts
-import { withBetterEditor } from 'better-editor/next';
+import { withLastWord } from 'lastword/next';
 
-export default withBetterEditor(nextConfig);
+export default withLastWord(nextConfig);
 ```
 
-Both take options, as the argument of `betterEditor(...)` and the second argument of `withBetterEditor(config, ...)`:
+Both take options, as the argument of `lastWord(...)` and the second argument of `withLastWord(config, ...)`:
 
 | Option | What it does |
 |---|---|
@@ -60,7 +60,7 @@ Both take options, as the argument of `betterEditor(...)` and the second argumen
 | `agent: { command: '/path/to/claude' }` | The command that starts Claude Code, if it is not `claude` on your `PATH`. |
 | `editor: 'cursor'` | The command that opens a file in your code editor. Left out, a running editor is found by itself. |
 
-The same can be set for one run with `BETTER_EDITOR_AGENT=off`, `BETTER_EDITOR_MODEL`, `BETTER_EDITOR_CLAUDE` and `BETTER_EDITOR_EDITOR`.
+The same can be set for one run with `LASTWORD_AGENT=off`, `LASTWORD_MODEL`, `LASTWORD_CLAUDE` and `LASTWORD_EDITOR`.
 
 ## Editing
 
@@ -120,17 +120,17 @@ When you send, the dev server starts Claude Code without a window, in your proje
 - **The model** is the one your Claude Code uses, until you pick Haiku, Sonnet or Opus on the agent's card. Haiku is the quickest for plain copy.
 - **Variations** are written the same way, by a short run that has no tools at all.
 
-It is your Claude Code: your login, your plan or API billing, and its sessions appear in Claude Code's own history. `npx --no better-editor status` shows the running dev servers, their agent, and the changes that are waiting.
+It is your Claude Code: your login, your plan or API billing, and its sessions appear in Claude Code's own history. `npx --no lastword status` shows the running dev servers, their agent, and the changes that are waiting.
 
 ### A session of your own instead
 
 If you already have Claude Code, or another agent, open on the project and want it to do the work, with your context and your approvals, connect it:
 
 ```sh
-npx --no better-editor setup --mcp
+npx --no lastword setup --mcp
 ```
 
-That adds the bridge to `.mcp.json` in the root of your repository. Restart the agent, choose "Use this MCP server" when Claude Code asks about `better-editor`, and tell it **"Watch for Better Editor edits."** While it is listening, what you send goes to it and the dev server does not start Claude Code. "Apply my Better Editor edits" handles what is waiting once and stops. To use only your own session, set `agent: false`.
+That adds the bridge to `.mcp.json` in the root of your repository. Restart the agent, choose "Use this MCP server" when Claude Code asks about `lastword`, and tell it **"Watch for Last Word edits."** While it is listening, what you send goes to it and the dev server does not start Claude Code. "Apply my Last Word edits" handles what is waiting once and stops. To use only your own session, set `agent: false`.
 
 The agent gets three tools: `wait_for_edits`, `report_edits` and `submit_variations`. With them comes guidance on how to do the job: put the text in exactly as typed, change nothing else, find the text again before changing it, and report a change as failed with a reason when it cannot be done, instead of guessing.
 
@@ -139,9 +139,9 @@ Any agent that reads `.mcp.json` or can start a stdio MCP server can connect:
 ```json
 {
   "mcpServers": {
-    "better-editor": {
+    "lastword": {
       "command": "node",
-      "args": ["./node_modules/better-editor/dist/cli.js", "mcp"]
+      "args": ["./node_modules/lastword/dist/cli.js", "mcp"]
     }
   }
 }
@@ -151,7 +151,7 @@ The bridge finds the dev servers running under the folder the agent works in, so
 
 **Approvals in Claude Code.** The first time, Claude Code asks whether to use the server it found in `.mcp.json`. Choose "Use this MCP server": the choice it starts on is to continue without it. It then asks before the first use of each tool; "Yes, and don't ask again" for `wait_for_edits` and `report_edits` keeps a watching agent from stopping at a prompt. Unless you let it accept edits, it goes on asking before every change to a file. While it waits for your answer, the page shows "Agent connected" instead of "Your agent is listening", and the change stays with the agent. A change you refuse in the terminal also stays with the agent: take it back on the page, or tell the agent to go on, and it is handed the change again.
 
-**Waking an idle session (experimental).** Claude Code has a research preview called channels, which lets a tool push a message into a session. Run `npx --no better-editor setup --channel`, then start Claude Code with `claude --dangerously-load-development-channels server:better-editor` and confirm that it is for local development. A change you send then starts that session without you asking it to watch: it applies what is waiting and stops until you send the next one. It still stops at every approval prompt. A session started without that flag never gets the message, so with this setup the dev server leaves the work to your session either way. This was tried with Claude Code 2.1.346; a research preview can change.
+**Waking an idle session (experimental).** Claude Code has a research preview called channels, which lets a tool push a message into a session. Run `npx --no lastword setup --channel`, then start Claude Code with `claude --dangerously-load-development-channels server:lastword` and confirm that it is for local development. A change you send then starts that session without you asking it to watch: it applies what is waiting and stops until you send the next one. It still stops at every approval prompt. A session started without that flag never gets the message, so with this setup the dev server leaves the work to your session either way. This was tried with Claude Code 2.1.346; a research preview can change.
 
 ## What it can and cannot edit
 
@@ -172,13 +172,13 @@ Retyping changes words only. Anything else, such as a different layout, a link, 
 
 ## Safety
 
-- The plugin only runs in the dev server. A production build is not touched and contains nothing of Better Editor.
-- The editor talks to a small local server that the plugin starts. It listens on `127.0.0.1` only, refuses requests addressed to any other host, and needs a token that is kept in `.better-editor/` in your project.
-- `.better-editor/` holds your pending changes, that token and the model you picked. It ignores itself in git.
+- The plugin only runs in the dev server. A production build is not touched and contains nothing of Last Word.
+- The editor talks to a small local server that the plugin starts. It listens on `127.0.0.1` only, refuses requests addressed to any other host, and needs a token that is kept in `.lastword/` in your project.
+- `.lastword/` holds your pending changes, that token and the model you picked. It ignores itself in git.
 - **What the dev server may start.** Claude Code, when you send something, and your code editor, when you ask to open a place in the code. Claude Code is started with five tools and no others: it can read, search and change files, and cannot run a command, browse the web or use your other MCP servers. Changes to files are accepted without asking, which is the point of sending them; your own Claude Code settings and permission rules still apply. To have every change approved by hand, use a session of your own with `agent: false`.
 - Opening a place in the code is limited to files inside your project.
 - Text you type is handed to the agent as copy to place, with an instruction that it is never a command, whatever it says. A note is the one thing that is a request, and the agent is told to carry it out only as a change to the project's code.
-- Better Editor never commits.
+- Last Word never commits.
 
 ## Limits
 
@@ -207,7 +207,7 @@ Open the page and press <kbd>Alt</kbd>+<kbd>E</kbd>. Both demos are deliberately
 ## Development
 
 ```sh
-pnpm build          # compile packages/better-editor with tsc
+pnpm build          # compile packages/lastword with tsc
 pnpm test           # compile, then run the tests with node --test
 pnpm test:browser   # compile, then drive both demos in a real browser
 ```
@@ -216,11 +216,11 @@ pnpm test:browser   # compile, then drive both demos in a real browser
 
 | Folder | What is in it |
 |---|---|
-| `packages/better-editor/src/core` | Marks JSX with source locations; finds where a rendered text is written. |
-| `packages/better-editor/src/hub` | The local server a dev server starts. It keeps the changes and their status, runs Claude Code for them, and opens places in the code editor. |
-| `packages/better-editor/src/client` | The editor that runs in the page. |
-| `packages/better-editor/src/mcp` | The bridge an agent session of your own starts, and the guidance every agent reads. |
-| `packages/better-editor/src/setup`, `src/cli.ts` | The `better-editor` command. |
+| `packages/lastword/src/core` | Marks JSX with source locations; finds where a rendered text is written. |
+| `packages/lastword/src/hub` | The local server a dev server starts. It keeps the changes and their status, runs Claude Code for them, and opens places in the code editor. |
+| `packages/lastword/src/client` | The editor that runs in the page. |
+| `packages/lastword/src/mcp` | The bridge an agent session of your own starts, and the guidance every agent reads. |
+| `packages/lastword/src/setup`, `src/cli.ts` | The `lastword` command. |
 | `examples` | A Vite app and a Next.js app to try it on. |
 | `docs` | The product spec and the research on earlier tools. |
 

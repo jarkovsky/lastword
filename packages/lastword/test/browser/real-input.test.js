@@ -1,0 +1,639 @@
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Demo, click, clickMarker, markerOn, markers, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until } from './support.js';
+
+/**
+ * Drives the Vite demo in a real browser, with a real mouse and keyboard.
+ * `support.js` says why, what it needs, and what stands in for Claude Code.
+ */
+
+const source = 'src/App.tsx';
+const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/vite-demo/', import.meta.url))), [source]);
+const { skip, api, edits, recorded, discardEdits, plan, lines, open, tidy, read } = demo;
+const TIMEOUT = 60_000;
+const HEADING = 'Unlock the power of seamless invoicing';
+
+before(() => demo.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort']));
+after(() => demo.stop());
+
+test('a click starts an edit, and what is typed replaces the words', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  await retype(page, page.locator('main h1'), 'Invoices that send themselves');
+
+  const [edit] = await recorded();
+  assert.equal(edit.kind, 'text');
+  assert.equal(edit.before, HEADING);
+  assert.equal(edit.after, 'Invoices that send themselves');
+  assert.equal(edit.resolution.kind, 'literal');
+  assert.equal(edit.resolution.source.file, 'src/App.tsx');
+  assert.equal(edit.status, 'pending');
+  assert.equal(await page.locator('main h1:visible').textContent(), 'Invoices that send themselves');
+  // No file name is shown for it anywhere: the code is one click away instead.
+  await clickMarker(page, page.locator('main h1:visible'), 'A text change');
+  await ui(page, '.popover .item').waitFor();
+  assert.doesNotMatch(await ui(page, '.popover').textContent(), /App\.tsx/);
+  await ui(page, '.popover .btn:has-text("Open in editor")').waitFor();
+
+  await tidy(page);
+});
+
+test('a link does not take the page anywhere while the editor is on', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  await click(page, page.locator('a[href="#docs"]'));
+  await typed(page).waitFor();
+  assert.equal(new URL(page.url()).hash, '');
+  await page.keyboard.press('Escape');
+  await tidy(page);
+});
+
+test('only the words can be changed: no formatting, no new line, and a text cannot be emptied', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  await click(page, page.locator('main h1'));
+  await typed(page).waitFor();
+  // The card beside the text has nothing to format with, or to delete and duplicate with.
+  assert.deepEqual(
+    await ui(page, '.sheet.edit :is(.field, .do .label)').evaluateAll((items) => items.map((item) => item.textContent)),
+    ['What should change about this text?', 'See variations', 'Open in code editor', 'Done'],
+  );
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('ControlOrMeta+B');
+  await page.keyboard.press('ControlOrMeta+I');
+  await page.keyboard.type('Plain');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type(' words');
+  assert.equal(await typed(page).evaluate((clone) => clone.innerHTML), 'Plain words');
+  await page.keyboard.press('Enter');
+  const [edit] = await recorded();
+  assert.equal(edit.kind, 'text');
+  assert.equal(edit.after, 'Plain words');
+  await discardEdits();
+  await page.waitForFunction((text) => document.querySelector('main h1').textContent === text, HEADING);
+
+  // Taking every word out is not a change. Removing something is asked for with a note.
+  await click(page, page.locator('main h1'));
+  await typed(page).waitFor();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Enter');
+  await ui(page, '.toast:has-text("Nothing was changed")').waitFor();
+  assert.equal((await edits()).length, 0);
+  assert.equal(await page.locator('main h1:visible').textContent(), HEADING);
+  await tidy(page);
+});
+
+test('what is sent is made in the code by the agent, and the page shows it happen', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', delay: 500, reply: 'The button says it shorter now.' });
+  const page = await open();
+  try {
+    // The padding of a button still means its words.
+    const start = page.locator('.hero .actions button', { hasText: 'Get started' });
+    await click(page, start, 0.06, 0.5);
+    await typed(page).waitFor();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type('Start free');
+    await page.keyboard.press('Enter');
+    const [edit] = await recorded();
+    assert.equal(edit.after, 'Start free');
+
+    await click(page, ui(page, '.dock .send'));
+    // While the agent has it: the marker turns, and the agent's card says what it is at.
+    await until(async () => (await edits())[0].status === 'working', 'the agent to take the edit');
+    await ui(page, '.marker .spinner').waitFor();
+    await ui(page, '.dock .agent.busy').waitFor();
+    const landed = await until(async () => {
+      const [now] = await edits();
+      return now.status === 'landed' ? now : null;
+    }, 'the edit to land');
+    assert.ok(['source', 'page'].includes(landed.confirmedBy));
+    assert.match(read(source), /<Button>Start free<\/Button>/);
+    assert.equal(await page.locator('.hero .actions button').first().textContent(), 'Start free');
+    await ui(page, '.marker[data-tone="landed"]').waitFor();
+    await ui(page, '.dock .agent.ready').waitFor();
+
+    // The conversation is in the page: nothing has to be looked up in a terminal.
+    await click(page, ui(page, '.dock .agent'));
+    await ui(page, '.feed .line.done').waitFor();
+    const feed = await ui(page, '.feed .line').allTextContents();
+    assert.deepEqual(feed.slice(0, 4), ['Started on 1 change.', 'Reading src/App.tsx', 'Changing src/App.tsx', 'The button says it shorter now.']);
+    assert.match(feed[4], /^Finished in \d+ s\.$/);
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('with Live on, a change goes to the agent as soon as it is made', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  try {
+    await click(page, ui(page, '.dock .agent'));
+    const live = ui(page, '.dock .switch');
+    assert.equal(await live.getAttribute('aria-checked'), 'false');
+    await click(page, live);
+    await ui(page, '.dock .switch[aria-checked="true"]').waitFor();
+    await page.keyboard.press('Escape');
+    // The conversation is closed, and the keyboard is back with the page at once: the mode keys work.
+    await page.keyboard.press('Alt+N');
+    await ui(page, '.rail .tool.on[data-mode="note"]').waitFor();
+    await page.keyboard.press('Alt+E');
+    await ui(page, '.rail .tool.on[data-mode="edit"]').waitFor();
+
+    await retype(page, page.locator('.features h2'), 'All in one place');
+    // Send is never pressed.
+    await until(async () => (await edits())[0]?.status === 'landed', 'the edit to land by itself');
+    assert.match(read(source), /<h2>All in one place<\/h2>/);
+    assert.equal(await page.locator('.features h2').textContent(), 'All in one place');
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a message written in the page is answered there, and the agent can be stopped', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  try {
+    await click(page, ui(page, '.dock .agent'));
+    const box = ui(page, 'textarea[aria-label="Message for the agent"]');
+    // The box has the keyboard as soon as the conversation is opened: nothing typed right away is lost.
+    await page.keyboard.type('Make the tone warmer');
+    assert.equal(await box.inputValue(), 'Make the tone warmer');
+    await page.keyboard.press('Enter');
+    // The conversation may hold what earlier tests said: this is about its end.
+    const said = () => ui(page, '.feed .line.person, .feed .line.say').allTextContents();
+    await until(async () => (await said()).at(-1) === 'Looked at: Make the tone warmer', 'the answer');
+    assert.deepEqual((await said()).slice(-2), ['Make the tone warmer', 'Looked at: Make the tone warmer']);
+    // It is a conversation, not a change to keep track of.
+    assert.equal((await edits()).length, 0);
+    assert.equal(await box.inputValue(), '');
+
+    plan({ mode: 'hang' });
+    await page.keyboard.type('Rewrite everything');
+    await page.keyboard.press('Enter');
+    const stop = ui(page, '.dock .btn:has-text("Stop")');
+    await stop.waitFor();
+    await click(page, stop);
+    await until(async () => (await ui(page, '.feed .line').last().getAttribute('class')).includes('stopped'), 'the conversation to say it was stopped');
+    await until(async () => !(await api('/api/state')).agent.own.running, 'the run to stop');
+    // A stopped message is over: nothing of it is left to be sent again, by hand or by Live.
+    assert.deepEqual((await api('/api/state')).edits.filter((edit) => edit.target.tag === 'page'), []);
+    assert.equal(await ui(page, '.dock .send').count(), 0);
+  } finally {
+    plan({ mode: 'apply' });
+    await tidy(page);
+  }
+});
+
+test('other wordings are tried on in the text itself and stepped through with the arrow keys', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  const lead = page.locator('main .lead');
+  const first = (await lead.textContent()).trim();
+  await click(page, lead);
+  await typed(page).waitFor();
+  await click(page, tool(page, 'See variations'));
+  const where = ui(page, '.wordings .where');
+  await where.waitFor();
+  const shown = () => page.locator('main .lead:visible').textContent();
+  assert.equal(await where.textContent(), '1 / 4');
+  assert.equal(await shown(), `${first}, take 1`);
+
+  await page.keyboard.press('ArrowRight');
+  await until(async () => (await where.textContent()) === '2 / 4', 'the second wording');
+  assert.equal(await shown(), `${first}, take 2`);
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await until(async () => (await where.textContent()) === 'Original', 'the text as it was');
+  assert.equal(await shown(), first);
+  // Nothing is recorded by looking.
+  assert.equal((await edits()).length, 0);
+
+  // Asking again, for something in particular.
+  await click(page, ui(page, '.wordings input'));
+  await page.keyboard.type('shorter');
+  await click(page, ui(page, '.wordings .stepper button[aria-label="Fewer"]'));
+  await click(page, ui(page, '.wordings .go:has-text("Ask again")'));
+  await until(async () => (await where.textContent().catch(() => '')) === '1 / 3', 'three more wordings');
+  assert.equal(await shown(), `shorter: ${first}, take 1`);
+  await page.keyboard.press('ArrowRight');
+  await until(async () => (await where.textContent()) === '2 / 3', 'the second of them');
+  await click(page, ui(page, '.wordings .tool.primary'));
+
+  const [edit] = await recorded();
+  assert.equal(edit.kind, 'text');
+  assert.equal(edit.before, first);
+  assert.equal(edit.after, `shorter: ${first}, take 2`);
+  assert.equal(edit.status, 'pending');
+  assert.equal(await shown(), `shorter: ${first}, take 2`);
+  await tidy(page);
+});
+
+test('a note is pinned to anything, and one marker shows a text change and a note together', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  await retype(page, page.locator('main h1'), 'Invoices that send themselves');
+  await recorded();
+  await pinNote(page, page.locator('main h1:visible'), 'Smaller on phones');
+  // Something that is not text takes a note as well: here a card, clicked on its padding.
+  await pinNote(page, page.locator('.card').first(), 'Swap this card with the next one', 0.5, 0.04);
+  await recorded(3);
+  // In note mode clicking does not retype.
+  assert.equal(await typed(page).count(), 0);
+
+  const found = await until(async () => ((await markers(page)).length === 2 ? markers(page) : null), 'two markers');
+  const heading = found.find((marker) => marker.on === 'h1');
+  assert.equal(heading.title, 'A text change and a note.');
+  const card = found.find((marker) => marker.on !== 'h1');
+  assert.equal(card.on, 'article');
+  assert.equal(card.title, 'A note. Not sent yet');
+
+  await clickMarker(page, page.locator('main h1:visible'), 'A text change and a note');
+  await ui(page, '.popover .item').first().waitFor();
+  assert.deepEqual(await ui(page, '.popover .item .head').evaluateAll((heads) => heads.map((head) => head.textContent.replace(/·.*/, '').trim())), ['Text', 'Note']);
+  // The note is thrown away from there; the text change stays, and the marker says so.
+  await click(page, ui(page, '.popover .item').nth(1).locator('.btn:has-text("Discard")'));
+  await until(async () => (await edits()).length === 2, 'the note to go');
+  await until(async () => (await markerOn(page, 'h1'))?.title === 'A text change. Not sent yet', 'the marker to say what is left');
+
+  const kinds = (await edits()).map((edit) => `${edit.kind}: ${edit.note ?? edit.after}`);
+  assert.deepEqual(kinds, ['text: Invoices that send themselves', 'note: Swap this card with the next one']);
+  await tidy(page);
+});
+
+test('a marker stays on its element while the page scrolls, inside a scrolling panel, and hides under a header that sticks', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  await retype(page, page.locator('main h1'), 'Invoices that send themselves');
+  await recorded();
+  const item = page.locator('.activity-list li').nth(1);
+  await pinNote(page, item, 'Say who paid');
+  await recorded(2);
+  await page.keyboard.press('Escape');
+
+  // The page, scrolled with the wheel.
+  await page.evaluate(() => scrollTo(0, 0));
+  const atTop = await until(async () => {
+    const marker = await markerOn(page, 'h1');
+    return marker && !marker.covered && marker.drawn ? marker : null;
+  }, 'the marker on the heading');
+  await page.mouse.move(640, 600);
+  await page.mouse.wheel(0, 60);
+  await page.waitForFunction(() => scrollY === 60);
+  // Measured at once: the browser holds it to the element, no script has to catch up.
+  const moved = await markerOn(page, 'h1');
+  assert.deepEqual([moved.dx, moved.dy], [atTop.dx, atTop.dy]);
+  assert.equal(moved.top, atTop.top - 60);
+
+  // Under the header that sticks to the top, it does not show through.
+  const under = await page.evaluate(() => {
+    const header = document.querySelector('.nav').getBoundingClientRect();
+    const heading = document.querySelector('main h1').getBoundingClientRect();
+    // As far as it takes to bring the top of the heading to the middle of the header.
+    return Math.round(heading.top - header.bottom / 2);
+  });
+  await page.mouse.wheel(0, under);
+  await until(async () => (await markerOn(page, 'h1'))?.covered, 'the marker to hide under the header');
+  assert.equal(await ui(page, '.marker[data-covered]').evaluate((button) => getComputedStyle(button).visibility), 'hidden');
+  await page.mouse.wheel(0, -under - 60);
+  await until(async () => (await markerOn(page, 'h1'))?.covered === false, 'the marker to show again');
+
+  // A panel that scrolls inside the page.
+  await item.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+  const inPanel = await until(async () => {
+    const marker = await markerOn(page, 'li');
+    return marker?.drawn ? marker : null;
+  }, 'the marker on the list item');
+  const list = await page.locator('.activity-list').boundingBox();
+  await page.mouse.move(list.x + list.width / 2, list.y + list.height / 2);
+  await page.mouse.wheel(0, 30);
+  await page.waitForFunction(() => document.querySelector('.activity-list').scrollTop === 30);
+  const scrolled = await markerOn(page, 'li');
+  assert.deepEqual([scrolled.dx, scrolled.dy], [inPanel.dx, inPanel.dy]);
+  assert.equal(scrolled.top, inPanel.top - 30);
+  assert.equal(scrolled.drawn, true);
+  // Scrolled out of the panel, the marker goes with its element and is not left floating over the page.
+  await page.mouse.wheel(0, 200);
+  await until(async () => (await markerOn(page, 'li'))?.drawn === false, 'the marker to leave with its element');
+  await page.mouse.wheel(0, -230);
+  await until(async () => (await markerOn(page, 'li'))?.drawn, 'the marker to come back');
+
+  await tidy(page);
+});
+
+test('text in a dialog is retyped with its marker held to it, and markers behind the dialog do not show through', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  await retype(page, page.locator('.invoices th').first(), 'Number');
+  await recorded();
+  await until(async () => (await markerOn(page, 'th'))?.drawn, 'the marker on the table heading');
+
+  // The page opens its dialog itself, with the editor off.
+  await page.keyboard.press('Escape');
+  await ui(page, '.rail .tool.on[data-mode="off"]').waitFor();
+  await click(page, page.locator('.dashboard > button', { hasText: 'Send reminders' }));
+  await page.locator('.dialog').waitFor();
+  await switchOn(page, 'edit');
+  await retype(page, page.locator('.dialog h3'), 'Send the reminders?');
+  const made = await recorded(2);
+  assert.equal(made[1].before, 'Are you sure you want to proceed?');
+
+  // The dialog does not move with the page. Its marker is still held by the browser, and can be clicked.
+  const inDialog = await until(async () => {
+    const marker = await markerOn(page, 'h3');
+    return marker?.drawn ? marker : null;
+  }, 'the marker in the dialog');
+  assert.equal(inDialog.covered, false);
+  // The table heading is under the dialog's backdrop now.
+  await until(async () => (await markerOn(page, 'th'))?.covered, 'the marker behind the dialog to hide');
+
+  await click(page, ui(page, '.marker[title^="A text change"]:not([data-covered])'));
+  await ui(page, '.popover .item').waitFor();
+  await click(page, ui(page, '.popover .btn:has-text("Discard")'));
+  await until(async () => (await edits()).length === 1, 'the change in the dialog to go');
+  assert.equal(await page.locator('.dialog h3').textContent(), 'Are you sure you want to proceed?');
+  await tidy(page);
+});
+
+test('what the pointer is over follows the page when it scrolls under a pointer that stays still', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  await page.evaluate(() => scrollTo(0, 0));
+  const { x, y } = await point(page.locator('main .lead'));
+  await page.mouse.move(x, y, { steps: 3 });
+  const outlined = () =>
+    page.evaluate(() => {
+      const pin = [...document.querySelectorAll('last-word-pin')].find((item) => item.shadowRoot?.querySelector('.outline.hover') && item.style.display !== 'none');
+      const number = pin?.style.positionAnchor.replace('--lw-pin-', '');
+      return number ? document.querySelector(`[data-lw-pin="${number}"]`)?.className || document.querySelector(`[data-lw-pin="${number}"]`)?.localName : null;
+    });
+  await until(async () => (await outlined()) === 'lead', 'the outline around the paragraph');
+  // As far as it takes to bring the fine print under the pointer.
+  const down = await page.evaluate((at) => {
+    const fine = document.querySelector('.hero p.fine').getBoundingClientRect();
+    return Math.round(fine.top + fine.height / 2 - at);
+  }, y);
+  await page.mouse.wheel(0, down);
+  await until(async () => (await outlined()) === 'fine', 'the outline to move to what is under the pointer now');
+  await tidy(page);
+});
+
+test('a place in the code opens in the code editor, from the keyboard and mouse and from the card beside the text', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  const { x, y } = await point(page.locator('main h1'));
+  await page.keyboard.down('Alt');
+  await page.mouse.click(x, y);
+  await page.keyboard.up('Alt');
+  await ui(page, '.toast:has-text("Opened in fake-editor.mjs.")').waitFor();
+  // Nothing was started by that click.
+  assert.equal(await typed(page).count(), 0);
+  const [asked] = await until(async () => (lines('editor.jsonl').length ? lines('editor.jsonl') : null), 'the editor to be asked');
+  assert.match(asked[0], /examples\/vite-demo\/src\/App\.tsx:\d+:\d+$/);
+  const line = Number(asked[0].match(/:(\d+):\d+$/)[1]);
+  assert.match(demo.original[source].split('\n')[line - 1], new RegExp(HEADING));
+
+  // Words that come from data open where they are written, in another file.
+  await click(page, page.locator('.card h3').first());
+  await typed(page).waitFor();
+  await click(page, tool(page, 'Open in code editor'));
+  const second = await until(async () => lines('editor.jsonl')[1], 'the editor to be asked again');
+  assert.match(second[0], /examples\/vite-demo\/src\/data\.ts:\d+:\d+$/);
+  await page.keyboard.press('Escape');
+  await tidy(page);
+});
+
+test('a card goes beside a text that fills its line, under one that does not, and stays in sight on something taller than the window', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  const box = (locator) => locator.evaluate((element) => element.getBoundingClientRect().toJSON());
+  const sheet = ui(page, '.sheet.edit');
+
+  // A heading with room next to it: what stands under it can still be read.
+  await click(page, page.locator('main h1'));
+  await typed(page).waitFor();
+  await tool(page, 'See variations').waitFor();
+  let text = await box(typed(page));
+  let card = await until(async () => {
+    const now = await box(sheet);
+    return now.width > 0 && now.left >= text.right ? now : null;
+  }, 'the card to be beside the heading');
+  assert.ok(card.top < text.bottom && card.bottom > text.top, 'the card is level with the heading');
+  await page.keyboard.press('Escape');
+
+  // A link in the middle of a sentence: beside it is the rest of the sentence.
+  await click(page, page.locator('a[href="#docs"]'));
+  await typed(page).waitFor();
+  await tool(page, 'See variations').waitFor();
+  text = await box(typed(page));
+  card = await until(async () => {
+    const now = await box(sheet);
+    return now.width > 0 ? now : null;
+  }, 'the card for the sentence');
+  assert.ok(card.top >= text.bottom || card.bottom <= text.top, 'the card is under or over the sentence, not on it');
+  await page.keyboard.press('Escape');
+
+  // The page's content as a whole is taller than the window: there is no room around it.
+  await switchOn(page, 'note');
+  await page.evaluate(() => window.scrollTo(0, 300));
+  const main = await box(page.locator('main'));
+  assert.ok(main.height > 900, 'the demo page is taller than the window');
+  // Its left padding, where no text is.
+  await page.mouse.click(main.left + 4, 450);
+  await noteField(page).waitFor();
+  const note = await until(async () => {
+    const now = await box(ui(page, '.sheet.note'));
+    return now.width > 0 ? now : null;
+  }, 'the note card');
+  assert.ok(note.top >= 0 && note.bottom <= 900 && note.left >= 0 && note.right <= 1280, `the note card is in the window: ${JSON.stringify(note)}`);
+  await page.keyboard.press('Escape');
+  await tidy(page);
+});
+
+test('in a narrow window the tools move out of the way of the text that is being retyped', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  await page.setViewportSize({ width: 820, height: 620 });
+  const rail = ui(page, '.rail');
+  const box = (locator) => locator.evaluate((element) => element.getBoundingClientRect().toJSON());
+  // Half way down the window, once they have followed it to its new size.
+  const home = await until(async () => {
+    const now = await box(rail);
+    return Math.abs(now.top - (620 - now.height) / 2) < 1 ? now : null;
+  }, 'the tools to be half way down the narrow window');
+  // Scrolled so that the heading lies where the tools are.
+  const heading = page.locator('.features h2');
+  await heading.evaluate((element, y) => window.scrollBy(0, element.getBoundingClientRect().top - y), home.top + 30);
+  const { x, y } = await heading.evaluate((element) => {
+    const at = element.getBoundingClientRect();
+    return { x: at.left + 120, y: at.top + at.height / 2 };
+  });
+  await page.mouse.click(x, y);
+  await typed(page).waitFor();
+  const text = await box(typed(page));
+  assert.ok(text.left < home.right && text.bottom > home.top && text.top < home.bottom, 'the heading reaches under where the tools were');
+  // Aside from the text, and from the card that belongs to it, which lies at the same edge here.
+  const apart = (one, other) => one.bottom <= other.top || one.top >= other.bottom || one.right <= other.left || one.left >= other.right;
+  const moved = await until(async () => {
+    const now = await box(rail);
+    const card = await box(ui(page, '.sheet.edit'));
+    return card.width > 0 && apart(now, text) && apart(now, card) ? now : null;
+  }, 'the tools to step aside');
+  assert.ok(moved.top >= 0 && moved.bottom <= 620);
+  // Done with the text, they go back.
+  await page.keyboard.press('Escape');
+  await until(async () => Math.abs((await box(rail)).top - home.top) < 1, 'the tools to go back');
+  await tidy(page);
+});
+
+test('a button that is held down while the page changes still gets its click', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  await retype(page, page.locator('main h1'), 'Held');
+  const [first] = await recorded();
+
+  await click(page, page.locator('.features h2'));
+  await typed(page).waitFor();
+  const { x, y } = await point(tool(page, 'What should change'));
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  // Anything that changes what the editor shows makes it draw again: here, an edit that goes away.
+  // It waits for the button to be let go, and the button gets its click.
+  await api(`/api/edits/${first.id}`, { method: 'DELETE' });
+  await page.waitForTimeout(600);
+  await page.mouse.up();
+
+  await noteField(page).waitFor();
+  await page.waitForFunction((text) => document.querySelector('main h1').textContent === text, HEADING);
+  // The redraw that waited has happened: the marker of the edit that went away is gone.
+  await until(async () => (await ui(page, '.marker').count()) === 0, 'the marker of the edit that went away to go', 5000);
+  await page.keyboard.press('Escape');
+  await tidy(page);
+});
+
+test("the editor's own fields take the typing on a page that traps focus and hides everything else", { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  // What a modal from a UI library does to the rest of the page while it is open.
+  await page.evaluate(() => {
+    const inside = document.querySelector('.hero');
+    const first = inside.querySelector('button');
+    for (const element of document.body.children) {
+      if (element.contains(inside)) continue;
+      element.setAttribute('aria-hidden', 'true');
+      element.setAttribute('inert', '');
+    }
+    document.addEventListener('focusin', (event) => {
+      if (!inside.contains(event.target)) first.focus();
+    });
+  });
+  await page.waitForFunction(() => {
+    const host = document.querySelector('last-word-root');
+    return !host.hasAttribute('inert') && !host.hasAttribute('aria-hidden');
+  });
+
+  const fine = page.locator('.hero p.fine');
+  await click(page, fine, 0.9, 0.5);
+  await typed(page).waitFor();
+  // A double click picks the word under it.
+  await click(page, typed(page).locator('strong'), 0.9, 0.5, 2);
+  assert.equal(await page.evaluate(() => String(getSelection())), 'sales');
+
+  // A note about the words that are picked.
+  await click(page, tool(page, 'What should change'));
+  await noteField(page).waitFor();
+  await page.keyboard.type('Name the person to talk to');
+  assert.equal(await noteField(page).inputValue(), 'Name the person to talk to');
+  assert.equal(await page.evaluate(() => document.activeElement.localName), 'last-word-pin');
+  await page.keyboard.press('Enter');
+
+  const [edit] = await recorded();
+  assert.equal(edit.kind, 'note');
+  assert.equal(edit.note, 'Name the person to talk to');
+  assert.equal(edit.quote, 'sales');
+  assert.equal(edit.target.tag, 'p');
+
+  await tidy(page);
+});
+
+test('the text being typed keeps the keyboard on a page where focus follows the pointer', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  // What a menu from a UI library does: the item under the pointer gets focus,
+  // and the menu takes it back when the pointer leaves the item.
+  await page.evaluate(() => {
+    const thief = document.querySelector('.hero button');
+    for (const type of ['pointermove', 'pointerout', 'mousemove', 'mouseout']) document.addEventListener(type, () => thief.focus());
+  });
+
+  const heading = page.locator('.features h2');
+  await click(page, heading);
+  await typed(page).waitFor();
+  const box = await typed(page).boundingBox();
+  await page.mouse.move(box.x + 60, box.y + 160, { steps: 6 });
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('Built for busy teams');
+  assert.equal(await typed(page).textContent(), 'Built for busy teams');
+  await page.keyboard.press('Enter');
+
+  const [edit] = await recorded();
+  assert.equal(edit.after, 'Built for busy teams');
+
+  await tidy(page);
+});
+
+test('changes are kept from page to page, listed by page, and sent together', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  // The demo answers on every path with the same app.
+  const page = await open('pricing');
+  try {
+    await retype(page, page.locator('main h1'), 'Pricing that fits');
+    await recorded();
+    await page.goto(demo.url);
+    await page.locator('last-word-root .rail').waitFor();
+    await switchOn(page, 'edit');
+    await retype(page, page.locator('.features h2'), 'All in one place');
+    await recorded(2);
+
+    // The agent's card counts what was changed on the other page as well.
+    const count = ui(page, '.dock .changes');
+    assert.equal((await count.textContent()).trim(), '2 to send');
+    await click(page, count);
+    await ui(page, '.dock .list .row').first().waitFor();
+    assert.equal((await ui(page, '.dock .top').textContent()).replace(/Discard unsent.*/, '').trim(), '2 to send on 2 pages');
+    assert.deepEqual(await ui(page, '.dock .list .group').evaluateAll((groups) => groups.map((group) => group.textContent.replace(/Go to page/, '').replace(/\s+/g, ' ').trim())), [
+      'This page· 1',
+      '/pricing· 1',
+    ]);
+    // Only this page's change has a marker here.
+    assert.equal((await markers(page)).length, 1);
+
+    await click(page, ui(page, '.dock .list .group button:has-text("Go to page")'));
+    await page.waitForURL(/\/pricing$/);
+    await page.locator('last-word-root .rail').waitFor();
+    await until(async () => (await markerOn(page, 'h1'))?.title === 'A text change. Not sent yet', 'the change to be shown on its page again');
+    assert.equal(await page.locator('main h1:visible').textContent(), 'Pricing that fits');
+
+    // One Send takes both, whichever page they were made on.
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits()).every((edit) => edit.status === 'landed'), 'both edits to land');
+    const code = read(source);
+    assert.match(code, /<h1>Pricing that fits<\/h1>/);
+    assert.match(code, /<h2>All in one place<\/h2>/);
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('when the agent cannot make a change, the marker says so and the change can be sent again', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'fail' });
+  const page = await open();
+  try {
+    await retype(page, page.locator('main h1'), 'Invoices that send themselves');
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'failed', 'the edit to fail');
+    await ui(page, '.marker[data-tone="failed"]').waitFor();
+    assert.equal(read(source), demo.original[source]);
+
+    await clickMarker(page, page.locator('main h1:visible'), 'A text change');
+    await ui(page, '.popover .meta .error').waitFor();
+    assert.match(await ui(page, '.popover .meta .error').textContent(), /Claude Code stopped before it was done: Invalid API key/);
+    plan({ mode: 'apply' });
+    await click(page, ui(page, '.popover .btn:has-text("Send again")'));
+    await until(async () => (await edits())[0].status === 'landed', 'the edit to land the second time');
+    assert.match(read(source), /<h1>Invoices that send themselves<\/h1>/);
+  } finally {
+    plan({ mode: 'apply' });
+    await tidy(page);
+  }
+});

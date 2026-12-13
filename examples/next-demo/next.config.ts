@@ -1,5 +1,5 @@
 import createMDX from '@next/mdx';
-import { withBetterEditor } from 'better-editor/next';
+import { withLastWord } from 'lastword/next';
 import type { NextConfig } from 'next';
 
 const config: NextConfig = {
@@ -8,4 +8,4 @@ const config: NextConfig = {
 
 const withMDX = createMDX({});
 
-export default withBetterEditor(withMDX(config));
+export default withLastWord(withMDX(config));

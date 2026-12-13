@@ -1,10 +1,10 @@
 {
-  "name": "better-editor-workspace",
+  "name": "lastword-workspace",
   "private": true,
   "packageManager": "pnpm@9.4.0",
   "scripts": {
-    "build": "pnpm --filter better-editor build",
-    "test": "pnpm --filter better-editor test",
-    "test:browser": "pnpm --filter better-editor test:browser"
+    "build": "pnpm --filter lastword build",
+    "test": "pnpm --filter lastword test",
+    "test:browser": "pnpm --filter lastword test:browser"
   }
 }

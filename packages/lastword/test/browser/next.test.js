@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Demo, click, markerOn, noteField, point, retype, switchOn, tool, typed, ui, until } from './support.js';
+
+/**
+ * Drives the Next.js demo in a real browser, with a real mouse and keyboard.
+ * It covers what the Vite demo cannot show: pages the server renders and React
+ * then hydrates, server components, and going from page to page inside the app.
+ * `support.js` says what it needs, and what stands in for Claude Code.
+ */
+
+const home = 'app/page.tsx';
+const changelog = 'app/changelog/page.mdx';
+const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/next-demo/', import.meta.url))), [home, changelog]);
+const { skip, edits, recorded, plan, open, tidy, read } = demo;
+const TIMEOUT = 120_000;
+const HEADING = 'Revolutionize the way you get paid';
+
+before(() => demo.start((port) => ['node_modules/next/dist/bin/next', 'dev', '--port', String(port)]), { timeout: 150_000 });
+after(() => demo.stop());
+
+/** Marks the page, so that a later look tells whether it was loaded again. */
+const mark = (page) => page.evaluate(() => (window.__kept = true));
+const kept = (page) => page.evaluate(() => window.__kept === true);
+
+test('the page as the server sent it is left alone until React has it', { skip, timeout: TIMEOUT }, async () => {
+  const sent = await (await fetch(demo.url)).text();
+  assert.match(sent, /data-lw="app\/page\.tsx:\d+:\d+"/);
+  assert.doesNotMatch(sent, /data-lw-pin|data-lw-clone|last-word-pin/);
+
+  const page = await open();
+  await retype(page, page.locator('main h1'), 'Get paid sooner');
+  await recorded();
+  await until(async () => markerOn(page, 'h1'), 'the marker on the heading');
+
+  // Loaded again with the editor on and a change to show: the hardest start there is.
+  const problems = [];
+  page.on('console', (message) => message.type() === 'error' && problems.push(message.text()));
+  page.on('pageerror', (error) => problems.push(error.message));
+  await page.addInitScript(() => {
+    // Writes down every mark the editor puts on an element before React has claimed that element.
+    window.__early = [];
+    window.__marks = 0;
+    const claimed = (element) => Object.keys(element).some((key) => key.startsWith('__reactFiber$') || key.startsWith('__reactContainer$'));
+    new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          const name = record.attributeName;
+          if (!name.startsWith('data-lw-')) continue;
+          window.__marks++;
+          if (!claimed(record.target)) window.__early.push(`${name} on ${record.target.localName}`);
+        } else if (record.type === 'characterData') {
+          const parent = record.target.parentElement;
+          if (parent && !parent.closest('last-word-root') && !claimed(parent)) window.__early.push(`text of ${parent.localName}`);
+        }
+      }
+    }).observe(document, { subtree: true, attributes: true, characterData: true });
+  });
+  // More than once: how the editor's start and React's fall together differs from load to load.
+  for (let load = 0; load < 4; load++) {
+    await page.reload();
+    await page.locator('last-word-root .rail').waitFor();
+    // The change is shown again, and its marker is held to the heading by the browser.
+    await page.waitForFunction(() => document.querySelector('main h1')?.textContent === 'Get paid sooner');
+    const marker = await until(async () => markerOn(page, 'h1'), 'the marker to be held to the heading again');
+    assert.equal(marker.title, 'A text change. Not sent yet');
+    // The editor is on, as it was before the page was loaded again, and says so on the root element by now.
+    await page.waitForFunction(() => document.documentElement.hasAttribute('data-lw-mode'));
+    assert.deepEqual(await page.evaluate(() => window.__early), []);
+    // The watch did see the editor's marks: they all came after React.
+    assert.ok((await page.evaluate(() => window.__marks)) > 0);
+    assert.deepEqual(problems.filter((text) => /hydrat|did(n't| not) match/i.test(text)), []);
+  }
+
+  await tidy(page);
+});
+
+test("what is sent from a server component's page is made in the code, and the page shows it without loading again", { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', delay: 300 });
+  const page = await open();
+  try {
+    await mark(page);
+    await retype(page, page.locator('main h1'), 'Get paid sooner');
+    const [edit] = await recorded();
+    assert.equal(edit.before, HEADING);
+    assert.equal(edit.resolution.kind, 'literal');
+    assert.equal(edit.resolution.source.file, home);
+
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the edit to land', 30_000);
+    assert.match(read(home), /<h1>Get paid sooner<\/h1>/);
+    await ui(page, '.marker[data-tone="landed"]').waitFor();
+    assert.equal(await page.locator('main h1').textContent(), 'Get paid sooner');
+    assert.equal(await kept(page), true);
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('words that come from data are not retyped: they take a note, or open where they are written', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open('dashboard');
+  const member = page.locator('.members li').first();
+  const { x, y } = await point(member, 0.1, 0.5);
+  await page.mouse.move(x, y, { steps: 3 });
+  await ui(page, '.tag.locked:has-text("Data, not written in your code")').waitFor();
+  await page.mouse.click(x, y);
+  await tool(page, 'What should change').waitFor();
+  assert.equal(await typed(page).count(), 0);
+
+  await click(page, tool(page, 'What should change'));
+  await noteField(page).waitFor();
+  await page.keyboard.type('Show the role next to each name');
+  await page.keyboard.press('Enter');
+  const [edit] = await recorded();
+  assert.equal(edit.kind, 'note');
+  assert.equal(edit.target.tag, 'li');
+  assert.equal(edit.before, 'Dana Whitfield');
+  await tidy(page);
+});
+
+test('going from page to page inside the app keeps every change, and a page written in Markdown is retyped like any other', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open('changelog');
+  try {
+    await mark(page);
+    await retype(page, page.locator('main p').first(), 'All that is new, latest first.');
+    const [first] = await recorded();
+    assert.equal(first.page, '/changelog');
+    assert.equal(first.resolution.source.file, changelog);
+
+    // With the editor on, a link of the app is text to retype, not a way out.
+    const brand = page.locator('.nav .brand');
+    await click(page, brand);
+    await typed(page).waitFor();
+    assert.equal(new URL(page.url()).pathname, '/changelog');
+    await page.keyboard.press('Escape');
+    // With it off, the link works, and the app changes page without loading again.
+    await page.keyboard.press('Escape');
+    await ui(page, '.rail .tool.on[data-mode="off"]').waitFor();
+    await click(page, brand);
+    await page.waitForURL((url) => url.pathname === '/');
+    await page.locator('main h1', { hasText: HEADING }).waitFor();
+    assert.equal(await kept(page), true);
+    // The marker of the other page's change is gone with that page.
+    await until(async () => (await ui(page, '.marker').count()) === 0, 'the marker of the other page to go');
+
+    await switchOn(page, 'edit');
+    await retype(page, page.locator('main h1'), 'Get paid sooner');
+    const made = await recorded(2);
+    assert.deepEqual(made.map((edit) => edit.page), ['/changelog', '/']);
+
+    await click(page, ui(page, '.dock .changes'));
+    await ui(page, '.dock .list .row').first().waitFor();
+    assert.deepEqual(await ui(page, '.dock .list .group').evaluateAll((groups) => groups.map((group) => group.textContent.replace(/Go to page/, '').replace(/\s+/g, ' ').trim())), [
+      'This page· 1',
+      '/changelog· 1',
+    ]);
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits()).every((edit) => edit.status === 'landed'), 'both edits to land', 30_000);
+    assert.match(read(home), /<h1>Get paid sooner<\/h1>/);
+    assert.match(read(changelog), /^All that is new, latest first\.$/m);
+  } finally {
+    await tidy(page);
+  }
+});

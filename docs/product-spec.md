@@ -1,6 +1,6 @@
-# Better Editor: product spec
+# Last Word: product spec
 
-Working title. Draft from a product interview on 12 December 2026, revised on 13 December after the first trial of a working version. What that trial changed is listed at the end.
+Draft from a product interview on 12 December 2026, revised on 13 December after the first trial of a working version, when it also got its name: the agent writes the first draft of the copy, and the person gets the last word. What that trial changed is listed at the end.
 Prior art is in [research/inline-copy-editing-prior-art.md](research/inline-copy-editing-prior-art.md).
 
 ## Problem
@@ -152,7 +152,7 @@ Product:
 5. **Text you cannot get on screen.** Error messages, toasts and empty states are only editable when you can make them appear.
 6. **Notes and instructions.** Both are a sentence attached to an element: a note asks the agent for a code change when you send, an instruction asks for new wording now. Whether they are one field or two.
 7. **Suggestions for a block.** Whether variations can cover several texts together, such as a card's heading and its description.
-8. **Name.**
+8. **Name.** Settled: Last Word. Until 13 December it was called Better Editor, a name that an unrelated package already had on npm.
 
 Technical questions, and how the first version answers them:
 
