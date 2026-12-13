@@ -1,6 +1,6 @@
 {
   "name": "lastword",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Edit the copy on your running page and hand the changes to your coding agent.",
   "license": "MIT",
   "keywords": [
@@ -14,7 +14,7 @@
     "agent"
   ],
   "engines": {
-    "node": ">=20.19"
+    "node": "^22.18.0 || >=24.11.0"
   },
   "type": "module",
   "exports": {
@@ -41,7 +41,7 @@
     "test:browser": "tsc -p tsconfig.json && node --test --test-concurrency=1 \"test/browser/*.test.js\""
   },
   "dependencies": {
-    "@babel/parser": "^8.1.7",
+    "@babel/parser": "^8.1.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "magic-string": "^1.4.5"
   },

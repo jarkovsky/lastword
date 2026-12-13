@@ -82,7 +82,7 @@ importers:
   packages/lastword:
     dependencies:
       '@babel/parser':
-        specifier: ^8.1.7
+        specifier: ^8.1.0
         version: 8.1.7
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2

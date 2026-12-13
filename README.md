@@ -211,7 +211,7 @@ Set `direct: false` to switch this off, and every change goes to the agent.
 - Dialogs, menus and popovers were tried with Radix UI, which shadcn/ui is built on. Other UI libraries were not tried.
 - Markdown and MDX were tried with `@mdx-js/rollup` on Vite, and with `@next/mdx` and `next-mdx-remote` on Next.js.
 - It was tried in Chrome only.
-- It needs Node.js 20.19 or newer.
+- It needs Node.js 22.18 or newer on the 22 line, or 24.11 or newer: what the parser it reads your code with asks for.
 - One person, one machine. There is no sharing of pending changes.
 - The editor stays out of a browser that a program drives, such as an end-to-end test of your app or an agent that takes a screenshot of it, so that both meet the app as it is. To have it there, run `localStorage.setItem('lastword:driven', '1')` in that browser and load the page again.
 - The editor's button and the agent's card are in the bottom right corner and cannot be moved; the tools can, to either side edge. The button steps to the left of another tool's button in that corner, such as the one of React Query's devtools; the open card covers that corner until you hide the editor again.
