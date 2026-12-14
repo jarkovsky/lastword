@@ -12,12 +12,19 @@ import type { Edit, SourceRange } from '../shared/protocol.js';
 export type Written = { written: true; file: string; line: number } | { written: false; why: string };
 
 /** Files that repeat a page's words without being where the page gets them. */
-const NOT_THE_SOURCE = /(^|\/)(__tests__|__mocks__|__snapshots__|tests?|e2e|cypress|playwright|fixtures|stories)\/|\.(test|spec|stories|story|cy|e2e)\.[cm]?[jt]sx?$/;
+export const NOT_THE_SOURCE = /(^|\/)(__tests__|__mocks__|__snapshots__|tests?|e2e|cypress|playwright|fixtures|stories)\/|\.(test|spec|stories|story|cy|e2e)\.[cm]?[jt]sx?$/;
 
 const skip = (why: string): Written => ({ written: false, why });
 
-/** Where a text edit would be written, or why it is left to an agent. */
-export function placeFor(index: ProjectIndex, edit: Edit): { source: SourceRange; guessed: boolean } | { why: string } {
+/**
+ * Where a text edit would be written, or why it is left to an agent.
+ * @param around the local packages the project uses, read when a place is found by its words alone
+ */
+export function placeFor(
+  index: ProjectIndex,
+  edit: Edit,
+  around?: () => ProjectIndex[],
+): { source: SourceRange; guessed: boolean } | { why: string } {
   if (edit.kind !== 'text') return { why: 'only a retyped text is written directly' };
   if (!edit.after.trim()) return { why: 'the text was emptied' };
   const found = index.resolve({ text: edit.before, parent: edit.target.parent, callers: edit.target.callers });
@@ -36,6 +43,8 @@ export function placeFor(index: ProjectIndex, edit: Edit): { source: SourceRange
   if (parent && !parent.children.some((child) => child.kind === 'expression')) {
     return { why: 'the element that shows the text does not take it from elsewhere' };
   }
+  // A shared component's own words reach the page as well, and they are written in its package, not here.
+  if (around?.().some((other) => other.count(edit.before) > 0)) return { why: 'a package the project uses holds the same words' };
   return { source: found.source, guessed: true };
 }
 
@@ -43,9 +52,9 @@ export function placeFor(index: ProjectIndex, edit: Edit): { source: SourceRange
  * Writes one edit. The index must have been refreshed since the files last changed;
  * it is refreshed again here after a write, so that the next edit sees this one.
  */
-export function writeDirect(index: ProjectIndex, edit: Edit): Written {
+export function writeDirect(index: ProjectIndex, edit: Edit, around?: () => ProjectIndex[]): Written {
   try {
-    const place = placeFor(index, edit);
+    const place = placeFor(index, edit, around);
     if ('why' in place) return skip(place.why);
     const { source, guessed } = place;
 

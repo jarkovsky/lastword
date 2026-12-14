@@ -181,7 +181,7 @@ Retyping changes words only. Anything else, such as a different layout, a link, 
 
 A retyped text is written into its file by the dev server, with no agent, when all of this holds:
 
-- The text is written out in one place that Last Word is sure of. Either the element that shows it has it between its tags or as a fixed prop, or it is the only place in your project that holds those words and the element takes its text from a variable. A match that is only in a test or a story does not count, nor does a string that stands where the program uses it, such as in a comparison or as an argument of a call.
+- The text is written out in one place that Last Word is sure of. Either the element that shows it has it between its tags or as a fixed prop, or it is the only place in your project that holds those words and the element takes its text from a variable. In a monorepo, no shared package that your app uses may hold those words either: the page may get them from there. A match that is only in a test or a story does not count, nor does a string that stands where the program uses it, such as in a comparison or as an argument of a call.
 - The file still says what the page showed when you made the change.
 - The new words can be written there without touching anything else. The changed file is read back before it is saved: it must still parse, have the same structure as before, and carry your words, character for character, where the old ones were.
 
@@ -216,6 +216,7 @@ Set `direct: false` to switch this off, and every change goes to the agent.
 - The editor stays out of a browser that a program drives, such as an end-to-end test of your app or an agent that takes a screenshot of it, so that both meet the app as it is. To have it there, run `localStorage.setItem('lastword:driven', '1')` in that browser and load the page again.
 - Storybook is left alone. It reads your Next.js config as `next dev` does, and Last Word starts nothing for it.
 - The editor's button and the agent's card are in the bottom right corner and cannot be moved; the tools can, to either side edge. The button steps to the left of another tool's button in that corner, such as the one of React Query's devtools; the open card covers that corner until you hide the editor again.
+- In a monorepo, Last Word reads the folder of the app it runs in. A text that a shared package writes, such as a label inside a shared component, has no place there, so it goes to the agent.
 - An edit in a Markdown or MDX file is found by its words. If the same words appear in several files, the agent is given every candidate and picks the one the page shows.
 
 ## Try it in this repository

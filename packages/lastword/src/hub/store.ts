@@ -2,8 +2,8 @@ import { EventEmitter } from 'node:events';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { foldTypography } from '../core/markdown.js';
-import { ProjectIndex, normalizeText } from '../core/project.js';
-import { placeFor, writeDirect } from './direct.js';
+import { ProjectIndex, linkedPackages, normalizeText } from '../core/project.js';
+import { NOT_THE_SOURCE, placeFor, writeDirect } from './direct.js';
 import {
   type AgentActivity,
   type AgentPresence,
@@ -42,6 +42,8 @@ export interface StoreOptions {
  */
 export class Store extends EventEmitter {
   readonly index: ProjectIndex;
+  /** What the local packages this project uses hold, by their folder. */
+  private readonly packages = new Map<string, ProjectIndex>();
   private edits = new Map<string, Edit>();
   private variations = new Map<string, VariationRequest>();
   /** How many source literals matched an edit's old and new text when it was sent. */
@@ -272,16 +274,30 @@ export class Store extends EventEmitter {
     if (edit.kind === 'note' && edit.target.tag === PAGE_TAG) this.log('person', edit.note ?? '');
   }
 
+  /** The local packages the project uses, as they are now. Read only when a place is found by its words alone. */
+  private packagesAround(): ProjectIndex[] {
+    const folders = linkedPackages(this.root);
+    for (const folder of this.packages.keys()) if (!folders.includes(folder)) this.packages.delete(folder);
+    return folders.map((folder) => {
+      const index = this.packages.get(folder) ?? new ProjectIndex(folder, NOT_THE_SOURCE);
+      this.packages.set(folder, index);
+      index.refresh(true);
+      return index;
+    });
+  }
+
   /** Writes each text into its file, last place in a file first, so the places before it stay where the page said. */
   private writeAll(edits: Edit[]): void {
     this.index.refresh(true);
+    let around: ProjectIndex[] | undefined;
+    const outside = (): ProjectIndex[] => (around ??= this.packagesAround());
     const placed = edits.map((edit) => {
-      const place = placeFor(this.index, edit);
+      const place = placeFor(this.index, edit, outside);
       return { edit, file: 'source' in place ? place.source.file : '', start: 'source' in place ? place.source.start : -1 };
     });
     placed.sort((a, b) => (a.file === b.file ? b.start - a.start : a.file < b.file ? -1 : 1));
     for (const { edit, start } of placed) {
-      const done = start === -1 ? null : writeDirect(this.index, edit);
+      const done = start === -1 ? null : writeDirect(this.index, edit, outside);
       if (!done?.written) {
         this.handOver(edit);
         continue;

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
+import { linkedPackages } from '../dist/core/project.js';
 import { hubArguments } from '../dist/hub/ensure.js';
 import { startHub } from '../dist/hub/server.js';
 
@@ -232,6 +233,75 @@ test('a hub that was not allowed to write leaves every change to an agent', asyn
     const answer = await post('/api/send', {});
     assert.deepEqual([answer.sent, answer.handed], [1, 1]);
     assert.ok(readFileSync(join(quiet, 'src/App.tsx'), 'utf8').includes('Old heading'));
+  } finally {
+    await other.close();
+  }
+});
+
+test('words that a shared package of a monorepo holds as well are not a certain place', async () => {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'lw-monorepo-')));
+  const put = (file, content) => {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
+    writeFileSync(join(repo, file), typeof content === 'string' ? content : JSON.stringify(content));
+  };
+  const got = (file) => readFileSync(join(repo, file), 'utf8');
+  /** What a package manager does for a package of the monorepo: a link in node_modules, not a copy. */
+  const link = (name, folder) => {
+    mkdirSync(dirname(join(repo, 'node_modules', name)), { recursive: true });
+    symlinkSync(join(repo, folder), join(repo, 'node_modules', name));
+  };
+  put('package.json', { private: true, workspaces: ['apps/*', 'packages/*'] });
+  // The app's page shows a menu from the shared package. The app holds two of the menu's words once, for other things.
+  put('apps/site/package.json', { name: 'site', dependencies: { '@acme/ui': '*', 'some-ui': '^1.0.0' } });
+  put('apps/site/src/Page.tsx', 'import { titles } from "./titles";\nexport const Page = () => <Menu title={titles.columns} />;\n');
+  put('apps/site/src/titles.ts', "export const titles = { columns: 'Columns' };\n");
+  put('apps/site/src/Sync.tsx', 'export const Sync = () => <p><button>Hide</button><button>Close</button></p>;\n');
+  put('packages/ui/package.json', { name: '@acme/ui', dependencies: { '@acme/icons': '*' } });
+  put('packages/ui/src/Menu.tsx', 'export const Menu = ({ title }) => <div><b>{title}</b><span>Hide</span><Cross /></div>;\n');
+  put('packages/icons/package.json', { name: '@acme/icons' });
+  put('packages/icons/src/Cross.tsx', 'export const Cross = () => <i>Close</i>;\n');
+  link('@acme/ui', 'packages/ui');
+  link('@acme/icons', 'packages/icons');
+  // "Columns" stands in places a page of this app cannot get it from: a test of the shared package,
+  // an app beside this one, a package that is installed and not linked, and a copy of the repository.
+  put('packages/ui/src/Menu.test.tsx', "test('shows it', () => expect(find('Columns')).toBeTruthy());\n");
+  put('apps/docs/package.json', { name: 'docs' });
+  put('apps/docs/src/Page.tsx', 'export const Page = () => <h1>Columns</h1>;\n');
+  put('node_modules/some-ui/package.json', { name: 'some-ui' });
+  put('node_modules/some-ui/index.js', "export const label = 'Columns';\n");
+  put('.worktrees/copy/apps/site/src/titles.ts', "export const titles = { columns: 'Columns' };\n");
+
+  const site = join(repo, 'apps/site');
+  assert.deepEqual(linkedPackages(site).sort(), [join(repo, 'packages/icons'), join(repo, 'packages/ui')]);
+  assert.deepEqual(linkedPackages(join(repo, 'apps/docs')), [], 'a project that names no linked package stands alone');
+
+  const other = await startHub(site, { direct: true });
+  try {
+    const headers = { 'x-lastword-token': other.token, 'content-type': 'application/json' };
+    const post = (path, body) => fetch(`http://127.0.0.1:${other.port}${path}`, { method: 'POST', headers, body: JSON.stringify(body) }).then((response) => response.json());
+    const now = async (id) => (await fetch(`http://127.0.0.1:${other.port}/api/state`, { headers }).then((response) => response.json())).edits.find((one) => one.id === id);
+    const menu = { callers: ['src/Page.tsx:2:27'], tag: 'span' };
+
+    // The menu's own file holds "Hide", and a package the menu uses holds "Close":
+    // the one place in the app that holds each is not where this page gets it.
+    await post('/api/edits', edit('Hide', 'Conceal', menu, { id: 'm1' }));
+    await post('/api/edits', edit('Close', 'Shut', { ...menu, tag: 'i' }, { id: 'm2' }));
+    // "Columns" is written once in the app, and in no package the app uses.
+    await post('/api/edits', edit('Columns', 'Fields', { ...menu, tag: 'b' }, { id: 'm3' }));
+    const answer = await post('/api/send', {});
+    assert.deepEqual([answer.sent, answer.handed], [3, 2]);
+    assert.deepEqual([(await now('m1')).status, (await now('m2')).status], ['sent', 'sent']);
+    assert.equal(got('apps/site/src/Sync.tsx'), 'export const Sync = () => <p><button>Hide</button><button>Close</button></p>;\n');
+    assert.deepEqual([(await now('m3')).status, (await now('m3')).direct], ['landed', true]);
+    assert.equal(got('apps/site/src/titles.ts'), "export const titles = { columns: 'Fields' };\n");
+    assert.equal(got('apps/docs/src/Page.tsx'), 'export const Page = () => <h1>Columns</h1>;\n');
+
+    // Once the shared package no longer holds the words, the app's one place is the only one there is.
+    put('packages/ui/src/Menu.tsx', 'export const Menu = ({ title, hide }) => <div><b>{title}</b><span>{hide}</span><Cross /></div>;\n');
+    await post('/api/edits', edit('Hide', 'Conceal', menu, { id: 'm4' }));
+    const again = await post('/api/send', { ids: ['m4'] });
+    assert.deepEqual([again.sent, again.handed], [1, 0]);
+    assert.equal(got('apps/site/src/Sync.tsx'), 'export const Sync = () => <p><button>Conceal</button><button>Close</button></p>;\n');
   } finally {
     await other.close();
   }

@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
 import type { ResolveQuery, Resolution, SourceRange, TextPart } from '../shared/protocol.js';
 import { type ElementInfo, type FileAnalysis, type Literal, analyzeSource } from './analyze.js';
 import { analyzeMarkdown, foldTypography } from './markdown.js';
@@ -34,13 +34,60 @@ function shows(literal: Literal, wanted: string): boolean {
   return literal.kind === 'markdown' && foldTypography(value) === foldTypography(wanted);
 }
 
+/**
+ * The folders of the local packages a project uses: the packages its package.json
+ * names that are linked into node_modules and not installed there, and the ones
+ * those use in turn. This is how a monorepo shares code between its packages. A page
+ * of the project may show words that such a package holds, and no stamp points there.
+ */
+export function linkedPackages(root: string): string[] {
+  let project: string;
+  try {
+    project = realpathSync(root);
+  } catch {
+    return [];
+  }
+  const found = new Set<string>();
+  const visit = (folder: string): void => {
+    let names: string[];
+    try {
+      const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
+      names = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies });
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const linked = installedAt(folder, name);
+      // An installed package lies in a node_modules folder. One that holds the project, or lies in it, is read with the project.
+      if (!linked || found.has(linked) || linked.split(sep).includes('node_modules')) continue;
+      if (linked === project || project.startsWith(linked + sep) || linked.startsWith(project + sep)) continue;
+      found.add(linked);
+      visit(linked);
+    }
+  };
+  visit(project);
+  return [...found];
+}
+
+/** Where a package is found from a folder, the way Node looks for it, with links followed. */
+function installedAt(from: string, name: string): string | null {
+  for (let folder = from; ; folder = dirname(folder)) {
+    try {
+      return realpathSync(join(folder, 'node_modules', name));
+    } catch {
+      if (folder === dirname(folder)) return null;
+    }
+  }
+}
+
 /** Reads a project's source files and answers where a rendered text was written. */
 export class ProjectIndex {
   readonly root: string;
   private files = new Map<string, CachedFile>();
   private lastRefresh = 0;
 
-  constructor(root: string) {
+  /** @param skip files that are not read, by their path from the root */
+  constructor(root: string, private readonly skip?: RegExp) {
     this.root = root;
   }
 
@@ -66,6 +113,7 @@ export class ProjectIndex {
         if (!entry.isFile() || !SOURCE_FILE.test(entry.name) || entry.name.endsWith('.d.ts')) continue;
         const absolute = join(dir, entry.name);
         const file = relative(this.root, absolute).split(sep).join('/');
+        if (this.skip?.test(file)) continue;
         seen.add(file);
         let stat;
         try {
