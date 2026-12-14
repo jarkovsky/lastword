@@ -286,7 +286,7 @@ test('what the agent made of a note is seen against how it was: while a button i
     assert.equal((await api(`/api/edits/${note.id}/look`)).look.width, was.width);
     assert.equal('look' in (await edits())[0], false);
 
-    // The tick of a note waits for its card to be opened: only the person can say whether this is what they meant.
+    // The marker of a note waits for the person: only they can say whether this is what they meant.
     await page.waitForTimeout(3200);
     await clickMarker(page, hero, 'A note');
     const hold = ui(page, '.popover .btn:has-text("Hold to see before")');
@@ -313,9 +313,17 @@ test('what the agent made of a note is seen against how it was: while a button i
     await picture.waitFor({ state: 'detached' });
     assert.equal(await page.locator('[data-lw-veiled]').count(), 0);
     assert.equal(await hero.evaluate((element) => getComputedStyle(element).opacity), '1');
-    // Once the card has been seen and closed, the marker has nothing left to say.
+    // Closed without a word, the card decides nothing: the marker waits on for a yes or a no.
     await page.keyboard.press('Escape');
+    await ui(page, '.popover .item').waitFor({ state: 'detached' });
+    await page.waitForTimeout(3200);
+    assert.match((await markerOn(page, 'header')).title, /^A note\. Done, says the agent/);
+    // Resolved, the note is done and gone, and the code keeps what the agent made.
+    await clickMarker(page, hero, 'A note');
+    await click(page, ui(page, '.popover .btn:has-text("Resolve")'));
     await until(async () => (await markers(page)).length === 0, 'the marker to go');
+    assert.equal((await edits()).length, 0);
+    assert.match(read(source), /className="hero" style=/);
   } finally {
     await tidy(page);
   }
@@ -345,10 +353,126 @@ test('a note that is done while its element looks as it did says so, and offers 
     await page.evaluate(() => (window.__kept = true));
     await click(page, again);
     await page.waitForFunction(() => !window.__kept && !!document.querySelector('last-word-root')?.shadowRoot?.querySelector('.rail'));
-    // The page was loaded again once, by the person. A note that had landed before a page was opened has no marker.
-    await page.waitForTimeout(600);
-    assert.equal((await markers(page)).length, 0);
+    // The page was loaded again once, by the person. The note waits for them there as it did before.
+    await until(async () => (await markerOn(page, 'header'))?.title.startsWith('A note. Done, says the agent'), 'the marker to wait on the page that was loaded again');
     assert.equal(await page.evaluate(() => window.__kept), undefined);
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a note is a conversation: the person answers what the agent made in its card, and a change that is rejected is put back by the agent', { skip, timeout: TIMEOUT * 2 }, async () => {
+  const first = { file: source, from: '<header className="hero">', to: '<header className="hero" style={{ background: "khaki" }}>' };
+  const second = { file: source, from: first.to, to: '<header className="hero" style={{ background: "lightyellow" }}>' };
+  plan({ mode: 'apply', delay: 300, changes: [first] });
+  const page = await open();
+  try {
+    const hero = page.locator('header.hero');
+    const colour = () => hero.evaluate((element) => element.style.background);
+    const note = async () => (await edits()).find((edit) => edit.note !== 'Kept for later' || edit.undo);
+    const says = () => ui(page, '.dock .changes .count').innerText();
+    const buttons = () => ui(page, '.popover .item .btn').allInnerTexts();
+    const card = ui(page, '.popover .item');
+    const field = ui(page, '.popover textarea[aria-label="Answer to the agent"]');
+    await hero.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    const paper = await hero.evaluate((element) => getComputedStyle(element).backgroundColor);
+    await pinNote(page, hero, 'Make this stand out', 0.5, 0.03);
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await note()).status === 'landed', 'the note to be answered');
+    await until(async () => (await colour()) === 'khaki', 'the page to show what the agent made');
+
+    // What the agent made waits for the person. It is counted as that, and is not swept away with what is done.
+    await until(async () => (await says()) === '1 to decide', 'the card of the agent to say that it waits');
+    assert.equal(await ui(page, '.dock .head .btn.clear').count(), 0);
+    await clickMarker(page, hero, 'A note');
+    await field.waitFor();
+    await ui(page, '.popover .btn:has-text("Hold to see before")').waitFor();
+    assert.deepEqual(await buttons(), ['Hold to see before', 'Reject', 'Resolve']);
+    assert.match(await ui(page, '.popover .btn:has-text("Reject")').getAttribute('title'), /puts the code back as it was before this note/);
+    assert.match(await ui(page, '.popover .btn:has-text("Resolve")').getAttribute('title'), /Keep the change/);
+
+    // A click elsewhere decides nothing: the card closes, and the marker waits, on a page that is loaded again as well.
+    await page.mouse.click(20, 300);
+    await card.first().waitFor({ state: 'detached' });
+    assert.equal(await noteField(page).count(), 0);
+    await page.reload();
+    await ui(page, '.rail').waitFor();
+    await until(async () => (await markerOn(page, 'header'))?.title.startsWith('A note. Done, says the agent'), 'the marker to wait on the page that was loaded again');
+    assert.equal((await note()).status, 'landed');
+
+    // The person answers in the card. What they type stays, with the keyboard, while the card is drawn again under them.
+    await pinNote(page, hero, 'Kept for later', 0.5, 0.03);
+    const [, later] = await recorded(2);
+    await clickMarker(page, hero, '2 notes');
+    await until(async () => (await card.count()) === 2, 'both notes in the card');
+    await click(page, field);
+    await page.keyboard.type('Even ligh');
+    await api(`/api/edits/${later.id}`, { method: 'DELETE' });
+    await until(async () => (await card.count()) === 1, 'the card to be drawn again without the other note');
+    await page.keyboard.type('ter');
+    assert.equal(await field.inputValue(), 'Even lighter');
+
+    // Sent with Enter, it is with the agent, and can be taken back: then it is in the box again and the note stands as it was answered.
+    plan({ mode: 'hang' });
+    await page.keyboard.press('Enter');
+    await until(async () => (await note()).status === 'working', 'the agent to take the answer');
+    await until(async () => (await buttons()).join() === 'Take back', 'the card to show it is with the agent');
+    assert.deepEqual(await ui(page, '.popover .item .compare').allInnerTexts(), ['Make this stand out', 'Even lighter']);
+    await click(page, ui(page, '.popover .btn:has-text("Take back")'));
+    await until(async () => (await note()).status === 'landed', 'the note to stand as it was answered');
+    await api('/api/agent/stop', { method: 'POST' });
+    await until(async () => !(await api('/api/state')).agent.own.running, 'the run to stop');
+    await field.waitFor();
+    assert.equal(await field.inputValue(), 'Even lighter');
+    assert.equal((await note()).note, 'Make this stand out');
+    assert.equal((await note()).thread, undefined);
+
+    // Sent again, the agent carries it out, knowing what was said and what it replaced.
+    plan({ mode: 'apply', delay: 300, changes: [second] });
+    await click(page, field);
+    await page.keyboard.press('Enter');
+    await until(async () => (await note()).status === 'landed' && (await note()).note === 'Even lighter', 'the answer to be carried out');
+    await until(async () => (await colour()) === 'lightyellow', 'the page to show it');
+    const run = lines('claude.jsonl').at(-1).prompt;
+    assert.match(run, /"person": "Make this stand out"/);
+    assert.match(run, /"you": "Looked at: Make this stand out"/);
+    assert.match(run, /"with": "<header className=\\"hero\\" style=\{\{ background: \\"khaki\\" \}\}>"/);
+    await until(async () => (await ui(page, '.popover .item .reply').count()) === 2, 'the card to show the conversation');
+    assert.deepEqual(
+      await ui(page, '.popover .item :is(.compare, .reply)').evaluateAll((all) => all.map((one) => one.textContent)),
+      ['Make this stand out', 'AgentLooked at: Make this stand out', 'Even lighter', 'AgentLooked at: Even lighter'],
+    );
+    assert.equal(await field.inputValue(), '');
+
+    // "Before" is what was there before the first answer: where a rejection goes back to.
+    const hold = ui(page, '.popover .btn:has-text("Hold to see before")');
+    await hold.waitFor();
+    const at = await point(hold);
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    const picture = page.locator('last-word-pin [data-lw-look] header');
+    await picture.waitFor();
+    assert.equal(await picture.evaluate((element) => getComputedStyle(element).backgroundColor), paper);
+    await page.mouse.up();
+    await picture.waitFor({ state: 'detached' });
+
+    // Rejected: the agent is asked for the code as it was, with every replacement to take back, and the page follows.
+    await click(page, ui(page, '.popover .btn:has-text("Reject")'));
+    await until(async () => (await note()).undo && (await note()).status === 'landed', 'the change to be put back');
+    assert.equal(read(source), demo.original[source]);
+    await until(async () => (await colour()) === '', 'the page to show it as it was');
+    assert.match(lines('claude.jsonl').at(-1).prompt, /A note with "undo" was turned down by the person/);
+    await until(async () => (await ui(page, '.popover .item .head').textContent()).includes('Put back, says the agent'), 'the card to say so');
+    assert.equal(await ui(page, '.popover .item .turn').textContent(), 'You rejected the change.');
+    assert.deepEqual(await buttons(), ['Clear']);
+
+    // Nothing is left to decide: the marker goes like that of any change that is done, and one press clears the note.
+    await page.keyboard.press('Escape');
+    await until(async () => (await markers(page)).length === 0, 'the marker to go by itself', 8000);
+    assert.equal(await says(), '1 put back');
+    await click(page, ui(page, '.dock .head .btn.clear'));
+    await until(async () => (await edits()).length === 0, 'the note to be cleared');
   } finally {
     await tidy(page);
   }

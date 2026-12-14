@@ -243,6 +243,171 @@ test('an agent of the person\'s own that is listening is given the work instead'
   await call('POST', '/agent/bye?agent=mine');
 });
 
+const cardFile = () => readFileSync(join(root, 'src/Card.tsx'), 'utf8');
+const cardNote = (id, note) => ({
+  ...edit(id, 'Hi', ''),
+  kind: 'note',
+  note,
+  target: { parent: 'src/Card.tsx:1:27', callers: [], tag: 'div' },
+  resolution: undefined,
+});
+/** What the stand-in was handed for one edit in its latest run. */
+const handed = (id) => {
+  const { prompt } = runs().at(-1);
+  return { prompt, edit: JSON.parse(prompt.slice(prompt.lastIndexOf('\n{\n') + 1)).edits.find((item) => item.id === id) };
+};
+
+test('a note is a conversation: an answer goes on from what was said, and a note that is turned down is put back by the agent', async () => {
+  writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
+  plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
+  await call('POST', '/api/edits', cardNote('t1', 'Make the card lighter'));
+  await call('POST', '/api/send', { ids: ['t1'] });
+  let note = await settled('t1');
+  note = await editOf('t1');
+  assert.equal(note.status, 'landed');
+  assert.equal(note.result, 'Looked at: Make the card lighter');
+  assert.match(cardFile(), /card light"/);
+  // A first note has nothing before it, and the agent is told nothing about earlier turns.
+  assert.equal(handed('t1').edit.earlier, undefined);
+  assert.doesNotMatch(handed('t1').prompt, /A note with "earlier"|A note with "undo"/);
+
+  // The person answers what they see: the note goes to the agent again, with what was said and what was replaced.
+  plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card light', to: 'card lighter' }] });
+  const followed = await call('POST', '/api/follow', { id: 't1', note: 'Even lighter', shows: 'Hi there' });
+  assert.equal(followed.status, 'sent');
+  await settled('t1');
+  note = await editOf('t1');
+  assert.equal(note.status, 'landed');
+  assert.equal(note.note, 'Even lighter');
+  assert.equal(note.before, 'Hi there');
+  assert.deepEqual(note.thread.map((turn) => `${turn.by}: ${turn.text}`), ['person: Make the card lighter', 'agent: Looked at: Make the card lighter']);
+  assert.match(cardFile(), /card lighter"/);
+  let was = handed('t1');
+  assert.equal(was.edit.note, 'Even lighter');
+  assert.deepEqual(was.edit.earlier, [{ person: 'Make the card lighter' }, { you: 'Looked at: Make the card lighter' }]);
+  assert.deepEqual(was.edit.made, [{ file: 'src/Card.tsx', replaced: 'card warm', with: 'card light' }]);
+  assert.match(was.prompt, /A note with "earlier" goes on from what was said about it before/);
+  // What was said before is data like the rest: it stands below the line that says so.
+  assert.ok(was.prompt.indexOf('A note with "earlier"') < was.prompt.indexOf(DATA_NOTICE));
+  assert.ok(was.prompt.indexOf(DATA_NOTICE) < was.prompt.indexOf('"earlier"', was.prompt.indexOf(DATA_NOTICE)));
+  // What was replaced can be long, and is the agent's to know: a page is not told.
+  assert.equal('made' in note, false);
+  assert.doesNotMatch(JSON.stringify(await state()), /card warm/);
+
+  // Turned down: the agent is asked for the code as it was, and told every replacement to put back.
+  const rejected = await call('POST', '/api/reject', { id: 't1' });
+  assert.equal(rejected.undo, true);
+  await settled('t1');
+  note = await editOf('t1');
+  assert.equal(note.status, 'landed');
+  assert.equal(note.undo, true);
+  assert.equal(note.result, 'Put back as it was.');
+  assert.match(cardFile(), /card warm"/);
+  was = handed('t1');
+  assert.equal(was.edit.undo, true);
+  assert.equal('note' in was.edit, false);
+  assert.deepEqual(was.edit.made, [
+    { file: 'src/Card.tsx', replaced: 'card warm', with: 'card light' },
+    { file: 'src/Card.tsx', replaced: 'card light', with: 'card lighter' },
+  ]);
+  assert.match(was.prompt, /A note with "undo" was turned down by the person: put the code back as it was/);
+  // What is put back cannot be turned down again.
+  assert.match((await call('POST', '/api/reject', { id: 't1' })).error, /turned down/);
+
+  // The conversation can still go on, from the code as it was: nothing of the old attempt is left to put back.
+  plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card cool' }] });
+  await call('POST', '/api/follow', { id: 't1', note: 'Try a cool one' });
+  await settled('t1');
+  note = await editOf('t1');
+  assert.equal(note.undo, undefined);
+  assert.equal(note.thread.length, 6);
+  was = handed('t1');
+  assert.deepEqual(was.edit.earlier.slice(-2), [{ personTurnedItDown: true }, { you: 'Put back as it was.' }]);
+  assert.equal(was.edit.made, undefined);
+  assert.match(cardFile(), /card cool"/);
+
+  // Resolved, the note is gone, and with it what the hub kept about it.
+  await call('POST', '/api/dismiss', { ids: ['t1'] });
+  hub.store.save();
+  const saved = JSON.parse(readFileSync(join(root, '.lastword/state.json'), 'utf8'));
+  assert.equal(saved.edits.some((item) => item.id === 't1'), false);
+  assert.deepEqual(saved.made, {});
+});
+
+test('only a note the agent has answered is answered back, and an answer that is taken back leaves the note as it stood', async () => {
+  writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
+  plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
+  await call('POST', '/api/edits', cardNote('t2', 'Make the card lighter'));
+  // Not sent yet: there is nothing to answer, and nothing to turn down.
+  assert.match((await call('POST', '/api/follow', { id: 't2', note: 'Lighter still' })).error, /answered/);
+  assert.match((await call('POST', '/api/reject', { id: 't2' })).error, /turned down/);
+  await call('POST', '/api/send', { ids: ['t2'] });
+  await settled('t2');
+  assert.match((await call('POST', '/api/follow', { id: 't2', note: '   ' })).error, /answered/);
+  // A change of words is not a conversation.
+  await call('POST', '/api/edits', edit('t2-text', 'Hi', 'Hello'));
+  assert.match((await call('POST', '/api/follow', { id: 't2-text', note: 'Shorter' })).error, /answered/);
+  await call('DELETE', '/api/edits/t2-text');
+
+  // Taken back while the agent goes on: what it says in the end changes nothing about the note,
+  // and what it replaced meanwhile is kept, to be put back when the note is turned down.
+  plan({ mode: 'apply', delay: 300, changes: [{ file: 'src/Card.tsx', from: 'card light', to: 'card lighter' }] });
+  await call('POST', '/api/follow', { id: 't2', note: 'Lighter still' });
+  await until(async () => (await editOf('t2')).status === 'working', 'the agent to take the answer');
+  await call('POST', '/api/recall', { id: 't2' });
+  await until(async () => cardFile().includes('card lighter') && !(await state()).agent.own.running, 'the run to end');
+  const late = await editOf('t2');
+  assert.deepEqual([late.status, late.note, late.result, late.thread], ['landed', 'Make the card lighter', 'Looked at: Make the card lighter', undefined]);
+  assert.deepEqual(hub.store.madeFor('t2').list.map((one) => one.to), ['card light', 'card lighter']);
+  // The hub watched its own agent: nothing is missing from that.
+  assert.equal(hub.store.madeFor('t2').partial, undefined);
+
+  plan({ mode: 'hang' });
+  await call('POST', '/api/follow', { id: 't2', note: 'Lighter still' });
+  await until(async () => (await editOf('t2')).status === 'working', 'the agent to take the answer');
+  await call('POST', '/api/recall', { id: 't2' });
+  const note = await editOf('t2');
+  assert.equal(note.status, 'landed');
+  assert.equal(note.note, 'Make the card lighter');
+  assert.equal(note.result, 'Looked at: Make the card lighter');
+  assert.equal(note.thread, undefined);
+  await call('POST', '/api/agent/stop');
+  await until(async () => !(await state()).agent.own.running, 'the run to stop');
+  assert.equal((await editOf('t2')).status, 'landed');
+  plan({ mode: 'apply' });
+  await call('POST', '/api/dismiss', { ids: ['t2'] });
+});
+
+test('what a run replaced while it had several edits is handed back as possibly another edit\'s', async () => {
+  writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
+  plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
+  const words = edit('t3-text', 'Hi', 'Hello', {
+    target: { parent: 'src/Card.tsx:1:27', callers: [], tag: 'div' },
+    resolution: { kind: 'literal', source: { file: 'src/Card.tsx', line: 1, column: 53, endLine: 1, endColumn: 55 }, confidence: 'exact' },
+  });
+  await call('POST', '/api/edits', words);
+  await call('POST', '/api/edits', cardNote('t3', 'Make the card lighter'));
+  await call('POST', '/api/send', { ids: ['t3-text', 't3'] });
+  await settled('t3');
+  await settled('t3-text');
+  assert.equal(runs().at(-1).prompt.includes('"t3-text"') && runs().at(-1).prompt.includes('"t3"'), true);
+  plan({ mode: 'hang' });
+  const before = runs().length;
+  await call('POST', '/api/reject', { id: 't3' });
+  await until(async () => (await editOf('t3')).status === 'working' && runs().length > before, 'the agent to take it');
+  const was = handed('t3');
+  assert.equal(was.edit.madeWithOtherEdits, true);
+  assert.equal(was.edit.made.length, 2);
+  assert.match(was.prompt, /With "madeWithOtherEdits" some of those were for other edits, and stay\./);
+  await call('POST', '/api/agent/stop');
+  await until(async () => !(await state()).agent.own.running, 'the run to stop');
+  // Stopped while it was putting the code back: the note stands as it was answered, with the person to decide.
+  assert.equal((await editOf('t3')).status, 'landed');
+  assert.equal((await editOf('t3')).undo, undefined);
+  plan({ mode: 'apply' });
+  await call('POST', '/api/dismiss', { ids: ['t3', 't3-text'] });
+});
+
 test('without Claude Code the page is told why, and what was sent waits', async () => {
   const bare = realpathSync(mkdtempSync(join(tmpdir(), 'lw-runner-none-')));
   mkdirSync(join(bare, 'src'));

@@ -101,7 +101,15 @@ Each element with something unfinished on it carries one marker at its corner, a
 
 A marker does not outstay its use. When a change has landed its marker shows a tick for a moment and then goes, so that you see the page as it now is. The change stays on the list on the agent's card: click it there to look at it again, to hold a button and see the text as it was, or to revert it. Markers for what went wrong stay until you have dealt with it.
 
-A note is different, because only you can say whether the agent did what you meant. The tick of a note that was answered while you watched stays until you have opened it. Its card holds the agent's answer and a button, **Hold to see before**: while you hold it, the element is shown as it looked when you sent the note, in the same place, so you can compare the two by pressing and letting go. When the element looks exactly as it did, the card says so instead and offers **Reload the page**: either the change is not one that shows there, or the page has not taken the new code.
+A note is different, because only you can say whether the agent did what you meant. Its marker stays until you have decided, on a page that is loaded again as well, and the agent's card counts it as one "to decide". Its card holds everything that was said about it, and three ways on:
+
+- **Answer it.** Write what is still off, such as "even lighter", in the box under the agent's answer and press Enter. The note goes to the agent again with what was said before, and the card stays the place where you follow it. An answer that is on its way can be taken back: it is in the box again.
+- **Resolve** keeps the change. The note is done and leaves the page.
+- **Reject** has the agent put the code back as it was before the note, however many answers went back and forth. When that is done the note says "Put back", its marker goes like that of any finished change, and you can still ask for the same thing another way.
+
+Closing the card, by Escape or a click elsewhere, decides nothing: the marker waits.
+
+The card also has a button, **Hold to see before**: while you hold it, the element is shown as it looked when you first sent the note, in the same place, so you can compare the two by pressing and letting go. That is also what a rejection goes back to. When the element looks exactly as it did, the card says so instead and offers **Reload the page**: either the change is not one that shows there, or the page has not taken the new code.
 
 | A change says | Meaning |
 |---|---|
@@ -110,19 +118,22 @@ A note is different, because only you can say whether the agent did what you mea
 | The agent is working on it | The marker turns until it is done. |
 | Changed in the code | The agent says it is done. The page has not shown it yet. If the page does not update by itself, as when content is read from disk for each request, the editor asks the server for the page again and reloads once the change is in it. |
 | Written into the code | Last Word put the new words in the file itself, and is waiting for the page to show them. |
-| Landed | Confirmed: the page shows the new text, or the code holds it. You can hold a button to see the text as it was, or revert it, which puts the old text back the way the change was made: at once, or through the agent. For a note, the agent's word is all there is: "Done, says the agent". What you can check is how the element looked before, by holding a button on the note's card. |
+| Landed | Confirmed: the page shows the new text, or the code holds it. You can hold a button to see the text as it was, or revert it, which puts the old text back the way the change was made: at once, or through the agent. For a note, the agent's word is all there is: "Done, says the agent". What you can check is how the element looked before, by holding a button on the note's card, and the note waits there for you to answer, resolve or reject it. |
+| Put back | You rejected what the agent made of a note, and the agent says the code is as it was before. |
 | The page shows something else | The code was changed, but the page disagrees. Send it again and the agent is told what went wrong. When it was Last Word that wrote it, the place that looked certain was not where this page gets the text: **Put it back** undoes the change in the file, and **Ask the agent** undoes it and hands the change to the agent to find the right place. |
-| Could not be done | The agent's reason is shown with it. |
+| Could not be done | The agent's reason is shown with it. A note can be answered there, to say it another way. |
 
 ### Every page, one list
 
-Changes are kept for the whole app, not for the page you are on. Go from page to page, change what you like, and send it all at the end. The first line of the agent's card says where they stand: how many wait to be sent, are with the agent, landed, or could not be done. Click it for the list of everything, grouped by page, with a button to go to each page, and the wordings that wait to be picked from. One **Send** takes all of it, and **Clear** takes what has landed off the list.
+Changes are kept for the whole app, not for the page you are on. Go from page to page, change what you like, and send it all at the end. The first line of the agent's card says where they stand: how many wait to be sent, are with the agent, wait for you to decide, landed, or could not be done. Click it for the list of everything, grouped by page, with a button to go to each page, and the wordings that wait to be picked from. One **Send** takes all of it, and **Clear** takes what has landed off the list and leaves the code as it is. A note that waits for your decision is not cleared with the rest.
 
 ## The agent
 
 ### The one the dev server runs
 
 When you send something that Last Word does not write itself, the dev server starts Claude Code without a window, in your project's folder, and gives it those changes. The agent's card shows what happens as it happens: which files it reads and changes, what it says, how long it took. The dot marked **Agent** on the card is green when Claude Code is there to take work, and says what it is doing while it works; click it to open the whole conversation. It is one conversation: what you send next continues it, so "make that shorter again" means something.
+
+A note is a conversation of its own, kept with the note. When you answer what the agent made of it, the agent is handed what you and it said before, so a session of your own, or a dev server that was started again since, knows what "it" is. The dev server also writes down what its Claude Code replaced in your files for a note, and hands that back when you reject the change: the agent takes the replacements back, the last one first, and says so when the code no longer holds them. It is the agent that puts the code back, not Last Word.
 
 - **Stop** ends a run. Changes it had not finished wait on the page again, unsent.
 - **Live** sends each change a moment after you make it, so you edit and watch the code follow without pressing Send.
@@ -197,8 +208,8 @@ Set `direct: false` to switch this off, and every change goes to the agent.
 
 - The plugin only runs in the dev server. A production build is not touched and contains nothing of Last Word.
 - The editor talks to a small local server that the plugin starts. It listens on `127.0.0.1` only, refuses requests addressed to any other host, and needs a token that is kept in `.lastword/` in your project.
-- `.lastword/` holds your pending changes, the wordings you have not picked from, that token, and the model and effort you picked. It ignores itself in git.
-- For each note you send, `.lastword/looks/` holds a picture of the element the note is pinned to: a copy of its HTML and styles as the page showed them then, with whatever data was in it. It is there to show you the element as it was, and is deleted with the note, when you dismiss or clear it. No agent is given it.
+- `.lastword/` holds your pending changes, the wordings you have not picked from, that token, and the model and effort you picked. For a note that Claude Code has worked on, it also holds what was said about it and the pieces of your code that were replaced for it, until you resolve or clear the note. It ignores itself in git.
+- For each note you send, `.lastword/looks/` holds a picture of the element the note is pinned to: a copy of its HTML and styles as the page showed them then, with whatever data was in it. It is there to show you the element as it was, and is deleted with the note, when you resolve or clear it. No agent is given it.
 - **What Last Word writes.** One thing: the words of a text you retyped, in the source file they come from, when you send that change. It writes inside your project only, never through a link that leads out of it, never a file it cannot parse, and only after the checks described under [What Last Word writes itself](#what-last-word-writes-itself). It creates, deletes, renames and formats nothing. `direct: false` stops it from writing at all.
 - **What the dev server may start.** Claude Code, when you send something that needs it, and your code editor, when you ask to open a place in the code. Claude Code is started with five tools and no others: it can read, search and change files, and cannot run a command, browse the web or use your other MCP servers. Changes to files are accepted without asking, which is the point of sending them; your own Claude Code settings and permission rules still apply. To have every change approved by hand, use a session of your own with `agent: false` and `direct: false`.
 - Opening a place in the code is limited to files inside your project.
@@ -216,6 +227,7 @@ Set `direct: false` to switch this off, and every change goes to the agent.
 - It was tried in Chrome only.
 - It needs Node.js 22.18 or newer on the 22 line, or 24.11 or newer: what the parser it reads your code with asks for.
 - One person, one machine. There is no sharing of pending changes.
+- A change you reject is put back by the agent, from what it is told and what it finds in the code; Last Word does not restore files. It is told what was replaced only for notes that the dev server's own Claude Code worked on: a session of your own goes by what it remembers, and a file that Claude Code wrote whole is named without its earlier contents. When one run carried several changes, Last Word cannot tell which replacement was for which note, and says so to the agent. Look at the result as you would at any change; your own version control is the surest way back.
 - How an element looked before a note was carried out is a copy of its HTML and styles, not a screenshot. Videos, frames and the like are empty boxes in it, an animation stands still, and what is inside a web component of the page is left out. A part of the page with more than about a thousand elements in it is not pictured. What the agent changed outside the element you pinned the note to is not shown, and a message about the whole page has no picture.
 - The editor stays out of a browser that a program drives, such as an end-to-end test of your app or an agent that takes a screenshot of it, so that both meet the app as it is. To have it there, run `localStorage.setItem('lastword:driven', '1')` in that browser and load the page again.
 - Storybook is left alone. It reads your Next.js config as `next dev` does, and Last Word starts nothing for it.

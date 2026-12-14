@@ -151,6 +151,15 @@ function nameOf(element: Element): string {
 /** Whether a note is a message about the page, pinned to nothing. */
 const aboutPage = (edit: Edit): boolean => edit.target.tag === PAGE_TAG;
 
+/**
+ * Whether what an agent made of a note waits for the person's yes or no. Until they resolve it,
+ * reject it or answer it, the note is unfinished: it keeps its marker and is not cleared with the rest.
+ */
+const toDecide = (edit: Edit): boolean => edit.kind === 'note' && !aboutPage(edit) && edit.status === 'landed' && !edit.undo;
+
+/** Whether a note has been answered by an agent, so that the person can answer back. */
+const answered = (edit: Edit): boolean => edit.kind === 'note' && !aboutPage(edit) && (edit.status === 'landed' || edit.status === 'failed');
+
 function statusLine(edit: Edit, agent: HubState['agent']): string {
   switch (edit.status) {
     case 'pending':
@@ -160,22 +169,28 @@ function statusLine(edit: Edit, agent: HubState['agent']): string {
       if (agent.own?.enabled && agent.own.available) return 'Sent. Claude Code is starting';
       return agent.connected ? 'Sent. Waiting for your agent' : 'Sent. No agent is there to take it';
     case 'working':
-      return 'The agent is working on it';
+      return edit.undo ? 'The agent is putting it back' : 'The agent is working on it';
     case 'applied':
       return 'Changed in the code. Checking the page';
     case 'landed':
+      if (edit.undo) return 'Put back, says the agent';
       if (edit.confirmedBy === 'agent') return 'Done, says the agent';
       if (edit.direct) return edit.confirmedBy === 'page' ? 'Landed. Written straight into the code' : 'Written into the code. Checking the page';
       return edit.confirmedBy === 'page' ? 'Landed. The page shows it' : 'Landed. Found in the code';
     case 'failed':
-      return 'Could not be done';
+      return edit.undo ? 'Could not be put back' : 'Could not be done';
     case 'mismatch':
       return 'The page shows something else';
   }
 }
 
 function summary(edit: Edit): Child[] {
-  if (edit.kind === 'note') return [clip(edit.note ?? '')];
+  if (edit.kind === 'note') {
+    if (!edit.undo) return [clip(edit.note ?? '')];
+    // A note that was turned down asks for nothing in words: it is known by what was asked last.
+    const asked = (edit.thread ?? []).filter((turn) => turn.by === 'person' && turn.text);
+    return [asked.length ? `Rejected: ${clip(asked[asked.length - 1].text, 40)}` : 'Rejected'];
+  }
   if (normalize(edit.before) === normalize(edit.after)) return [`Changed inside “${clip(edit.before, 40)}”`];
   return [h('s', null, clip(edit.before, 28)), ` → ${clip(edit.after, 34)}`];
 }
@@ -257,8 +272,8 @@ interface Pop {
 
 /** Where a card sits against the part of the page it belongs to. */
 interface Spot {
-  side: 'right' | 'below' | 'above' | 'over';
-  /** For a card beside or over its part: how far it is moved to stay in the window. */
+  side: 'right' | 'left' | 'below' | 'above' | 'over';
+  /** For a card beside or over its part: how far it is moved to stay in the window, or to clear the element its part is in. */
   dx: number;
   dy: number;
 }
@@ -390,8 +405,8 @@ class Editor {
   private landedAt = new Map<string, number>();
   /** Landed edits whose marker is back because the person asked to see them. */
   private revealed = new Set<string>();
-  /** Finished notes whose card the person has opened: they have seen the agent's answer. */
-  private answered = new Set<string>();
+  /** What the person has typed in answer to a note and not sent, by the note. It outlasts the card it was typed in. */
+  private drafts = new Map<string, string>();
   private fadeTimer = 0;
   /** Whether each change goes to the agent as soon as it is made. */
   private live = false;
@@ -1130,6 +1145,46 @@ class Editor {
    * bar when it is not on the page right now.
    */
   private openItems(ids: string[], element: Element | null, rect: () => DOMRect | null): void {
+    /** The place to answer each note, kept from one drawing of the card to the next: what is typed there stays. */
+    const answers = new Map<string, HTMLElement>();
+    const answerTo = (id: string): HTMLElement => {
+      const kept = answers.get(id);
+      if (kept) return kept;
+      const field = h('textarea', { rows: 1, 'aria-label': 'Answer to the agent' });
+      field.value = this.drafts.get(id) ?? '';
+      const go = (): void => {
+        const text = field.value.trim();
+        const edit = this.session.edit(id);
+        if (!text || !edit || !answered(edit)) return;
+        field.value = '';
+        this.drafts.delete(id);
+        fit();
+        void this.session.follow(id, text);
+        this.render();
+      };
+      const plane = h('button', { class: 'plane', type: 'button', title: 'Send to the agent (↵)', 'aria-label': 'Send to the agent', onclick: go }, glyph('send'));
+      const fit = (): void => {
+        field.style.height = 'auto';
+        field.style.height = `${Math.min(Math.max(field.scrollHeight, 30), 110)}px`;
+        plane.classList.toggle('ready', !!field.value.trim());
+      };
+      field.addEventListener('input', () => {
+        if (field.value) this.drafts.set(id, field.value);
+        else this.drafts.delete(id);
+        fit();
+      });
+      field.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+        event.preventDefault();
+        go();
+      });
+      const box = h('div', { class: 'answer' }, field, plane);
+      answers.set(id, box);
+      // Measured once it is on the page.
+      requestAnimationFrame(fit);
+      return box;
+    };
+
     const build = (): Child[] | null => {
       const edits = ids.map((id) => this.session.edit(id)).filter((edit): edit is Edit => !!edit);
       if (!edits.length) return null;
@@ -1147,9 +1202,15 @@ class Editor {
             h('span', { class: 'state' }, `· ${statusLine(edit, agent)}`),
           ),
         );
+        const turnedDown = (): HTMLElement => h('div', { class: 'turn' }, 'You rejected the change.');
         if (edit.kind === 'note') {
           if (edit.quote) item.append(h('div', { class: 'quote' }, `“${clip(edit.quote, 160)}”`));
-          item.append(h('div', { class: 'compare' }, edit.note ?? ''));
+          // A note is a conversation: what was said before, oldest first, then what is asked now.
+          for (const turn of edit.thread ?? []) {
+            if (turn.by === 'agent') item.append(h('div', { class: 'reply was' }, h('span', { class: 'cap' }, 'Agent'), turn.text));
+            else item.append(turn.undo ? turnedDown() : h('div', { class: 'compare was' }, turn.text));
+          }
+          item.append(edit.undo ? turnedDown() : h('div', { class: 'compare' }, edit.note ?? ''));
         } else {
           const marked = diff(normalize(edit.before), normalize(edit.after));
           item.append(
@@ -1168,10 +1229,30 @@ class Editor {
         }
         if (edit.result && failed) meta.append(h('span', { class: 'error' }, edit.result));
         if (edit.reverts) meta.append(h('span', null, 'This puts the earlier text back.'));
-        if (meta.childNodes.length) item.append(meta);
 
         const actions = h('div', { class: 'actions' });
+        const titled = (made: HTMLButtonElement, title: string): HTMLButtonElement => {
+          made.title = title;
+          return made;
+        };
         const discard = button('Discard', () => this.session.discard(edit.id), 'danger');
+        const reload = (): HTMLButtonElement => button('Reload the page', () => location.reload());
+        /** Held, not switched: the page is never left showing what is no longer there. */
+        const holdToSee = (show: () => void, hide: () => void): HTMLButtonElement => {
+          const peek = button('Hold to see before', () => undefined);
+          peek.addEventListener('mousedown', () => {
+            show();
+            // Let go anywhere, or the window left with the button still down: either way the page is back as it is.
+            const end = (): void => {
+              window.removeEventListener('mouseup', end, true);
+              window.removeEventListener('blur', end);
+              hide();
+            };
+            window.addEventListener('mouseup', end, true);
+            window.addEventListener('blur', end);
+          });
+          return peek;
+        };
         if (edit.status === 'pending') {
           actions.append(
             discard,
@@ -1182,44 +1263,74 @@ class Editor {
         } else if (edit.status === 'sent' || edit.status === 'working') {
           actions.append(
             button('Take back', () => {
+              // An answer that is taken back is not lost: it is in the box again, to send or to change.
+              if (edit.thread?.length && !edit.undo && edit.note) this.drafts.set(edit.id, edit.note);
+              answers.delete(edit.id);
               this.held.add(edit.id);
               void this.session.recall(edit.id);
             }),
           );
-        } else if (edit.status === 'landed') {
-          this.answered.add(edit.id);
-          const node = this.session.anchors(edit).find((anchor): anchor is Text => anchor instanceof Text && normalize(anchor.data) === normalize(edit.after));
-          if (edit.kind === 'text' && node) {
-            const peek = button('Hold to see before', () => undefined);
-            const hide = (): void => this.session.tryOn(null);
-            peek.addEventListener('mousedown', () => this.session.tryOn(node, edit.before));
-            peek.addEventListener('mouseup', hide);
-            peek.addEventListener('mouseleave', hide);
-            actions.append(peek);
-          }
+        } else if (answered(edit) && (edit.status === 'landed' || edit.thread?.length)) {
+          // What an agent made of a note is the person's to judge: go on, accept it, or have it put back.
           const was = this.session.before(edit);
-          if (was?.state === 'changed') {
-            // Held, not switched: the page is never left showing what is no longer there.
-            const peek = button('Hold to see before', () => undefined);
-            peek.addEventListener('mousedown', () => {
-              this.showBefore(was);
-              // Let go anywhere, or the window left with the button still down: either way the page is back as it is.
-              const end = (): void => {
-                window.removeEventListener('mouseup', end, true);
-                window.removeEventListener('blur', end);
-                this.showBefore(null);
-              };
-              window.addEventListener('mouseup', end, true);
-              window.addEventListener('blur', end);
-            });
-            actions.append(peek);
-          } else if (was?.state === 'same') {
+          const putBack = edit.status === 'landed' && !!edit.undo;
+          if (putBack) {
+            if (was?.state === 'changed') {
+              meta.append(h('span', null, 'This still looks different from before the note. The page may not have the old code yet.'));
+              actions.append(reload());
+            }
+          } else if (was?.state === 'changed') {
+            // Looked up at the press: the page may have put another element in its place since the card was drawn.
+            actions.append(
+              holdToSee(
+                () => {
+                  const now = this.session.edit(edit.id);
+                  this.showBefore(now ? this.session.before(now) : null);
+                },
+                () => this.showBefore(null),
+              ),
+            );
+          } else if (was?.state === 'same' && edit.status === 'landed') {
             meta.append(h('span', null, 'This looks the same as when the note was sent. The page may not have the new code yet.'));
-            if (meta.parentNode !== item) item.append(meta);
-            actions.append(button('Reload the page', () => location.reload()));
+            actions.append(reload());
           }
-          actions.append(h('span', { class: 'grow' }), button('Dismiss', () => this.session.dismiss([edit.id])));
-          if (edit.kind !== 'note') actions.append(button('Revert', () => void this.session.revert(edit.id), '', [glyph('undo')]));
+          actions.append(h('span', { class: 'grow' }));
+          if (putBack) {
+            actions.append(titled(button('Clear', () => this.session.dismiss([edit.id])), 'Take the note off the page'));
+          } else {
+            if (!edit.undo) {
+              actions.append(
+                titled(
+                  button('Reject', () => void this.session.reject(edit.id), 'danger', [glyph('undo')]),
+                  'The agent puts the code back as it was before this note',
+                ),
+              );
+            }
+            const keep = edit.undo ? 'Leave the code as it is now. The note is done and goes' : 'Keep the change. The note is done and goes';
+            actions.append(titled(button('Resolve', () => this.session.dismiss([edit.id]), failed ? '' : 'primary'), keep));
+            if (failed) actions.append(button('Send again', () => void this.session.retry(edit.id), 'primary'));
+          }
+        } else if (edit.status === 'landed') {
+          const textNow = (): Text | undefined =>
+            this.session.anchors(edit).find((anchor): anchor is Text => anchor instanceof Text && normalize(anchor.data) === normalize(edit.after));
+          if (edit.kind === 'text' && textNow()) {
+            actions.append(
+              holdToSee(
+                () => {
+                  const node = textNow();
+                  if (node) this.session.tryOn(node, edit.before);
+                },
+                () => this.session.tryOn(null),
+              ),
+            );
+          }
+          actions.append(
+            h('span', { class: 'grow' }),
+            titled(button('Clear', () => this.session.dismiss([edit.id])), 'Take it off the list. The code keeps the change'),
+          );
+          if (edit.kind !== 'note') {
+            actions.append(titled(button('Revert', () => void this.session.revert(edit.id), '', [glyph('undo')]), 'Put the earlier text back in the code'));
+          }
         } else if (edit.direct && edit.status === 'mismatch') {
           // The code holds the new text at the place that looked right. Either it goes back, or the agent looks further.
           actions.append(
@@ -1230,6 +1341,12 @@ class Editor {
         } else if (failed) {
           actions.append(discard, h('span', { class: 'grow' }), button('Send again', () => void this.session.retry(edit.id), 'primary'));
         }
+        if (meta.childNodes.length) item.append(meta);
+        // Where the person goes on: "even lighter". The box itself is put in once the card is drawn.
+        if (answered(edit)) {
+          const asks = edit.status === 'failed' ? 'Answer the agent…' : edit.undo ? 'Ask for it another way…' : 'Not there yet? Say what to change…';
+          item.append(h('div', { class: 'slot', 'data-answer': edit.id, 'data-asks': asks }));
+        }
         if (actions.childNodes.length) item.append(actions);
         items.append(item);
       }
@@ -1238,11 +1355,49 @@ class Editor {
       const placed = edits.find((edit) => this.session.placeOf(edit));
       const foot = h('div', { class: 'foot' });
       if (!element) foot.append(h('span', { class: 'grow', style: 'color:var(--muted);font-size:12px;align-self:center' }, 'Not on the page right now.'));
-      const wording = element ? this.markers.get(element)?.wordings[0] : undefined;
-      if (wording) foot.append(button('Other wordings', () => this.openWordings(wording.node, wording.request), 'quiet', [glyph('layers')]));
+      const wordingNow = (): Wording | undefined => (element ? this.markers.get(element)?.wordings[0] : undefined);
+      if (wordingNow()) {
+        foot.append(
+          button(
+            'Other wordings',
+            () => {
+              const wording = wordingNow();
+              if (wording) this.openWordings(wording.node, wording.request);
+            },
+            'quiet',
+            [glyph('layers')],
+          ),
+        );
+      }
       if (placed) foot.append(button('Open in editor', () => this.openInEditor(placed), 'quiet', [glyph('code')]));
       if (foot.childNodes.length) nodes.push(foot);
       return nodes;
+    };
+
+    /** What the card shows now, as markup: it is drawn again only when that has changed. */
+    let shown: string | null = null;
+    const draw = (nodes: Child[]): void => {
+      const parts = solid(nodes);
+      const markup = parts.map((part) => (part instanceof Element ? part.outerHTML : String(part))).join('');
+      // Nothing new to show: a box that is being typed in, and a button that is held, are left alone.
+      if (markup === shown) return;
+      const first = shown === null;
+      shown = markup;
+      const list = this.popover.querySelector('.items');
+      const top = list?.scrollTop ?? 0;
+      const atEnd = !!list && list.scrollHeight - list.scrollTop - list.clientHeight < 8;
+      const typing = this.popPin.root.activeElement;
+      this.popover.replaceChildren(...parts);
+      for (const slot of this.popover.querySelectorAll<HTMLElement>('[data-answer]')) {
+        const box = answerTo(slot.dataset.answer ?? '');
+        (box.firstElementChild as HTMLTextAreaElement).placeholder = slot.dataset.asks ?? '';
+        slot.replaceWith(box);
+      }
+      // Taken out and put back, a box loses the keyboard.
+      if (typing instanceof HTMLTextAreaElement && typing.isConnected) typing.focus({ preventScroll: true });
+      const next = this.popover.querySelector('.items');
+      // A conversation is read from its end, and stays there while it grows.
+      if (next) next.scrollTop = (first && ids.length === 1) || atEnd ? next.scrollHeight : top;
     };
 
     const first = build();
@@ -1254,17 +1409,19 @@ class Editor {
         rect,
         update: () => {
           const next = build();
-          if (next) this.popover.replaceChildren(...solid(next));
+          if (next) draw(next);
           else this.closePopover();
         },
         close: () => {
           this.session.tryOn(null);
           this.showBefore(null);
+          // An answer that was begun is kept for as long as its note is.
+          for (const id of ids) if (!this.session.edit(id)) this.drafts.delete(id);
         },
       },
       'popover',
-      ...first,
     );
+    draw(first);
   }
 
   /**
@@ -1635,7 +1792,7 @@ class Editor {
   private renderLauncher(): void {
     const edits = this.changes();
     const count = (...statuses: Edit['status'][]): number => edits.filter((edit) => statuses.includes(edit.status)).length;
-    const waiting = count('pending') + this.session.state.variations.filter((request) => request.status === 'done').length;
+    const waiting = count('pending') + edits.filter(toDecide).length + this.session.state.variations.filter((request) => request.status === 'done').length;
     const bad = count('failed', 'mismatch');
     const busy = this.agentStatus().state === 'busy' || count('sent', 'working', 'applied') > 0;
     if (!this.changed('launcher', this.open, waiting, bad, busy)) return;
@@ -1872,10 +2029,12 @@ class Editor {
     const status = this.agentStatus();
     const own = this.session.state.agent.own;
     const toPick = this.session.state.variations.filter((request) => request.status === 'done').length;
+    // What an agent made of a note waits for the person like a wording that is there to pick.
+    const decide = edits.filter(toDecide).length;
     this.dock.classList.toggle('on', this.open);
     this.dock.classList.toggle('open', this.panelOpen);
 
-    if (this.changed('head', pending, waiting, moving, bad, edits.length, toPick, status, this.panelOpen, this.tab, own?.running)) {
+    if (this.changed('head', pending, waiting, moving, bad, edits.length, toPick, decide, status, this.panelOpen, this.tab, own?.running)) {
       // The changes come first: what went wrong, what waits for the person, what is on its way.
       const parts = [
         bad ? `${bad} could not be done` : '',
@@ -1883,13 +2042,18 @@ class Editor {
         waiting ? `${waiting} waiting` : '',
         moving ? `${moving} with the agent` : '',
         toPick ? `${toPick} to pick` : '',
+        decide ? `${decide} to decide` : '',
       ].filter(Boolean);
-      const landed = edits.filter((edit) => edit.status === 'landed').length;
+      const done = (edit: Edit): boolean => edit.status === 'landed' && !toDecide(edit);
+      const landed = edits.filter(done).length;
       // Asked at the press, not when the button was drawn: the list may have changed under the same count.
-      const clear = (): void => this.session.dismiss(this.changes().filter((edit) => edit.status === 'landed').map((edit) => edit.id));
-      const tone = bad ? 'failed' : moving || waiting ? 'working' : pending || toPick ? 'pending' : landed ? 'landed' : 'none';
+      const clear = (): void => this.session.dismiss(this.changes().filter(done).map((edit) => edit.id));
+      const tone = bad ? 'failed' : moving || waiting ? 'working' : pending || toPick || decide ? 'pending' : landed ? 'landed' : 'none';
       const open = (tab: 'changes' | 'agent'): string => (this.panelOpen && this.tab === tab ? 'on' : '');
-      const summary = parts.join(' · ') || (landed ? `${landed} landed` : 'No changes yet');
+      // A note that was rejected did not land: its change was put back.
+      const back = edits.filter((edit) => done(edit) && edit.undo).length;
+      const finished = [landed - back ? `${landed - back} landed` : '', back ? `${back} put back` : ''].filter(Boolean).join(' · ');
+      const summary = parts.join(' · ') || finished || 'No changes yet';
       // The line is for where the changes stand. When that takes room, a working agent is its spinner alone.
       const bare = status.state === 'busy' && parts.length > 1;
       this.head.replaceChildren(
@@ -1999,7 +2163,8 @@ class Editor {
     if (!this.changed('changes', rows, asked, page, agent.waiting, agent.connected, agent.own)) return;
 
     const pending = edits.filter((edit) => edit.status === 'pending').map((edit) => edit.id);
-    const finished = edits.filter((edit) => edit.status === 'landed').map((edit) => edit.id);
+    // A note that waits for a yes or a no is not cleared away with what is done.
+    const finished = edits.filter((edit) => edit.status === 'landed' && !toDecide(edit)).map((edit) => edit.id);
     const pages = [...new Set(edits.map((edit) => edit.page))].sort((a, b) => Number(b === page) - Number(a === page));
     const toSend = new Set(edits.filter((edit) => edit.status === 'pending').map((edit) => edit.page)).size;
     this.changesTop.replaceChildren(
@@ -2037,7 +2202,7 @@ class Editor {
               'span',
               { class: 'what' },
               h('div', null, ...summary(edit)),
-              h('small', null, statusLine(edit, agent) + (places > 1 ? ` · ${places} places` : '')),
+              h('small', null, statusLine(edit, agent) + (toDecide(edit) ? ' · yours to decide' : '') + (places > 1 ? ` · ${places} places` : '')),
             ),
           ),
         );
@@ -2271,9 +2436,9 @@ class Editor {
         const goes = this.landedAt.get(edit.id)! + LANDED_MARK_MS;
         lasts = goes > now;
         if (lasts) nextGoes = Math.min(nextGoes, goes);
-        // What the agent made of a note is for the person to judge: its answer and the look from before
-        // are in its card. So the tick of a note that landed while this page was open waits for that card to be opened.
-        if (edit.kind === 'note' && this.landedAt.get(edit.id) && !this.answered.has(edit.id)) lasts = true;
+        // What the agent made of a note is for the person to judge. Until they resolve or reject it,
+        // its marker stays, on a page that was loaded since as well.
+        if (toDecide(edit)) lasts = true;
       }
       for (const anchor of this.session.anchors(edit)) {
         const key = anchor instanceof Text ? (blockFor(anchor) ?? anchor.parentElement) : anchor;
@@ -2341,7 +2506,7 @@ class Editor {
       ].filter(Boolean).join(' and ');
       const state =
         group.edits.length === 1 && !asked.length
-          ? statusLine(group.edits[0], agent)
+          ? statusLine(group.edits[0], agent) + (toDecide(group.edits[0]) ? '. Open it to go on, resolve or reject' : '')
           : !group.edits.length
             ? askedTone === 'pending'
               ? 'Pick one, or keep the original'
@@ -2411,11 +2576,14 @@ class Editor {
   }
 
   /**
-   * Where a card that belongs to a part of the page goes: beside it when there is room, so that
-   * what stands above and below it can still be read; else under it, over it, or on it.
+   * Where a card that belongs to a part of the page goes: beside it when that part fills its line and
+   * there is room, so that what stands above and below it can still be read; else under it or over it;
+   * else next to it, on either side; and on it only when there is no room around it at all.
+   * `drop` is how far down a card next to its part starts, to leave that part's corner free, and
+   * `around` is the box such a card keeps clear of: the element, when `rect` is only what it holds.
    * Decided like `goesAbove`: when it first shows and whenever the page is at rest.
    */
-  private beside(part: string, subject: unknown, rect: DOMRect, box: DOMRect, wide: boolean): { left: number; top: number } {
+  private beside(part: string, subject: unknown, rect: DOMRect, box: DOMRect, wide: boolean, drop = 0, around: DOMRect = rect): { left: number; top: number } {
     const gap = 10;
     const edge = 8;
     const width = window.innerWidth;
@@ -2425,13 +2593,20 @@ class Editor {
       const lowest = Math.max(edge, height - box.height - edge);
       const farthest = Math.max(edge, width - box.width - edge);
       let spot: Spot;
-      if (wide && rect.right + gap + box.width <= width - edge) {
-        // Beside something near the bottom of the window, the card moves up to stay in view.
-        spot = { side: 'right', dx: 0, dy: Math.min(Math.max(rect.top - 4, edge), lowest) - (rect.top - 4) };
+      // Beside something near the bottom of the window, the card moves up to stay in view.
+      const level = Math.min(Math.max(rect.top - 4 + drop, edge), lowest) - (rect.top - 4 + drop);
+      const roomRight = rect.right + gap + box.width <= width - edge;
+      if (wide && roomRight) {
+        spot = { side: 'right', dx: 0, dy: level };
       } else if (rect.bottom + gap + box.height <= height - edge) {
         spot = { side: 'below', dx: 0, dy: 0 };
       } else if (rect.top - gap - box.height >= edge) {
         spot = { side: 'above', dx: 0, dy: 0 };
+      } else if (around.right + gap + box.width <= width - edge) {
+        // No room under it or over it: next to it, so that what the card is about can still be seen.
+        spot = { side: 'right', dx: around.right - rect.right, dy: level };
+      } else if (around.left - gap - box.width >= edge) {
+        spot = { side: 'left', dx: around.left - rect.left, dy: level };
       } else {
         // Something taller than the window has no room around it: the card lies on its corner.
         const left = Math.min(Math.max(rect.right - box.width - 12, edge), farthest);
@@ -2441,7 +2616,8 @@ class Editor {
       this.spots[part] = spot;
     }
     const spot = this.spots[part] as Spot;
-    if (spot.side === 'right') return { left: rect.right + gap, top: rect.top - 4 + spot.dy };
+    if (spot.side === 'right') return { left: rect.right + spot.dx + gap, top: rect.top - 4 + drop + spot.dy };
+    if (spot.side === 'left') return { left: rect.left + spot.dx - gap - box.width, top: rect.top - 4 + drop + spot.dy };
     if (spot.side === 'over') return { left: rect.left + spot.dx, top: rect.top + spot.dy };
     const left = Math.min(Math.max(edge, rect.left - 4), width - box.width - edge);
     return { left, top: spot.side === 'above' ? rect.top - box.height - gap : rect.bottom + gap };
@@ -2568,7 +2744,12 @@ class Editor {
         this.closePopover();
       } else {
         this.popPin.show(true);
-        const at = this.beside('pop', pop, rect, this.popover.getBoundingClientRect(), !!pop.wide);
+        // A marker's place is taken from what its element holds. Its card keeps clear of the whole element,
+        // and starts under the marker, which sits on the corner the card would cover.
+        const own = pop.kind === 'items' && pop.element?.isConnected ? pop.element.getBoundingClientRect() : null;
+        const left = own ? Math.min(own.left, rect.left) : rect.left;
+        const around = own ? new DOMRect(left, rect.top, Math.max(own.right, rect.right) - left, rect.height) : rect;
+        const at = this.beside('pop', pop, rect, this.popover.getBoundingClientRect(), !!pop.wide, own ? 18 : 0, around);
         this.pins.place(this.popPin, pop.element?.isConnected ? pop.element : null, Math.round(at.left), Math.round(at.top));
       }
     }

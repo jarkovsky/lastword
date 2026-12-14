@@ -1,5 +1,5 @@
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { type Edit, PAGE_TAG, type SourceRange, type VariationRequest } from '../shared/protocol.js';
+import { type Edit, type MadeLog, PAGE_TAG, type SourceRange, type VariationRequest } from '../shared/protocol.js';
 import { DATA_NOTICE } from './guide.js';
 
 /**
@@ -9,6 +9,9 @@ import { DATA_NOTICE } from './guide.js';
 
 const MAX_CALLERS = 5;
 const MAX_CONTEXT = 400;
+/** How much of a note's earlier conversation an agent is told: the latest turns, each so long. */
+const MAX_EARLIER = 12;
+const MAX_TURN = 600;
 
 /** A path inside a dev server's project, as seen from the agent's folder. */
 export function pathFrom(base: string, hubRoot: string, file: string): string {
@@ -64,7 +67,11 @@ function whereOf(edit: Pick<Edit, 'target' | 'resolution'> & { kind?: Edit['kind
   return where;
 }
 
-export function describeEdit(edit: Edit, base: string, hubRoot: string): Record<string, unknown> {
+/**
+ * `made` is what the hub knows of what was replaced in the code for a note so far:
+ * the place to go on from, and what to put back when the person turned the change down.
+ */
+export function describeEdit(edit: Edit, base: string, hubRoot: string, made?: MadeLog): Record<string, unknown> {
   const described: Record<string, unknown> = { id: edit.id, kind: edit.kind, page: edit.page };
   switch (edit.kind) {
     case 'text':
@@ -76,7 +83,23 @@ export function describeEdit(edit: Edit, base: string, hubRoot: string): Record<
       described.afterHtml = edit.afterHtml ?? '';
       break;
     case 'note':
-      described.note = edit.note ?? '';
+      // A note that was turned down asks for nothing in the person's words: what it asks is said with the work.
+      if (edit.undo) described.undo = true;
+      else described.note = edit.note ?? '';
+      if (edit.thread?.length) {
+        described.earlier = edit.thread.slice(-MAX_EARLIER).map((turn) =>
+          turn.by === 'agent' ? { you: clip(turn.text, MAX_TURN) } : turn.undo ? { personTurnedItDown: true } : { person: clip(turn.text, MAX_TURN) },
+        );
+      }
+      if (made?.list.length) {
+        described.made = made.list.map((one) => ({
+          file: pathFrom(base, hubRoot, one.file),
+          ...(one.from !== undefined && one.to !== undefined ? { replaced: one.from, with: one.to } : { textNotKept: true }),
+          ...(one.all ? { everywhere: true } : {}),
+        }));
+        if (made.list.some((one) => one.shared)) described.madeWithOtherEdits = true;
+      }
+      if (made?.partial) described.madeIsIncomplete = true;
       if (edit.target.tag === PAGE_TAG) {
         described.about = 'the whole page';
         break;
@@ -111,6 +134,23 @@ export interface Described {
   variations: Record<string, unknown>[];
 }
 
+/**
+ * What an agent is told about notes that go on from an earlier answer, or that were turned down.
+ * It is said with the work, outside the data, and only when such a note is in it.
+ */
+export function threadSteps(edits: Record<string, unknown>[]): string[] {
+  const steps: string[] = [];
+  if (edits.some((edit) => edit.earlier && !edit.undo)) {
+    steps.push('A note with "earlier" goes on from what was said about it before, oldest first, where "you" is what you answered: carry the note out in that light. Its "made", when it is there, lists what was replaced in the code for it so far.');
+  }
+  if (edits.some((edit) => edit.undo)) {
+    steps.push(
+      'A note with "undo" was turned down by the person: put the code back as it was before anything was changed for that note, and change nothing else. "made", when it is there, lists what the dev server saw replaced for it, oldest first: put each back, the last one first. One marked "textNotKept" is a change whose text was not kept. With "madeWithOtherEdits" some of those were for other edits, and stay. With "madeIsIncomplete", or without "made", more was changed for the note than is listed: go by what you changed for it yourself and by what the code holds. If you cannot tell what to put back, or the code no longer holds it, report the note as failed and say what you found.',
+    );
+  }
+  return steps;
+}
+
 /** What the agent does after a batch: an agent that watches goes on waiting, one that came for what was waiting looks once more. */
 export function nextStep(once: boolean): string {
   return once
@@ -132,6 +172,7 @@ export function workMessage(work: Described, more: number, once = false): string
   if ([...work.edits, ...work.variations].some((item) => item.handedBefore)) {
     steps.push('Those marked "handedBefore" were given to you earlier and never reported: look whether the change is already in the code, and report them this time.');
   }
+  steps.push(...threadSteps(work.edits));
   steps.push(
     more
       ? `${more} more are waiting: call wait_for_edits again when these are done.`

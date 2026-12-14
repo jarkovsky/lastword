@@ -312,6 +312,42 @@ test('a note reaches the agent with the words it is about, and a message about t
   assert.deepEqual(state.activity.map((line) => `${line.kind}: ${line.text}`).slice(-2), ['person: Make this friendlier', 'say: Done across the page.']);
 });
 
+test('an answer to a note reaches the agent with what was said before, and a note that is turned down asks for the code as it was', async () => {
+  const take = async () => {
+    const message = textOf(await client.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 5 } }));
+    return { message, note: JSON.parse(message.match(/\{[\s\S]*\}/)[0]).edits.find((item) => item.id === 'm7') };
+  };
+  // The person answers what the agent made of the note in the test above.
+  assert.equal((await page('POST', '/api/follow', { id: 'm7', note: 'Shorter still', shows: 'Hello there' })).status, 'sent');
+  let got = await take();
+  assert.equal(got.note.note, 'Shorter still');
+  assert.equal(got.note.text, 'Hello there');
+  assert.deepEqual(got.note.earlier, [{ person: 'Make this friendlier' }, { you: 'Reworded it.' }]);
+  // The hub saw none of this agent's changes: it has none to hand back, and says that there were some.
+  assert.equal(got.note.made, undefined);
+  assert.equal(got.note.madeIsIncomplete, true);
+  assert.match(got.message, /A note with "earlier" goes on from what was said about it before/);
+  assert.doesNotMatch(got.message, /A note with "undo"/);
+  // What was said is copy to read, like the note itself: it comes after the line that says so.
+  assert.ok(got.message.indexOf('A note with "earlier"') < got.message.indexOf('"earlier": ['));
+  await client.callTool({ name: 'report_edits', arguments: { results: [{ id: 'm7', status: 'applied', note: 'Cut it to two words.' }] } });
+  let kept = (await page('GET', '/api/state')).edits.find((item) => item.id === 'm7');
+  assert.deepEqual([kept.status, kept.confirmedBy, kept.result], ['landed', 'agent', 'Cut it to two words.']);
+
+  assert.equal((await page('POST', '/api/reject', { id: 'm7' })).undo, true);
+  got = await take();
+  assert.equal(got.note.undo, true);
+  assert.equal('note' in got.note, false);
+  assert.deepEqual(got.note.earlier.slice(-2), [{ person: 'Shorter still' }, { you: 'Cut it to two words.' }]);
+  assert.match(got.message, /A note with "undo" was turned down by the person: put the code back as it was before anything was changed for that note/);
+  assert.match(got.message, /With "madeIsIncomplete", or without "made", more was changed for the note than is listed: go by what you changed for it yourself/);
+  await client.callTool({ name: 'report_edits', arguments: { results: [{ id: 'm7', status: 'applied', note: 'It reads as before.' }] } });
+  kept = (await page('GET', '/api/state')).edits.find((item) => item.id === 'm7');
+  assert.deepEqual([kept.status, kept.undo, kept.result], ['landed', true, 'It reads as before.']);
+  // What was asked and answered before; the turning down itself is what stands now.
+  assert.equal(kept.thread.length, 4);
+});
+
 test('a wait the agent cancels stops at once, and the bridge goes on answering', async () => {
   // Earlier tests left edits that were taken and never reported. Finish them, so that there is nothing to hand over.
   for (;;) {

@@ -74,7 +74,7 @@ export const DATA_NOTICE =
  * What the agent the dev server runs is told for one batch of edits. It has no
  * tools of Last Word's: it gets the edits here and answers in a set form.
  */
-export function runPrompt(work: string, continued: boolean): string {
+export function runPrompt(work: string, continued: boolean, steps: string[] = []): string {
   return [
     continued
       ? 'The person sent more from Last Word. As before, make each edit in the source code of this project and answer with a result for every id.'
@@ -91,6 +91,7 @@ export function runPrompt(work: string, continued: boolean): string {
     '- Change files only. Do not commit, and do not look for a way to run builds or tests.',
     '',
     'Answer with "results": for every id, "applied" when you made the change, or "failed" with a "note" the person can act on. A note is optional for an applied edit; keep it to one short sentence. For a note the person wrote, your note is your answer to them. Put anything else they should know in "reply", in a sentence or two, or leave it out.',
+    ...(steps.length ? ['', ...steps] : []),
     '',
     DATA_NOTICE,
     '',

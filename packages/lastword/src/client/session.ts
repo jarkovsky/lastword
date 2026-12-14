@@ -922,14 +922,67 @@ export class Session {
     this.hooks.changed();
   }
 
-  /** Takes an edit back from the agent. It waits on the page again, unsent. */
+  /**
+   * Takes an edit back from the agent. It waits on the page again, unsent. An answer to a note
+   * is not something that waits: taken back, the note stands as the agent had answered it, which
+   * the hub knows and tells.
+   */
   async recall(id: string): Promise<void> {
     const edit = this.edit(id);
     if (!edit) return;
     this.reported.delete(id);
-    this.putEdit({ ...edit, status: 'pending', result: undefined, updatedAt: Date.now() });
-    this.refresh();
+    if (!edit.thread?.length) {
+      this.putEdit({ ...edit, status: 'pending', result: undefined, updatedAt: Date.now() });
+      this.refresh();
+    }
     await this.api.recall(id).catch(() => this.hooks.notify('Could not take it back. Is the dev server still running?'));
+  }
+
+  /**
+   * Answers what the agent made of a note with another request, such as "even lighter".
+   * The note goes to the agent again, with everything that was said about it before.
+   */
+  async follow(id: string, note: string): Promise<void> {
+    const edit = this.edit(id);
+    const text = note.trim();
+    if (!edit || !text) return;
+    // What the element reads now: the agent may have given it other words, and it is found by its words.
+    const block = edit.page === this.page ? this.findBlock(edit) : null;
+    const shows = block ? normalize(this.truthText(block)).slice(0, 400) : undefined;
+    this.answer(edit, { note: text, undo: undefined, before: shows ?? edit.before });
+    await this.api.follow(id, text, shows).catch(() => this.unanswer(edit, 'Could not send. Is the dev server still running?'));
+  }
+
+  /**
+   * Turns down what the agent made of a note. Nothing but an agent changes the code for a note,
+   * so it is an agent that is asked to put the code back as it was before the note.
+   */
+  async reject(id: string): Promise<void> {
+    const edit = this.edit(id);
+    if (!edit) return;
+    this.answer(edit, { undo: true });
+    await this.api.reject(id).catch(() => this.unanswer(edit, 'Could not ask for it to be put back. Is the dev server still running?'));
+  }
+
+  /** Shows a note as answered by the person and on its way, until the hub says how it stands. */
+  private answer(edit: Edit, next: Partial<Edit>): void {
+    const now = Date.now();
+    const thread = [...(edit.thread ?? [])];
+    if (edit.undo) thread.push({ by: 'person', text: '', at: edit.updatedAt, undo: true });
+    else if (edit.note) thread.push({ by: 'person', text: edit.note, at: edit.updatedAt });
+    if (edit.result) thread.push({ by: 'agent', text: edit.result, at: now });
+    this.reported.delete(edit.id);
+    this.likeness.delete(edit.id);
+    this.putEdit({ ...edit, ...next, thread, result: undefined, confirmedBy: undefined, status: 'sent', updatedAt: now });
+    this.refresh();
+  }
+
+  /** The answer did not reach the hub: the note is shown as it stood. */
+  private unanswer(edit: Edit, why: string): void {
+    this.optimistic.delete(edit.id);
+    this.state = { ...this.state, edits: this.state.edits.map((other) => (other.id === edit.id ? edit : other)) };
+    this.hooks.notify(why);
+    this.refresh();
   }
 
   /** Sends an edit again after it failed. */
@@ -951,6 +1004,8 @@ export class Session {
    */
   private picture(edit: Edit): void {
     if (edit.kind !== 'note' || edit.page !== this.page || edit.target.tag === PAGE_TAG) return;
+    // A note that was answered has its picture: "before" stays what was there before the first answer.
+    if (edit.thread?.length) return;
     // Found by what it reads now, not by where an earlier picture had it.
     this.looks.delete(edit.id);
     const block = this.findBlock(edit);
@@ -989,12 +1044,13 @@ export class Session {
   }
 
   /**
-   * For a note the agent has finished: the picture taken when it was sent, the element it is
+   * For a note the agent has finished: the picture taken when it was first sent, the element it is
    * pinned to, and whether that element looks different now. Null when there is no picture,
    * the element is not on the page, or it is not yet known; then the editor is told once it is.
+   * A note that failed after an earlier answer has one too: the code may hold what was made before.
    */
   before(edit: Edit): Before | null {
-    if (edit.status !== 'landed') return null;
+    if (edit.status !== 'landed' && !(edit.status === 'failed' && edit.thread?.length)) return null;
     const look = this.lookOf(edit);
     const block = look ? this.findBlock(edit) : null;
     if (!look || !block?.isConnected) return null;

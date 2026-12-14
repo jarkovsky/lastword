@@ -12,6 +12,8 @@ import {
   type EditResult,
   type HubState,
   type Look,
+  type Made,
+  type MadeLog,
   type OwnAgent,
   PAGE_TAG,
   type VariationRequest,
@@ -22,11 +24,30 @@ const MAX_FINISHED_EDITS = 200;
 const MAX_ACTIVITY = 60;
 const MAX_VARIATIONS = 40;
 const KINDS = new Set<Edit['kind']>(['text', 'block', 'note']);
+/** How much of a note's conversation is kept: the latest turns. */
+const MAX_TURNS = 40;
+const MAX_NOTE = 4000;
+/** How much of what an agent replaced for one note is kept: so many replacements, each text so long. */
+const MAX_MADE = 60;
+const MAX_MADE_TEXT = 20_000;
 
 interface Persisted {
   edits: Edit[];
   /** Other wordings that were asked for and not yet picked from or turned down. */
   variations?: VariationRequest[];
+  /** What the hub's own agent replaced in the code for a note, by the note's id. */
+  made?: Record<string, MadeLog>;
+}
+
+/** A note as it stood when the person last answered it, to go back to when they take that answer back. */
+interface Answered {
+  note: string | undefined;
+  result: string | undefined;
+  status: Edit['status'];
+  confirmedBy: Edit['confirmedBy'];
+  undo: boolean | undefined;
+  /** How many turns the answer added to the note's history. */
+  added: number;
 }
 
 export interface StoreOptions {
@@ -60,6 +81,10 @@ export class Store extends EventEmitter {
   private wrote = new Map<string, string>();
   /** Which agent has each edit or variation request in hand. */
   private taken = new Map<string, string>();
+  /** What the hub's own agent replaced in the code for each note. Not part of what a page is told: it can be long. */
+  private made = new Map<string, MadeLog>();
+  /** How each note stood before the answer of the person's that an agent now has. */
+  private answered = new Map<string, Answered>();
   /** The agent the hub runs by itself, when it has one. */
   private own: OwnAgent | undefined;
   private activity: AgentActivity[] = [];
@@ -104,6 +129,7 @@ export class Store extends EventEmitter {
         if (request.status === 'working') request.status = 'waiting';
         this.variations.set(request.id, request);
       }
+      for (const [id, log] of Object.entries(saved.made ?? {})) if (this.edits.has(id) && Array.isArray(log?.list)) this.made.set(id, log);
     } catch {
       // No saved state yet.
     }
@@ -214,6 +240,8 @@ export class Store extends EventEmitter {
   private dropEdit(id: string): boolean {
     const file = this.lookFile(id);
     if (file) rmSync(file, { force: true });
+    this.made.delete(id);
+    this.answered.delete(id);
     return this.edits.delete(id);
   }
 
@@ -258,16 +286,134 @@ export class Store extends EventEmitter {
     if (removed) this.changed();
   }
 
-  /** Takes an edit back from the agent, so it waits on the page again. */
+  /**
+   * Takes an edit back from the agent, so it waits on the page again. An answer to a note
+   * that is taken back leaves the note as it stood: answered, with the person to decide.
+   */
   recall(id: string): Edit | null {
     const edit = this.edits.get(id);
     if (!edit || (edit.status !== 'sent' && edit.status !== 'working')) return edit ?? null;
-    edit.status = 'pending';
-    edit.updatedAt = Date.now();
+    this.backOff(edit);
     this.taken.delete(id);
     this.countsAtSend.delete(id);
     this.changed();
     return edit;
+  }
+
+  /** Puts an edit an agent had, or was to get, back to where the person left it. */
+  private backOff(edit: Edit): void {
+    const stood = this.answered.get(edit.id);
+    this.answered.delete(edit.id);
+    edit.updatedAt = Date.now();
+    if (!stood) {
+      edit.status = 'pending';
+      return;
+    }
+    edit.note = stood.note;
+    edit.result = stood.result;
+    edit.status = stood.status;
+    edit.confirmedBy = stood.confirmedBy;
+    edit.undo = stood.undo;
+    edit.thread = edit.thread?.slice(0, Math.max(0, edit.thread.length - stood.added));
+    if (!edit.thread?.length) edit.thread = undefined;
+  }
+
+  // ---- A note is a conversation ----
+
+  /** A note the agent has answered, one way or the other: the person may answer back. */
+  private answeredNote(id: string): Edit | null {
+    const edit = this.edits.get(id);
+    if (!edit || edit.kind !== 'note' || edit.target.tag === PAGE_TAG) return null;
+    return edit.status === 'landed' || edit.status === 'failed' ? edit : null;
+  }
+
+  /** Moves what was asked and answered last into the note's history, and remembers how the note stood. */
+  private turnOver(edit: Edit): void {
+    const now = Date.now();
+    const thread = [...(edit.thread ?? [])];
+    const before = thread.length;
+    // What the person asked last. A note that was turned down asked for nothing in words.
+    if (edit.undo) thread.push({ by: 'person', text: '', at: edit.updatedAt, undo: true });
+    else if (edit.note) thread.push({ by: 'person', text: edit.note, at: edit.updatedAt });
+    if (edit.result) thread.push({ by: 'agent', text: edit.result, at: now });
+    this.answered.set(edit.id, {
+      note: edit.note,
+      result: edit.result,
+      status: edit.status,
+      confirmedBy: edit.confirmedBy,
+      undo: edit.undo,
+      added: thread.length - before,
+    });
+    edit.thread = thread.slice(-MAX_TURNS);
+    edit.result = undefined;
+    edit.previous = undefined;
+    edit.confirmedBy = undefined;
+    // Sent as something new: what the agent said last is in the history, not a reason to try again.
+    edit.status = 'pending';
+  }
+
+  /**
+   * The person answers what the agent made of a note with another request: "even lighter".
+   * It goes to the agent with everything said before. `shows` is what the element reads now.
+   */
+  follow(id: string, note: string, shows?: string): Edit | null {
+    const edit = this.answeredNote(id);
+    const text = String(note ?? '').trim().slice(0, MAX_NOTE);
+    if (!edit || !text) return null;
+    this.turnOver(edit);
+    edit.note = text;
+    edit.undo = undefined;
+    if (typeof shows === 'string' && shows.trim()) edit.before = shows.slice(0, 400);
+    this.handOver(edit);
+    this.changed();
+    return edit;
+  }
+
+  /**
+   * The person turns down what the agent made of a note. Nothing but an agent changes the code
+   * for a note, so it is an agent that puts it back, told what was replaced when the hub knows.
+   */
+  reject(id: string): Edit | null {
+    const edit = this.answeredNote(id);
+    // What was put back already cannot be turned down again; a note that changed nothing has nothing to put back.
+    if (!edit || edit.undo || (edit.status === 'failed' && !edit.thread?.length)) return null;
+    this.turnOver(edit);
+    edit.undo = true;
+    this.handOver(edit);
+    this.changed();
+    return edit;
+  }
+
+  /**
+   * Keeps what the hub's own agent replaced in the code while it had these notes: every replacement, in order,
+   * also those of a run that put the code back and did not get to its end. Taken back one by one, the last
+   * first, they always lead to the code as it was before the note.
+   */
+  addMade(ids: string[], made: Made[]): void {
+    if (!made.length) return;
+    for (const id of ids) {
+      const edit = this.edits.get(id);
+      if (!edit || edit.kind !== 'note' || edit.target.tag === PAGE_TAG) continue;
+      const short = (text: string | undefined): string | undefined => (text !== undefined && text.length <= MAX_MADE_TEXT ? text : undefined);
+      const kept = made.map((one) => {
+        const from = short(one.from);
+        const to = short(one.to);
+        // Half of a replacement says nothing about what to put back.
+        const whole = one.from !== undefined && from !== undefined && to !== undefined;
+        return { file: one.file, ...(whole ? { from, to } : {}), ...(one.all ? { all: true } : {}), ...(one.shared ? { shared: true } : {}) };
+      });
+      const log = this.made.get(id) ?? { list: [] };
+      log.list.push(...kept);
+      // A list that lost its start no longer leads all the way back, and says so.
+      if (log.list.length > MAX_MADE) Object.assign(log, { list: log.list.slice(-MAX_MADE), partial: true });
+      this.made.set(id, log);
+    }
+    this.changed();
+  }
+
+  /** What the hub knows of what was replaced in the code for a note so far. */
+  madeFor(id: string): MadeLog | undefined {
+    return this.made.get(id);
   }
 
   /**
@@ -559,9 +705,9 @@ export class Store extends EventEmitter {
         this.edits.delete(item);
         continue;
       }
-      edit.status = 'pending';
-      edit.updatedAt = Date.now();
-      back++;
+      this.backOff(edit);
+      // An answer to a note that was taken back does not wait on the page: the note stands as it was answered.
+      if (this.edits.get(item)?.status === 'pending') back++;
     }
     this.changed();
     return back;
@@ -605,12 +751,18 @@ export class Store extends EventEmitter {
       work.variations.push(request);
     }
     if (again.length) work.again = again;
+    const made = work.edits.filter((edit) => this.made.has(edit.id)).map((edit) => [edit.id, this.made.get(edit.id)!] as const);
+    if (made.length) work.made = Object.fromEntries(made);
     if (fresh) this.changed();
     return work;
   }
 
-  /** Records what the agent did with each edit, then checks the source for the ones it applied. */
-  report(results: EditResult[]): { id: string; status: Edit['status'] | 'unknown' }[] {
+  /**
+   * Records what the agent did with each edit, then checks the source for the ones it applied.
+   * `seen` says that the hub watched the agent work, as it does its own: what was replaced for a note is then
+   * on record. Another agent's changes are not, and a record that misses some of them says so.
+   */
+  report(results: EditResult[], seen = false): { id: string; status: Edit['status'] | 'unknown' }[] {
     this.index.refresh(true);
     const outcome = results.map((result) => {
       const edit = this.edits.get(result.id);
@@ -620,6 +772,8 @@ export class Store extends EventEmitter {
       if (edit.status !== 'working' && edit.status !== 'sent' && edit.status !== 'landed') {
         return { id: edit.id, status: edit.status };
       }
+      // A note lands by a report alone: one that has landed was taken back from the agent, and stands as it was answered before.
+      if (edit.kind === 'note' && edit.status === 'landed') return { id: edit.id, status: edit.status };
       if (edit.kind === 'note' && edit.target.tag === PAGE_TAG) {
         // A message about the page lives on in the conversation, not in the list of changes.
         if (result.status === 'failed') this.log('failed', result.note || 'The agent could not do that.');
@@ -630,6 +784,13 @@ export class Store extends EventEmitter {
       }
       edit.result = result.note;
       edit.updatedAt = Date.now();
+      // Answered: there is no going back to how it stood before.
+      this.answered.delete(edit.id);
+      if (edit.kind === 'note') {
+        // The code is as it was before the note, so there is nothing left to put back.
+        if (edit.undo && result.status !== 'failed') this.made.delete(edit.id);
+        else if (!seen) this.made.set(edit.id, { list: this.made.get(edit.id)?.list ?? [], partial: true });
+      }
       if (edit.status === 'landed') {
         // The page already showed the new text while the agent was still working.
       } else if (result.status === 'failed') {
@@ -700,7 +861,7 @@ export class Store extends EventEmitter {
   }
 
   save(): void {
-    const data: Persisted = { edits: [...this.edits.values()], variations: [...this.variations.values()] };
+    const data: Persisted = { edits: [...this.edits.values()], variations: [...this.variations.values()], made: Object.fromEntries(this.made) };
     const temporary = `${this.file}.tmp`;
     try {
       writeFileSync(temporary, JSON.stringify(data, null, 2));

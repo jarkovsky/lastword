@@ -157,6 +157,64 @@ test('a note on one of several cards a server component renders keeps its place 
   }
 });
 
+test('a note on a card a server component renders is answered in its card, waits on a page that is loaded again, and is put back when it is rejected', { skip, timeout: TIMEOUT }, async () => {
+  const first = { file: card, from: '<p className="fine">No credit card required.</p>', to: '<p className="fine">Cancel whenever you like.</p>' };
+  const second = { file: card, from: first.to, to: '<p className="fine">Cancel any time.</p>' };
+  plan({ mode: 'apply', delay: 300, changes: [first] });
+  const page = await open();
+  try {
+    const growth = page.locator('.card').nth(1);
+    const fine = () => growth.locator('.fine').textContent();
+    const note = async () => (await edits())[0];
+    await growth.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await pinNote(page, growth, 'Say that it can be cancelled', 0.5, 0.03);
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await note()).status === 'landed', 'the note to be answered', 30_000);
+    await until(async () => (await fine()) === 'Cancel whenever you like.', 'the page to show what the agent made', 30_000);
+
+    // The note waits for a yes or a no on a page the server renders anew.
+    await page.reload();
+    await ui(page, '.rail').waitFor();
+    const marker = ui(page, '.marker[title^="A note. Done, says the agent"]:not([data-covered])');
+    await marker.waitFor();
+    await mark(page);
+
+    // Answered in the card. The agent is told what the card reads now, and the note stays on its card when those words change again.
+    plan({ mode: 'apply', delay: 300, changes: [second] });
+    await clickMarker(page, growth, 'A note');
+    const field = ui(page, '.popover textarea[aria-label="Answer to the agent"]');
+    await field.waitFor();
+    await click(page, field);
+    await page.keyboard.type('Shorter');
+    await page.keyboard.press('Enter');
+    await until(async () => (await note()).status === 'landed' && (await note()).note === 'Shorter', 'the answer to be carried out', 30_000);
+    await until(async () => (await fine()) === 'Cancel any time.', 'the page to show it', 30_000);
+    assert.match((await note()).before, /Cancel whenever you like\./);
+    const where = async () => {
+      const [pin, box] = [await marker.boundingBox(), await growth.boundingBox()];
+      return !!pin && pin.x > box.x && pin.x < box.x + box.width + 24;
+    };
+    await until(where, 'the marker to be on the second card still');
+    // The conversation does not lie on what it is about: with no room under the card or over it, it is next to it.
+    const apart = async () => {
+      const [pop, box] = [await ui(page, '.popover').boundingBox(), await growth.boundingBox()];
+      return pop.x >= box.x + box.width || pop.x + pop.width <= box.x || pop.y >= box.y + box.height || pop.y + pop.height <= box.y;
+    };
+    await until(apart, 'the card of the note to leave the plan in sight');
+
+    // Rejected: the agent puts every card back, and the page shows it without being loaded again.
+    await click(page, ui(page, '.popover .btn:has-text("Reject")'));
+    await until(async () => (await note()).undo && (await note()).status === 'landed', 'the change to be put back', 30_000);
+    assert.equal(read(card), demo.original[card]);
+    await until(async () => (await fine()) === 'No credit card required.', 'the page to show the card as it was', 30_000);
+    assert.equal(await kept(page), true);
+    await until(async () => (await ui(page, '.popover .item .head').textContent()).includes('Put back, says the agent'), 'the card to say so');
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('words that come from data are not retyped: they take a note, or open where they are written', { skip, timeout: TIMEOUT }, async () => {
   const page = await open('dashboard');
   const member = page.locator('.members li').first();

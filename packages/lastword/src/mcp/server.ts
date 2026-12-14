@@ -66,7 +66,7 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
       const again = new Set(work.again);
       for (const edit of work.edits) {
         origin.set(edit.id, link.info.root);
-        const described = describeEdit(edit, options.root, link.info.root);
+        const described = describeEdit(edit, options.root, link.info.root, work.made?.[edit.id]);
         if (again.has(edit.id)) described.handedBefore = true;
         queue.push({ kind: 'edit', described, size: JSON.stringify(described).length });
       }

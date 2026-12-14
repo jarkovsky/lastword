@@ -64,6 +64,41 @@ export interface EditTarget {
   context?: string;
 }
 
+/** One thing said about a note before the request that stands now. */
+export interface Turn {
+  by: 'person' | 'agent';
+  text: string;
+  at: number;
+  /** The person said no words: they turned down what the agent had made. */
+  undo?: boolean;
+}
+
+/**
+ * Something the dev server's own agent replaced in a file while it had a note. The hub keeps these
+ * beside the note, so that an agent asked to put the code back is told what there is to put back.
+ */
+export interface Made {
+  /** The file, from the project folder. */
+  file: string;
+  /** What was replaced and what with. Both absent when a whole file was written, or the text was too long to keep. */
+  from?: string;
+  to?: string;
+  /** Every place that held it was replaced, not one. */
+  all?: boolean;
+  /** The run that made it handled other edits as well, so it may not be this note's. */
+  shared?: boolean;
+}
+
+/** What the hub knows of what was replaced in the code for one note, oldest first. */
+export interface MadeLog {
+  list: Made[];
+  /**
+   * More was changed for the note than the list holds: by an agent of the person's own, whose
+   * changes the hub does not see, or more often than the hub keeps.
+   */
+  partial?: boolean;
+}
+
 export interface Edit {
   id: string;
   kind: EditKind;
@@ -98,6 +133,13 @@ export interface Edit {
   direct?: boolean;
   /** For a revert, the edit it undoes. */
   reverts?: string;
+  /**
+   * For a note: what the person and the agent said about it before the request that stands now, oldest first.
+   * A note is a conversation about one element: the person answers the agent's change with another request.
+   */
+  thread?: Turn[];
+  /** For a note: the person turned down what the agent made of it, and what is asked now is the code as it was before. */
+  undo?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -203,6 +245,8 @@ export interface AgentWork {
   root?: string;
   /** Ids of what this agent was handed before and never reported. */
   again?: string[];
+  /** What the dev server's own agent replaced in the code for a note so far, by the note's id. */
+  made?: Record<string, MadeLog>;
 }
 
 export interface EditResult {

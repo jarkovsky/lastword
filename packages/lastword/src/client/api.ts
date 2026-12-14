@@ -59,6 +59,16 @@ export class HubClient {
     return this.call('POST', '/api/recall', { id });
   }
 
+  /** Answers what an agent made of a note with another request. `shows` is what the note's element reads now. */
+  follow(id: string, note: string, shows?: string): Promise<Edit> {
+    return this.call('POST', '/api/follow', { id, note, shows });
+  }
+
+  /** Turns down what an agent made of a note: an agent is asked to put the code back. */
+  reject(id: string): Promise<Edit> {
+    return this.call('POST', '/api/reject', { id });
+  }
+
   dismiss(ids: string[]): Promise<unknown> {
     return this.call('POST', '/api/dismiss', { ids });
   }

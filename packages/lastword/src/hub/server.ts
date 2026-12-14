@@ -160,6 +160,16 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
       const edit = store.recall(body.id);
       return edit ? send(response, 200, edit) : send(response, 404, { error: 'No such edit.' });
     }
+    if (route === 'POST /api/follow') {
+      const body = (await readJson(request)) as { id: string; note: string; shows?: string };
+      const edit = store.follow(String(body.id ?? ''), String(body.note ?? ''), typeof body.shows === 'string' ? body.shows : undefined);
+      return edit ? send(response, 200, edit) : send(response, 409, { error: 'Only a note the agent has answered can be answered back.' });
+    }
+    if (route === 'POST /api/reject') {
+      const body = (await readJson(request)) as { id: string };
+      const edit = store.reject(String(body.id ?? ''));
+      return edit ? send(response, 200, edit) : send(response, 409, { error: 'Only what an agent made of a note can be turned down.' });
+    }
     if (route === 'POST /api/dismiss') {
       const body = (await readJson(request)) as { ids: string[] };
       store.dismiss(body.ids ?? []);

@@ -184,6 +184,18 @@ button.field:hover { border-color: var(--faint); }
 .compare ins { color: #0f7a37; background: rgba(22,163,74,.14); text-decoration: none; border-radius: 2px; }
 .reply { margin-top: 7px; padding: 7px 10px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 7%, var(--bg)); font-size: 12px; line-height: 1.45; }
 .reply .cap { display: block; font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
+/* A note is a conversation: what was said before stands back, and the person goes on in the box under it. */
+.item .was { opacity: .6; }
+.item .reply + .compare { margin-top: 7px; }
+.item .turn { margin: 7px 2px 0; color: var(--muted); font-size: 12px; }
+.item .turn + .compare, .item .compare + .turn { margin-top: 7px; }
+.answer { display: flex; align-items: flex-end; gap: 4px; margin-top: 9px; padding: 3px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+.answer:focus-within { border-color: var(--line-strong); }
+.answer textarea {
+  display: block; flex: 1; min-width: 0; height: 30px; min-height: 30px; max-height: 110px; padding: 6px 7px; border: 0; background: none; outline: none; resize: none;
+  font: inherit; font-size: 13px; line-height: 1.4; color: var(--text);
+}
+.answer .plane { width: 28px; height: 28px; border-radius: 8px; }
 .actions { display: flex; gap: 6px; margin-top: 10px; justify-content: flex-end; align-items: center; }
 .foot { display: flex; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
 .btn { height: 28px; padding: 0 10px; border-radius: 7px; background: var(--bg-raised); font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }

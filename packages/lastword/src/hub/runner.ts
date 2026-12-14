@@ -1,9 +1,9 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { describeEdit, describeVariation } from '../mcp/describe.js';
+import { describeEdit, describeVariation, threadSteps } from '../mcp/describe.js';
 import { runPrompt, wordingsPrompt } from '../mcp/guide.js';
-import type { Edit, EditResult, VariationRequest } from '../shared/protocol.js';
+import { type Edit, type EditResult, type Made, PAGE_TAG, type VariationRequest } from '../shared/protocol.js';
 import type { Store } from './store.js';
 
 /**
@@ -79,6 +79,8 @@ export class Runner {
   private wordings = new Set<ChildProcess>();
   private timer: NodeJS.Timeout | null = null;
   private session: { id: string; turns: number } | null = null;
+  /** What the run that is going has replaced in files so far. */
+  private madeNow: Made[] = [];
   private stopping = false;
   private closed = false;
   private readonly onChange = (): void => this.schedule();
@@ -195,17 +197,25 @@ export class Runner {
     store.setOwn({ running: true });
     store.log('start', `Started on ${count} ${count === 1 ? 'change' : 'changes'}.`);
     const started = Date.now();
-    const work = JSON.stringify({ edits: edits.map((edit) => describeEdit(edit, this.root, this.root)) }, null, 1);
+    const described = edits.map((edit) => describeEdit(edit, this.root, this.root, store.madeFor(edit.id)));
+    const work = JSON.stringify({ edits: described }, null, 1);
+    const steps = threadSteps(described);
+    this.madeNow = [];
 
     const session = this.session && this.session.turns < MAX_TURNS ? this.session : null;
-    let outcome = await this.claude(runPrompt(work, !!session), session?.id);
+    let outcome = await this.claude(runPrompt(work, !!session, steps), session?.id);
     if (session && !outcome.began && !this.stopping && !outcome.missing) {
       // The conversation could not be picked up again, as when its file was cleared away. Start a new one.
       this.session = null;
-      outcome = await this.claude(runPrompt(work, false));
+      outcome = await this.claude(runPrompt(work, false, steps));
     }
 
     this.child = null;
+    // What was replaced for a note is kept with it, however the run ended: the code holds it either way.
+    // A run tells nothing about which of several edits a replacement was for, so each note is told that.
+    const notes = edits.filter((edit) => edit.kind === 'note' && edit.target.tag !== PAGE_TAG).map((edit) => edit.id);
+    store.addMade(notes, edits.length > 1 ? this.madeNow.map((one) => ({ ...one, shared: true })) : this.madeNow);
+    this.madeNow = [];
     const stopped = this.stopping;
     this.stopping = false;
     const seconds = Math.max(1, Math.round((Date.now() - started) / 1000));
@@ -228,13 +238,13 @@ export class Runner {
         const note = typeof said.note === 'string' && said.note.trim() ? said.note.trim().slice(0, 600) : undefined;
         return { id: edit.id, status: said.status === 'failed' ? 'failed' : 'applied', note };
       });
-      store.report(results);
+      store.report(results, true);
       if (typeof answer?.reply === 'string') store.log('say', answer.reply);
       const failed = results.filter((result) => result.status === 'failed').length;
       store.log(failed ? 'failed' : 'done', failed ? `Finished in ${seconds} s. ${failed} could not be done.` : `Finished in ${seconds} s.`);
     } else {
       const reason = failureOf(outcome);
-      store.report(edits.map((edit) => ({ id: edit.id, status: 'failed', note: `Claude Code stopped before it was done: ${reason}` })));
+      store.report(edits.map((edit) => ({ id: edit.id, status: 'failed', note: `Claude Code stopped before it was done: ${reason}` })), true);
       store.log('failed', `Claude Code stopped before it was done: ${reason}`);
     }
     store.setOwn({ running: false });
@@ -270,8 +280,8 @@ export class Runner {
         outcome.errors += '\nIt took too long and was stopped.';
         child.kill('SIGTERM');
       }, MAX_RUN_MS);
-      /** The tool calls that change a file, by id, so their results can be told apart. */
-      const changing = new Set<string>();
+      /** The tool calls that change a file, by id, with what each replaces, so their results can be told apart. */
+      const changing = new Map<string, Made[]>();
       let buffer = '';
 
       const read = (line: string): void => {
@@ -290,14 +300,17 @@ export class Runner {
             if (part.type !== 'tool_use') continue;
             const step = this.stepOf(String(part.name), (part.input ?? {}) as Record<string, unknown>);
             if (step) this.store.log('step', step);
-            if (/^(Edit|Write|MultiEdit)$/.test(String(part.name)) && typeof part.id === 'string') changing.add(part.id);
+            if (/^(Edit|Write|MultiEdit)$/.test(String(part.name)) && typeof part.id === 'string') {
+              changing.set(part.id, this.madeBy(String(part.name), (part.input ?? {}) as Record<string, unknown>));
+            }
           }
         } else if (event.type === 'user') {
           // A file was changed: an edit whose words are now in the code has landed, before the run is over.
-          const changed = contentOf(event).some(
+          const done = contentOf(event).filter(
             (part) => part.type === 'tool_result' && changing.has(String(part.tool_use_id)) && part.is_error !== true,
           );
-          if (changed) this.store.confirmTaken(AGENT);
+          for (const part of done) this.madeNow.push(...(changing.get(String(part.tool_use_id)) ?? []));
+          if (done.length) this.store.confirmTaken(AGENT);
         } else if (event.type === 'result') {
           outcome.result = event;
         }
@@ -327,6 +340,20 @@ export class Runner {
       child.stdin?.on('error', () => undefined);
       child.stdin?.end(prompt);
     });
+  }
+
+  /** What a tool call that changes a file replaces, as far as the call itself says. */
+  private madeBy(tool: string, input: Record<string, unknown>): Made[] {
+    if (typeof input.file_path !== 'string') return [];
+    const file = this.shown(input.file_path);
+    const one = (from: unknown, to: unknown, all: unknown): Made =>
+      typeof from === 'string' && typeof to === 'string' ? { file, from, to, ...(all === true ? { all: true } : {}) } : { file };
+    if (tool === 'Edit') return [one(input.old_string, input.new_string, input.replace_all)];
+    if (tool === 'MultiEdit' && Array.isArray(input.edits)) {
+      return (input.edits as Record<string, unknown>[]).map((edit) => one(edit?.old_string, edit?.new_string, edit?.replace_all));
+    }
+    // A file written whole: what it held before is not in the call.
+    return [{ file }];
   }
 
   /** One line for the person about a step the agent takes. */

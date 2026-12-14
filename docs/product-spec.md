@@ -75,6 +75,7 @@ Suggestions follow these rules:
 
 - Each element with something unfinished on it carries one marker, which says whether it holds a text change, a note, wordings to pick from, or several of these, and how far along they are: pending, sent, being worked on, landed or could not be done.
 - A marker for a change that has landed says so for a moment and then goes. Landed changes stay on the list, where they can be looked at again, reverted or cleared.
+- What an agent made of a note is the person's to judge, so a note keeps its marker until they have decided. Its card is a conversation: they answer what is still off and the agent goes on from there, they resolve it, which keeps the change, or they reject it, which has the agent put the code back. Closing the card decides nothing.
 - The whole editor, markers included, hides behind one small button and one key, and starts hidden.
 - The marker belongs to its element: it stays on it however the page or a panel inside it scrolls.
 - The page shows the new version as soon as it lands in the code.
@@ -198,3 +199,12 @@ Later the same day, after a longer session with it:
 - **In:** picking the model, Fable included, and how hard it thinks. First as two lists side by side, then as one button that says both and opens one menu: two controls for what is one decision were one too many.
 - **In:** the editor stays out of a browser that a program drives. The app this was tried in runs its end-to-end tests against the dev server and has agents take screenshots of it; neither should find a button of the editor's in the page.
 - **In:** dragging the tools. No fixed place suits every app, so they go to either side edge and as far down it as the person likes. The button and the card stay in their corner.
+
+## What the third trial changed
+
+On 14 December 2026, after notes were used for changes of look and layout in a real app:
+
+- **In:** a picture of the element as it was before a note was carried out, held over the element while a button is pressed. A change of look cannot be judged without what it replaced.
+- **Changed:** a note was one request and one answer, and the only thing to do with the answer was "Dismiss", which said neither yes nor no. A note is now a conversation with three ways on: answer it ("even lighter"), resolve it, or reject it. A change of look is seldom right the first time, and a new note for each try lost what the tries had in common.
+- **Changed:** the marker of an answered note went once its card had been opened. It now waits until the person has decided, so that looking is not deciding.
+- **Ruled out:** putting the code back by the tool itself when a change is rejected. The tool writes the words of a retyped text and nothing else; it is the agent that undoes what an agent did, told what was replaced.
