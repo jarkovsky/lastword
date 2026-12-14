@@ -1,4 +1,4 @@
-import type { ClientConfig, Edit, HubState, OpenResult, ResolveQuery, Resolution, VariationRequest } from '../shared/protocol.js';
+import type { ClientConfig, Edit, HubState, Look, OpenResult, ResolveQuery, Resolution, VariationRequest } from '../shared/protocol.js';
 
 /** The page's connection to the hub. */
 export class HubClient {
@@ -28,6 +28,19 @@ export class HubClient {
 
   deleteEdit(id: string): Promise<unknown> {
     return this.call('DELETE', `/api/edits/${encodeURIComponent(id)}`);
+  }
+
+  /** Keeps how a note's element looked when the note was sent. */
+  saveLook(id: string, look: Look): Promise<unknown> {
+    return this.call('PUT', `/api/edits/${encodeURIComponent(id)}/look`, look);
+  }
+
+  /** How a note's element looked when the note was sent, when that was kept. */
+  look(id: string): Promise<Look | null> {
+    return this.call<{ look: Look | null }>('GET', `/api/edits/${encodeURIComponent(id)}/look`).then(
+      (answer) => answer.look,
+      () => null,
+    );
   }
 
   send(ids?: string[]): Promise<{ sent: number; handed?: number; agent: HubState['agent'] }> {

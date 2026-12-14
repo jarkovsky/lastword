@@ -1,4 +1,4 @@
-import { type Edit, type EditTarget, type HubState, PAGE_TAG, type Resolution, type TextPart, type VariationRequest } from '../shared/protocol.js';
+import { type Edit, type EditTarget, type HubState, type Look, PAGE_TAG, type Resolution, type TextPart, type VariationRequest } from '../shared/protocol.js';
 import type { HubClient } from './api.js';
 import {
   CLONE_ATTR,
@@ -28,6 +28,7 @@ import {
   wordsOf,
   type Layout,
 } from './dom.js';
+import { looksLike, takeLook } from './look.js';
 
 /** A text node that shows an edit instead of what the framework last rendered. */
 interface Override {
@@ -111,6 +112,23 @@ const RELOADED_KEY = 'lastword:reloaded';
 /** How long a mirrored text may keep showing an edit after the edit landed elsewhere on the page. */
 const LANDED_GRACE_MS = 3000;
 const OPTIMISTIC_MS = 5000;
+/** How long after the agent reports a note done the page is given to show the change, before it is said to look as before. */
+const LOOK_GRACE_MS = 4000;
+/** How often an element that looks as before is looked at again, while its card is open. */
+const LOOK_AGAIN_MS = 2000;
+
+/** How the element of a finished note compares with the picture taken of it when the note was sent. */
+export interface Before {
+  look: Look;
+  /** The element as it is on the page now. */
+  block: HTMLElement;
+  /**
+   * - `changed`: it looks different now. The picture is worth showing.
+   * - `same`: it looks exactly as it did. Either the change is not one to be seen here, or the page has not taken it.
+   * - `settling`: it looks as it did, and the agent finished a moment ago: the page may be about to change.
+   */
+  state: 'changed' | 'same' | 'settling';
+}
 
 /**
  * Owns the edits on this page: starts and finishes editing, keeps the page
@@ -148,6 +166,10 @@ export class Session {
   private reactSeen = false;
   private observer: MutationObserver;
   private reconcileTimer: number | null = null;
+  /** How the element of each note looked when the note was sent. Null when the hub holds no picture of it. */
+  private looks = new Map<string, Look | null>();
+  /** Whether an element still looks like its picture, as last compared. Comparing takes a moment, so it is not done on every redraw. */
+  private likeness = new Map<string, { at: number; like: boolean; wait: number }>();
 
   constructor(
     private readonly api: HubClient,
@@ -419,7 +441,10 @@ export class Session {
     };
     const match = elements.find(matches);
     if (match) return match;
-    return !loose && elements.length === 1 ? elements[0] : null;
+    if (!loose && elements.length === 1) return elements[0];
+    // An agent's change may have given it other words. Among as many elements as there were, it is the one in the same place.
+    const was = this.lookOf(edit);
+    return was && was.of === elements.length && was.index !== undefined ? (elements[was.index] ?? null) : null;
   }
 
   /**
@@ -868,6 +893,7 @@ export class Session {
     while (this.tasks.size) await Promise.allSettled([...this.tasks]);
     const pending = this.state.edits.filter((edit) => edit.status === 'pending' && (!only || only.includes(edit.id)));
     if (!pending.length) return 0;
+    for (const edit of pending) this.picture(edit);
     for (const edit of pending) this.putEdit({ ...edit, status: 'sent', updatedAt: Date.now() });
     this.hooks.changed();
     try {
@@ -911,9 +937,85 @@ export class Session {
     const edit = this.edit(id);
     if (!edit) return;
     this.reported.delete(id);
+    this.picture(edit);
     this.putEdit({ ...edit, status: 'sent', result: undefined, updatedAt: Date.now() });
     this.refresh();
     await this.api.send([id]).catch(() => this.hooks.notify('Could not send. Is the dev server still running?'));
+  }
+
+  // ---- Before and after ----
+
+  /**
+   * Takes a picture of what a note is pinned to, as it is before an agent has the note.
+   * What the agent makes of it cannot be shown beforehand, so this is what "before" will mean.
+   */
+  private picture(edit: Edit): void {
+    if (edit.kind !== 'note' || edit.page !== this.page || edit.target.tag === PAGE_TAG) return;
+    // Found by what it reads now, not by where an earlier picture had it.
+    this.looks.delete(edit.id);
+    const block = this.findBlock(edit);
+    let look: Look | null = null;
+    try {
+      look = block ? takeLook(block) : null;
+    } catch {
+      // A page that cannot be pictured is still a page a note can be sent from.
+    }
+    if (look && block) {
+      const { elements } = this.elementsFor(edit);
+      const index = elements.indexOf(block);
+      if (index >= 0) Object.assign(look, { index, of: elements.length });
+    }
+    this.looks.set(edit.id, look);
+    this.likeness.delete(edit.id);
+    if (look) void this.api.saveLook(edit.id, look).catch(() => undefined);
+  }
+
+  /**
+   * The picture taken of a note's element when the note was sent, once it is known. A page that was
+   * loaded since, or another tab, asks the hub for it once, and the editor is told when it is there.
+   */
+  private lookOf(edit: Edit): Look | null {
+    if (edit.kind !== 'note' || edit.status === 'pending' || edit.page !== this.page || edit.target.tag === PAGE_TAG) return null;
+    if (!this.looks.has(edit.id)) {
+      this.looks.set(edit.id, null);
+      void this.api.look(edit.id).then((look) => {
+        // One taken here in the meantime is the newer.
+        if (!look || !this.edit(edit.id) || this.looks.get(edit.id)) return;
+        this.looks.set(edit.id, look);
+        this.hooks.changed();
+      });
+    }
+    return this.looks.get(edit.id) ?? null;
+  }
+
+  /**
+   * For a note the agent has finished: the picture taken when it was sent, the element it is
+   * pinned to, and whether that element looks different now. Null when there is no picture,
+   * the element is not on the page, or it is not yet known; then the editor is told once it is.
+   */
+  before(edit: Edit): Before | null {
+    if (edit.status !== 'landed') return null;
+    const look = this.lookOf(edit);
+    const block = look ? this.findBlock(edit) : null;
+    if (!look || !block?.isConnected) return null;
+    const now = Date.now();
+    let known = this.likeness.get(edit.id);
+    if (!known || now - known.at > known.wait / 2) {
+      let like = false;
+      const started = performance.now();
+      try {
+        like = looksLike(block, look);
+      } catch {
+        // Not comparable: the picture is offered, and the person judges.
+      }
+      // Looking at a large element takes a while, and the page stands still meanwhile: it is looked at less often.
+      known = { at: now, like, wait: Math.max(LOOK_AGAIN_MS, (performance.now() - started) * 20) };
+      this.likeness.set(edit.id, known);
+    }
+    if (!known.like) return { look, block, state: 'changed' };
+    // A page takes a change of the code without a word. Until it does, this is looked at again.
+    this.later(`look:${edit.id}`, known.wait);
+    return { look, block, state: now - edit.updatedAt < LOOK_GRACE_MS ? 'settling' : 'same' };
   }
 
   /** Asks the agent to put back what an edit replaced. */
@@ -973,6 +1075,8 @@ export class Session {
   }
 
   private dropEdit(id: string): void {
+    this.looks.delete(id);
+    this.likeness.delete(id);
     this.optimistic.delete(id);
     this.tombstones.set(id, Date.now());
     this.state = { ...this.state, edits: this.state.edits.filter((edit) => edit.id !== id) };

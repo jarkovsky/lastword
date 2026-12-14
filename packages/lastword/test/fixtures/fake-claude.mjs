@@ -61,6 +61,14 @@ const results = [];
 let step = 0;
 for (const edit of data.edits) {
   if (edit.kind !== 'text') {
+    // What a note asks for is more than words: the plan says what the stand-in changes in the code for it.
+    for (const change of plan.changes ?? []) {
+      const file = fileOf(change.file);
+      await pause(delay);
+      say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `e${++step}`, name: 'Edit', input: { file_path: file, old_string: change.from, new_string: change.to } }] } });
+      writeFileSync(file, readFileSync(file, 'utf8').replace(change.from, () => change.to));
+      say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `e${step}`, content: 'changed' }] } });
+    }
     results.push({ id: edit.id, status: 'applied', note: edit.kind === 'note' ? `Looked at: ${edit.note}` : undefined });
     continue;
   }

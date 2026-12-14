@@ -260,6 +260,100 @@ test('a note is pinned to anything, and one marker shows a text change and a not
   await tidy(page);
 });
 
+test('what the agent made of a note is seen against how it was: while a button is held, the element looks as it did before', { skip, timeout: TIMEOUT }, async () => {
+  const changes = [{ file: source, from: '<header className="hero">', to: '<header className="hero" style={{ background: "#fde68a", padding: 48 }}>' }];
+  plan({ mode: 'apply', delay: 300, changes, reply: 'The top of the page has a warm background now.' });
+  const page = await open();
+  try {
+    const hero = page.locator('header.hero');
+    const shape = (locator) =>
+      locator.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return { left: Math.round(box.left), top: Math.round(box.top), width: Math.round(box.width), height: Math.round(box.height), background: style.backgroundColor, padding: style.paddingTop };
+      });
+    await hero.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    const was = await shape(hero);
+    await pinNote(page, hero, 'Make this stand out', 0.5, 0.03);
+    const [note] = await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the note to be answered');
+    assert.match(read(source), /className="hero" style=/);
+    await until(async () => (await shape(hero)).padding === '48px', 'the page to show what the agent made');
+    const now = await shape(hero);
+    assert.notEqual(now.background, was.background);
+    // The picture is the hub's to keep, so that it outlives the page; it is no part of what an agent reads.
+    assert.equal((await api(`/api/edits/${note.id}/look`)).look.width, was.width);
+    assert.equal('look' in (await edits())[0], false);
+
+    // The tick of a note waits for its card to be opened: only the person can say whether this is what they meant.
+    await page.waitForTimeout(3200);
+    await clickMarker(page, hero, 'A note');
+    const hold = ui(page, '.popover .btn:has-text("Hold to see before")');
+    await hold.waitFor();
+    assert.equal(await ui(page, '.popover .btn:has-text("Reload the page")').count(), 0);
+
+    const at = await point(hold);
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    // The earlier look lies exactly where the element is, which keeps its room and is not drawn.
+    const picture = page.locator('last-word-pin [data-lw-look] header');
+    await picture.waitFor();
+    const live = await shape(hero);
+    const shown = await shape(picture);
+    assert.deepEqual({ left: shown.left, top: shown.top }, { left: live.left, top: live.top });
+    assert.deepEqual({ width: shown.width, height: shown.height, background: shown.background, padding: shown.padding }, { width: was.width, height: was.height, background: was.background, padding: was.padding });
+    assert.equal(await picture.locator('h1').textContent(), HEADING);
+    assert.equal(await hero.evaluate((element) => element.hasAttribute('data-lw-veiled') && getComputedStyle(element).opacity), '0');
+    assert.equal(live.height, now.height);
+    // It is a picture: React's own element was not touched, and holds what the code says.
+    assert.equal(await hero.evaluate((element) => element.style.padding), '48px');
+
+    await page.mouse.up();
+    await picture.waitFor({ state: 'detached' });
+    assert.equal(await page.locator('[data-lw-veiled]').count(), 0);
+    assert.equal(await hero.evaluate((element) => getComputedStyle(element).opacity), '1');
+    // Once the card has been seen and closed, the marker has nothing left to say.
+    await page.keyboard.press('Escape');
+    await until(async () => (await markers(page)).length === 0, 'the marker to go');
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a note that is done while its element looks as it did says so, and offers to load the page again', { skip, timeout: TIMEOUT }, async () => {
+  // The agent says it is done and the page shows nothing new: here because it changed nothing, elsewhere because the page missed the change.
+  plan({ mode: 'apply', delay: 300, reply: 'Made it stand out.' });
+  const page = await open();
+  try {
+    const hero = page.locator('header.hero');
+    await pinNote(page, hero, 'Make this stand out', 0.5, 0.03);
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the note to be answered');
+    await clickMarker(page, hero, 'A note');
+    await ui(page, '.popover .reply').waitFor();
+    // A page takes a moment to show new code. Nothing is said before it has had that.
+    assert.equal(await ui(page, '.popover .btn:has-text("Reload the page")').count(), 0);
+
+    const again = ui(page, '.popover .btn:has-text("Reload the page")');
+    await again.waitFor({ timeout: 12_000 });
+    assert.match(await ui(page, '.popover .meta').textContent(), /looks the same as when the note was sent/);
+    // There is nothing to compare, so no picture is offered.
+    assert.equal(await ui(page, '.popover .btn:has-text("Hold to see before")').count(), 0);
+
+    await page.evaluate(() => (window.__kept = true));
+    await click(page, again);
+    await page.waitForFunction(() => !window.__kept && !!document.querySelector('last-word-root')?.shadowRoot?.querySelector('.rail'));
+    // The page was loaded again once, by the person. A note that had landed before a page was opened has no marker.
+    await page.waitForTimeout(600);
+    assert.equal((await markers(page)).length, 0);
+    assert.equal(await page.evaluate(() => window.__kept), undefined);
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('a marker stays on its element while the page scrolls, inside a scrolling panel, and hides under a header that sticks', { skip, timeout: TIMEOUT }, async () => {
   const page = await open();
   await retype(page, page.locator('main h1'), 'Invoices that send themselves');

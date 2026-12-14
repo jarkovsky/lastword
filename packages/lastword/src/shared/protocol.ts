@@ -102,6 +102,25 @@ export interface Edit {
   updatedAt: number;
 }
 
+/**
+ * How an element looked when a note about it was sent: a copy that carries its
+ * styles on its own elements, so it can be shown again after the agent's change.
+ * The hub keeps it beside the note. It is for the page only, never for an agent.
+ */
+export interface Look {
+  html: string;
+  width: number;
+  height: number;
+  /** Two looks of the same element with the same mark look the same. */
+  mark: string;
+  /**
+   * Which of the elements written at the same place of the code it was, and how many there were:
+   * a card in a row of cards. That finds it again when the agent's change gave it other words.
+   */
+  index?: number;
+  of?: number;
+}
+
 /** A request for alternative wordings of one text. */
 export interface VariationRequest {
   id: string;

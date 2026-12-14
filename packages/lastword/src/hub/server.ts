@@ -3,7 +3,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Edit, EditResult, ResolveQuery, VariationRequest } from '../shared/protocol.js';
+import type { Edit, EditResult, Look, ResolveQuery, VariationRequest } from '../shared/protocol.js';
 import { projectId } from './id.js';
 import { openInEditor } from './open.js';
 import { Runner, type RunnerOptions } from './runner.js';
@@ -124,6 +124,15 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
       const edit = (await readJson(request)) as Edit;
       if (!edit?.id || !edit.kind) return send(response, 400, { error: 'An edit needs an id and a kind.' });
       return send(response, 200, store.saveEdit(edit));
+    }
+    const pictured = /^\/api\/edits\/([^/]+)\/look$/.exec(path);
+    if (pictured && method === 'GET') {
+      // No picture is an answer, not a failure: a browser writes every failed request into the app's console.
+      return send(response, 200, { look: store.look(decodeURIComponent(pictured[1])) });
+    }
+    if (pictured && method === 'PUT') {
+      const kept = store.saveLook(decodeURIComponent(pictured[1]), (await readJson(request)) as Look);
+      return kept ? send(response, 200, { ok: true }) : send(response, 400, { error: 'A picture belongs to a note that exists.' });
     }
     if (method === 'DELETE' && path.startsWith('/api/edits/')) {
       store.removeEdit(decodeURIComponent(path.slice(11)));

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, click, markerOn, noteField, point, retype, switchOn, tool, typed, ui, until } from './support.js';
+import { Demo, click, clickMarker, markerOn, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until } from './support.js';
 
 /**
  * Drives the Next.js demo in a real browser, with a real mouse and keyboard.
@@ -13,7 +13,8 @@ import { Demo, click, markerOn, noteField, point, retype, switchOn, tool, typed,
 
 const home = 'app/page.tsx';
 const changelog = 'app/changelog/page.mdx';
-const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/next-demo/', import.meta.url))), [home, changelog]);
+const card = 'components/PlanCard.tsx';
+const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/next-demo/', import.meta.url))), [home, changelog, card]);
 const { skip, edits, recorded, plan, open, tidy, read } = demo;
 const TIMEOUT = 120_000;
 const HEADING = 'Revolutionize the way you get paid';
@@ -95,6 +96,62 @@ test("what is sent from a server component's page is made in the code, and the p
     await ui(page, '.marker[data-tone="landed"]').waitFor();
     assert.equal(await page.locator('main h1').textContent(), 'Get paid sooner');
     assert.equal(await kept(page), true);
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a note on one of several cards a server component renders keeps its place when the agent rewrites them, and shows how the card was', { skip, timeout: TIMEOUT }, async () => {
+  // The change gives every card other words and moves the lines under it, so neither the words nor the place in the code finds the card again.
+  const changes = [
+    { file: card, from: '<h3>{plan.name}</h3>', to: '<h3\n        style={{ color: "crimson" }}\n      >\n        {plan.name} plan\n      </h3>' },
+    { file: card, from: '<p className="fine">No credit card required.</p>', to: '<p className="fine">Cancel whenever you like.</p>' },
+  ];
+  plan({ mode: 'apply', delay: 300, changes, reply: 'Every plan says so now.' });
+  const page = await open();
+  try {
+    await mark(page);
+    const growth = page.locator('.card').nth(1);
+    await growth.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await pinNote(page, growth, 'Say that it can be cancelled', 0.5, 0.03);
+    const [note] = await recorded();
+    assert.equal(note.target.tag, 'article');
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the note to be answered', 30_000);
+    await until(async () => (await growth.locator('.fine').textContent()) === 'Cancel whenever you like.', 'the page to show what the agent made', 30_000);
+    assert.equal(await kept(page), true);
+
+    // The marker is on the card the note was pinned to, not on the first of the three.
+    const marker = ui(page, '.marker[title^="A note"]:not([data-covered])');
+    await marker.waitFor();
+    const where = async () => {
+      const [pin, box] = [await marker.boundingBox(), await growth.boundingBox()];
+      return pin.x > box.x && pin.x < box.x + box.width + 24;
+    };
+    await until(where, 'the marker to be on the second card');
+    await clickMarker(page, growth, 'A note');
+    const hold = ui(page, '.popover .btn:has-text("Hold to see before")');
+    await hold.waitFor();
+    const at = await point(hold);
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    const picture = page.locator('last-word-pin [data-lw-look] article');
+    await picture.waitFor();
+    assert.equal(await picture.locator('h3').textContent(), 'Growth');
+    assert.match(await picture.textContent(), /No credit card required\./);
+    const [shown, live] = [await picture.boundingBox(), await growth.boundingBox()];
+    assert.deepEqual([Math.round(shown.x), Math.round(shown.y)], [Math.round(live.x), Math.round(live.y)]);
+    await page.mouse.up();
+    await picture.waitFor({ state: 'detached' });
+    assert.equal(await growth.locator('h3').textContent(), 'Growth plan');
+
+    // A page that is loaded again finds the card and its earlier look as well: the hub kept both.
+    await page.reload();
+    await ui(page, '.rail').waitFor();
+    await click(page, ui(page, '.dock .changes'));
+    await click(page, ui(page, '.dock .row').first());
+    await ui(page, '.popover .btn:has-text("Hold to see before")').waitFor();
+    assert.equal(await where(), true);
   } finally {
     await tidy(page);
   }

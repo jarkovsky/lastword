@@ -1,6 +1,7 @@
 /** Styles for the page itself: only what the editor's copies and locks need. */
 export const pageCss = `
 [data-lw-hidden] { display: none !important; }
+[data-lw-veiled] { opacity: 0 !important; transition: none !important; }
 [data-lw-clone][contenteditable="true"] { outline: none !important; cursor: text !important; }
 [data-lw-clone][contenteditable="true"] * { cursor: text !important; }
 [data-lw-locked] {

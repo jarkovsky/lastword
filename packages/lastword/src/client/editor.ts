@@ -4,6 +4,7 @@ import {
   CLONE_ATTR,
   HOST_TAG,
   STAMP_ATTR,
+  VEILED_ATTR,
   blockFor,
   cloneOf,
   directTextNodes,
@@ -16,8 +17,9 @@ import {
   textNodesIn,
 } from './dom.js';
 import { HOVER_EVENTS, cancelsDefault } from './events.js';
+import { drawLook } from './look.js';
 import { type Pin, Pins } from './pins.js';
-import { Session } from './session.js';
+import { type Before, Session } from './session.js';
 import { css, icon, pageCss } from './styles.js';
 
 declare global {
@@ -343,6 +345,11 @@ class Editor {
   private readonly tagPin: Pin;
   private readonly sheetPin: Pin;
   private readonly popPin: Pin;
+  /** Holds the picture of how an element looked before the agent's change, over that element. */
+  private readonly lookPin: Pin;
+  private readonly lookBox = h('div');
+  /** The element whose earlier look is being shown: it is not drawn meanwhile. */
+  private looking: HTMLElement | null = null;
 
   /** The tools, down a side edge of the window: the right one, over the agent's card, until the person drags them. */
   private readonly rail = h('div', { class: 'surface rail', role: 'toolbar', 'aria-label': 'Last Word' });
@@ -383,6 +390,8 @@ class Editor {
   private landedAt = new Map<string, number>();
   /** Landed edits whose marker is back because the person asked to see them. */
   private revealed = new Set<string>();
+  /** Finished notes whose card the person has opened: they have seen the agent's answer. */
+  private answered = new Set<string>();
   private fadeTimer = 0;
   /** Whether each change goes to the agent as soon as it is made. */
   private live = false;
@@ -446,6 +455,9 @@ class Editor {
     // A card that belongs to a part of the page lies over the agent's card where the two meet.
     this.sheetPin = this.pins.create(200);
     this.popPin = this.pins.create(201);
+    // Under everything else the editor draws: the picture stands where the element is.
+    this.lookPin = this.pins.create(0, true);
+    this.lookPin.root.append(this.lookBox);
     this.hoverPin.root.append(this.hoverOutline);
     this.activePin.root.append(this.activeOutline);
     this.tagPin.root.append(this.tag);
@@ -1175,6 +1187,7 @@ class Editor {
             }),
           );
         } else if (edit.status === 'landed') {
+          this.answered.add(edit.id);
           const node = this.session.anchors(edit).find((anchor): anchor is Text => anchor instanceof Text && normalize(anchor.data) === normalize(edit.after));
           if (edit.kind === 'text' && node) {
             const peek = button('Hold to see before', () => undefined);
@@ -1183,6 +1196,27 @@ class Editor {
             peek.addEventListener('mouseup', hide);
             peek.addEventListener('mouseleave', hide);
             actions.append(peek);
+          }
+          const was = this.session.before(edit);
+          if (was?.state === 'changed') {
+            // Held, not switched: the page is never left showing what is no longer there.
+            const peek = button('Hold to see before', () => undefined);
+            peek.addEventListener('mousedown', () => {
+              this.showBefore(was);
+              // Let go anywhere, or the window left with the button still down: either way the page is back as it is.
+              const end = (): void => {
+                window.removeEventListener('mouseup', end, true);
+                window.removeEventListener('blur', end);
+                this.showBefore(null);
+              };
+              window.addEventListener('mouseup', end, true);
+              window.addEventListener('blur', end);
+            });
+            actions.append(peek);
+          } else if (was?.state === 'same') {
+            meta.append(h('span', null, 'This looks the same as when the note was sent. The page may not have the new code yet.'));
+            if (meta.parentNode !== item) item.append(meta);
+            actions.append(button('Reload the page', () => location.reload()));
           }
           actions.append(h('span', { class: 'grow' }), button('Dismiss', () => this.session.dismiss([edit.id])));
           if (edit.kind !== 'note') actions.append(button('Revert', () => void this.session.revert(edit.id), '', [glyph('undo')]));
@@ -1223,11 +1257,32 @@ class Editor {
           if (next) this.popover.replaceChildren(...solid(next));
           else this.closePopover();
         },
-        close: () => this.session.tryOn(null),
+        close: () => {
+          this.session.tryOn(null);
+          this.showBefore(null);
+        },
       },
       'popover',
       ...first,
     );
+  }
+
+  /**
+   * Lays the picture of how an element looked before the agent's change over that element, which is
+   * not drawn meanwhile. Null takes the picture away. Nothing of the page is moved or replaced for it.
+   */
+  private showBefore(was: Before | null): void {
+    if (this.looking) {
+      this.looking.removeAttribute(VEILED_ATTR);
+      this.looking = null;
+      this.lookBox.replaceChildren();
+      this.lookPin.show(false);
+    }
+    if (!was?.block.isConnected) return;
+    drawLook(this.lookBox, was.look);
+    was.block.setAttribute(VEILED_ATTR, '');
+    this.looking = was.block;
+    this.place();
   }
 
   /** Writes a note for the agent, pinned to an element. `quote` holds the words the person had selected. */
@@ -2216,6 +2271,9 @@ class Editor {
         const goes = this.landedAt.get(edit.id)! + LANDED_MARK_MS;
         lasts = goes > now;
         if (lasts) nextGoes = Math.min(nextGoes, goes);
+        // What the agent made of a note is for the person to judge: its answer and the look from before
+        // are in its card. So the tick of a note that landed while this page was open waits for that card to be opened.
+        if (edit.kind === 'note' && this.landedAt.get(edit.id) && !this.answered.has(edit.id)) lasts = true;
       }
       for (const anchor of this.session.anchors(edit)) {
         const key = anchor instanceof Text ? (blockFor(anchor) ?? anchor.parentElement) : anchor;
@@ -2495,6 +2553,12 @@ class Editor {
       this.pins.place(marker.pin, marker.key.isConnected ? marker.key : null, left, Math.round(rect.top - 13));
       // A marker would otherwise show through a header its element has scrolled under.
       if (!moving || this.markers.size <= 30) marker.button.toggleAttribute('data-covered', this.covered(marker.key, left + wide / 2, rect.top - 2));
+    }
+
+    if (this.looking) {
+      const rect = this.looking.isConnected ? this.looking.getBoundingClientRect() : null;
+      if (rect?.width && rect.height) this.pins.place(this.lookPin, this.looking, rect.left, rect.top);
+      else this.showBefore(null);
     }
 
     const pop = this.pop;

@@ -5,6 +5,11 @@ export const STAMP_ATTR = 'data-lw';
 export const CLONE_ATTR = 'data-lw-clone';
 /** Hides the framework's own block while a copy stands in for it. */
 export const HIDDEN_ATTR = 'data-lw-hidden';
+/**
+ * Marks an element that is not drawn for a moment, while a picture of it lies in its place. It keeps its room on
+ * the page, and it stays visible as far as the browser is concerned: what is attached to a hidden element is hidden with it.
+ */
+export const VEILED_ATTR = 'data-lw-veiled';
 /** Wraps data inside a copy so it cannot be typed into. */
 export const LOCKED_ATTR = 'data-lw-locked';
 export const HOST_TAG = 'last-word-root';

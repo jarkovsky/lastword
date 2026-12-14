@@ -250,6 +250,34 @@ test('an edit sent before the dev server was restarted is still confirmed in the
   }
 });
 
+test('a picture of how a note\'s element looked is kept beside the note, and goes with it', async () => {
+  const note = { ...edit('look-note', '', ''), kind: 'note', note: 'Make this stand out' };
+  const look = { html: '<header style="color:red">Old words</header>', width: 320, height: 48.5, mark: 'abc123', index: 1, of: 3 };
+  const file = join(root, '.lastword/looks/look-note.json');
+  await call('POST', '/api/edits', note);
+  // Nothing was pictured yet: that is an answer, not a failure.
+  assert.deepEqual((await call('GET', '/api/edits/look-note/look')).body, { look: null });
+
+  assert.equal((await call('PUT', '/api/edits/look-note/look', look)).status, 200);
+  assert.deepEqual((await call('GET', '/api/edits/look-note/look')).body, { look });
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), look);
+
+  // A picture belongs to a note that exists: not to a change of words, to nothing, or to a path.
+  await call('POST', '/api/edits', edit('look-text', 'Old words', 'New words'));
+  assert.equal((await call('PUT', '/api/edits/look-text/look', look)).status, 400);
+  assert.equal((await call('PUT', '/api/edits/no-such-note/look', look)).status, 400);
+  assert.equal((await call('PUT', `/api/edits/${encodeURIComponent('../state')}/look`, look)).status, 400);
+  assert.equal((await call('PUT', '/api/edits/look-note/look', { html: '<p>x</p>', width: 0, height: 10, mark: 'm' })).status, 400);
+  assert.deepEqual((await call('GET', '/api/edits/look-note/look')).body, { look });
+  // It is for the page only: the state every page and agent reads does not carry it.
+  assert.doesNotMatch(JSON.stringify((await call('GET', '/api/state')).body), /Old words<\/header>/);
+
+  await call('DELETE', '/api/edits/look-note');
+  assert.equal(existsSync(file), false);
+  assert.deepEqual((await call('GET', '/api/edits/look-note/look')).body, { look: null });
+  await call('DELETE', '/api/edits/look-text');
+});
+
 test('edits are kept on disk', async () => {
   hub.store.save();
   const saved = JSON.parse(readFileSync(join(root, '.lastword/state.json'), 'utf8'));

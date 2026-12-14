@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { foldTypography } from '../core/markdown.js';
 import { ProjectIndex, linkedPackages, normalizeText } from '../core/project.js';
@@ -11,6 +11,7 @@ import {
   type Edit,
   type EditResult,
   type HubState,
+  type Look,
   type OwnAgent,
   PAGE_TAG,
   type VariationRequest,
@@ -65,6 +66,8 @@ export class Store extends EventEmitter {
   private activityId = 0;
   private saveTimer: NodeJS.Timeout | null = null;
   private readonly file: string;
+  /** Where the pictures of what notes are pinned to are kept, one file for each: they are large. */
+  private readonly looks: string;
 
   constructor(
     readonly root: string,
@@ -82,6 +85,7 @@ export class Store extends EventEmitter {
       // Already there, or the folder cannot be written.
     }
     this.file = join(dir, 'state.json');
+    this.looks = join(dir, 'looks');
     try {
       const saved = JSON.parse(readFileSync(this.file, 'utf8')) as Persisted;
       for (const edit of saved.edits ?? []) {
@@ -102,6 +106,12 @@ export class Store extends EventEmitter {
       }
     } catch {
       // No saved state yet.
+    }
+    // A picture whose note is gone is of no use to anyone.
+    try {
+      for (const name of readdirSync(this.looks)) if (!this.edits.has(name.replace(/\.json$/, ''))) rmSync(join(this.looks, name), { force: true });
+    } catch {
+      // No pictures yet.
     }
   }
 
@@ -197,7 +207,45 @@ export class Store extends EventEmitter {
   }
 
   removeEdit(id: string): void {
-    if (this.edits.delete(id)) this.changed();
+    if (this.dropEdit(id)) this.changed();
+  }
+
+  /** Drops an edit, and the picture kept with it. */
+  private dropEdit(id: string): boolean {
+    const file = this.lookFile(id);
+    if (file) rmSync(file, { force: true });
+    return this.edits.delete(id);
+  }
+
+  private lookFile(id: string): string | null {
+    return /^[\w-]{1,80}$/.test(id) ? join(this.looks, `${id}.json`) : null;
+  }
+
+  /** Keeps how a note's element looked when the note was sent. False when there is no such note, or it is no picture. */
+  saveLook(id: string, look: Look): boolean {
+    const file = this.lookFile(id);
+    if (!file || this.edits.get(id)?.kind !== 'note') return false;
+    if (typeof look?.html !== 'string' || typeof look.mark !== 'string' || !(look.width > 0) || !(look.height > 0)) return false;
+    try {
+      mkdirSync(this.looks, { recursive: true });
+      const kept: Look = { html: look.html, width: look.width, height: look.height, mark: look.mark };
+      if (Number.isInteger(look.index) && Number.isInteger(look.of)) Object.assign(kept, { index: look.index, of: look.of });
+      writeFileSync(file, JSON.stringify(kept));
+      return true;
+    } catch {
+      // The project folder may be read-only: then there is no picture to compare with.
+      return false;
+    }
+  }
+
+  look(id: string): Look | null {
+    const file = this.lookFile(id);
+    if (!file || !this.edits.has(id)) return null;
+    try {
+      return JSON.parse(readFileSync(file, 'utf8')) as Look;
+    } catch {
+      return null;
+    }
   }
 
   /** Clears edits that are finished, so the page stops showing them. */
@@ -205,7 +253,7 @@ export class Store extends EventEmitter {
     let removed = false;
     for (const id of ids) {
       const edit = this.edits.get(id);
-      if (edit && edit.status !== 'sent' && edit.status !== 'working') removed = this.edits.delete(id) || removed;
+      if (edit && edit.status !== 'sent' && edit.status !== 'working') removed = this.dropEdit(id) || removed;
     }
     if (removed) this.changed();
   }
@@ -648,7 +696,7 @@ export class Store extends EventEmitter {
     const finished = [...this.edits.values()].filter((edit) => edit.status === 'landed');
     if (finished.length <= MAX_FINISHED_EDITS) return;
     finished.sort((a, b) => a.updatedAt - b.updatedAt);
-    for (const edit of finished.slice(0, finished.length - MAX_FINISHED_EDITS)) this.edits.delete(edit.id);
+    for (const edit of finished.slice(0, finished.length - MAX_FINISHED_EDITS)) this.dropEdit(edit.id);
   }
 
   save(): void {
