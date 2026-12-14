@@ -50,6 +50,15 @@ export function stampableName(name: Node): string | null {
   return null;
 }
 
+/** Whether a piece of code names React's fragment, as itself or through something of the file that does. */
+function mentionsFragment(node: Node, viaFragment: Set<string>): boolean {
+  let found = false;
+  walk(node, (inner) => {
+    if (inner.type === 'Identifier' && (inner.name === 'Fragment' || viaFragment.has(inner.name as string))) found = true;
+  });
+  return found;
+}
+
 /**
  * Adds `data-lw="file:line:column"` to every JSX element, so that a rendered
  * text can be traced back to the place in source that wrote it.
@@ -66,6 +75,28 @@ export function stampSource(code: string, options: StampOptions): StampResult | 
   const out = new MagicString(code);
   let count = 0;
   let bodyDone = false;
+
+  // A component that is told to render a fragment (`as={Fragment}`, `options={{ wrapper: Fragment }}`)
+  // hands the props it does not know on to it, and React refuses any prop on a fragment.
+  // The options may be written apart from the element, so what they are kept in counts as well,
+  // and so does a name that may stand for the fragment itself (`const Tag = bare ? Fragment : 'div'`).
+  // A function that mentions it is a component of its own, and takes a stamp like any other.
+  const viaFragment = new Set<string>();
+  if (code.includes('Fragment')) {
+    walk(program, (node) => {
+      if (node.type !== 'VariableDeclarator' || !node.init) return;
+      const id = node.id as Node;
+      const init = node.init as Node;
+      if (id.type !== 'Identifier' || /Function|Class/.test(init.type)) return;
+      if (mentionsFragment(init, viaFragment)) viaFragment.add(id.name as string);
+    });
+  }
+  const rendersFragment = (attributes: Node[]): boolean =>
+    code.includes('Fragment') &&
+    attributes.some((attr) => {
+      const value = attr.type === 'JSXAttribute' ? (attr.value as Node | null) : null;
+      return value?.type === 'JSXExpressionContainer' && mentionsFragment(value.expression as Node, viaFragment);
+    });
 
   walk(program, (node) => {
     if (node.type !== 'JSXOpeningElement') return;
@@ -84,6 +115,7 @@ export function stampSource(code: string, options: StampOptions): StampResult | 
       (attr) => attr.type === 'JSXAttribute' && (attr.name as Node).name === STAMP_ATTR,
     );
     if (alreadyStamped) return;
+    if (!/^[a-z]/.test(tag) && (viaFragment.has(tag) || rendersFragment(attributes))) return;
 
     const { line, column } = node.loc.start;
     // With type arguments (`<Select<Option> ...>`) the attribute has to follow them.

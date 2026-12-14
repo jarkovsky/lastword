@@ -21,6 +21,32 @@ test('stamps components and member expressions at their call site, and leaves fr
   assert.match(result.code, /<Fragment><p data-lw="[^"]+">Text<\/p><\/Fragment>/);
 });
 
+test('leaves a component alone that is told to render a fragment: it would hand the stamp on to it', () => {
+  const code = [
+    "import { Fragment } from 'react';",
+    'const OPTIONS = { forceBlock: true, wrapper: Fragment };',
+    'const plain = { forceBlock: true };',
+    'export const a = <Markdown options={{ wrapper: Fragment }}>one</Markdown>;',
+    'export const b = <Markdown options={OPTIONS}>two</Markdown>;',
+    'export const c = <Transition as={React.Fragment} show><p>three</p></Transition>;',
+    'export const d = <Markdown options={plain} title="Fragment">four</Markdown>;',
+    "const Tag = bare ? Fragment : 'div';",
+    'export const e = <Tag><p>five</p></Tag>;',
+    'const Row = () => <Fragment><p>six</p></Fragment>;',
+    'const Cell = function () { return React.createElement(Fragment); };',
+    'export const f = <Row /> ?? <Cell />;',
+  ].join('\n');
+  const result = stampSource(code, { file: 'src/Answer.tsx' });
+  assert.match(result.code, /<Markdown options=\{\{ wrapper: Fragment \}\}>one/);
+  assert.match(result.code, /<Markdown options=\{OPTIONS\}>two/);
+  assert.match(result.code, /<Transition as=\{React\.Fragment\} show><p data-lw="src\/Answer\.tsx:6:\d+">three/);
+  // The nearest case that is stamped: its options name no fragment, and a word in a text is not a name.
+  assert.match(result.code, /<Markdown data-lw="src\/Answer\.tsx:7:\d+" options=\{plain\} title="Fragment">four/);
+  // A name that may be the fragment itself takes none either; a component that renders one inside is a component.
+  assert.match(result.code, /<Tag><p data-lw="src\/Answer\.tsx:9:\d+">five/);
+  assert.match(result.code, /<Row data-lw="src\/Answer\.tsx:12:\d+" \/> \?\? <Cell data-lw="src\/Answer\.tsx:12:\d+" \/>/);
+});
+
 test('stamps a generic component after its type arguments', () => {
   const result = stampSource('const a = <Select<Option> value={v} />;', { file });
   assert.match(result.code, /<Select<Option> data-lw="[^"]+" value=\{v\} \/>/);
