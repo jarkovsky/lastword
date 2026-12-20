@@ -10,10 +10,60 @@ import { Demo, click, clickMarker, markerOn, markers, noteField, pinNote, point,
  */
 
 const source = 'src/App.tsx';
-const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/vite-demo/', import.meta.url))), [source]);
+const data = 'src/data.ts';
+const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/vite-demo/', import.meta.url))), [source, data]);
 const { skip, api, edits, recorded, discardEdits, plan, lines, open, tidy, read } = demo;
 const TIMEOUT = 60_000;
 const HEADING = 'Unlock the power of seamless invoicing';
+/** The words of the first card, which take three lines in its narrow column. */
+const LONG = 'Effortlessly create stunning invoices that elevate your brand and delight your customers.';
+const SHORT = 'Invoices that look good.';
+
+/**
+ * Presses "Hold to see before" with the real mouse and keeps it down for a while, looking at the page
+ * every so often. Each look says where the card and the button are, whether the button is still the
+ * thing under the pointer, what the picture or the text shows, and whether the card hides the page.
+ */
+async function holdAndLook(page, hold, ms = 1800) {
+  const at = await point(hold);
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  const looks = [];
+  const start = Date.now();
+  while (Date.now() - start < ms) {
+    looks.push(await look(page, at));
+    await page.waitForTimeout(150);
+  }
+  return { at, looks };
+}
+
+/** What the page and the editor show right now, from a point the pointer is at. */
+const look = (page, at) =>
+  page.evaluate(({ x, y }) => {
+    const pins = [...document.querySelectorAll('last-word-pin')];
+    const card = pins.map((pin) => pin.shadowRoot.querySelector('.popover')).find(Boolean);
+    const picture = pins.map((pin) => pin.shadowRoot.querySelector('[data-lw-look]')).find(Boolean);
+    const box = (element) => {
+      if (!element) return null;
+      const r = element.getBoundingClientRect();
+      return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+    };
+    const under = card?.getRootNode().elementFromPoint(x, y)?.closest('button');
+    // The card hides what lies under it unless all of it but the button that is held makes way.
+    const hides =
+      !!card &&
+      (getComputedStyle(card).backgroundColor !== 'rgba(0, 0, 0, 0)' ||
+        [...card.querySelectorAll('*')].some((part) => !part.closest('button') && part.textContent.trim() && getComputedStyle(part).visibility === 'visible'));
+    return {
+      card: box(card),
+      held: under?.textContent ?? null,
+      picture: box(picture),
+      veiled: document.querySelectorAll('[data-lw-veiled]').length,
+      text: document.querySelector('.card p').textContent,
+      element: box(document.querySelector('.card p')),
+      hides,
+    };
+  }, at);
 
 // Every change here is for the agent, which a stand-in plays. `everyday.test.js` covers what the hub writes by itself.
 before(() => demo.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort'], '', { LASTWORD_DIRECT: 'off' }));
@@ -325,6 +375,251 @@ test('what the agent made of a note is seen against how it was: while a button i
     assert.equal((await edits()).length, 0);
     assert.match(read(source), /className="hero" style=/);
   } finally {
+    await tidy(page);
+  }
+});
+
+test('the note box keeps a note for later with Live off, and with Live on has one way on, to send it, which Enter takes', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'hang' });
+  const page = await open();
+  const ways = () => ui(page, '.sheet.note .under button').allTextContents();
+  const statusOf = async (note) => (await edits()).find((edit) => edit.note === note)?.status;
+  try {
+    // Live off: kept for later, or sent at once if asked.
+    await switchOn(page, 'note');
+    await click(page, page.locator('main h1'));
+    await noteField(page).waitFor();
+    const off = await ways();
+    assert.equal(off.length, 3);
+    assert.deepEqual([off[0], off[2]], ['Cancel', 'Add note↵']);
+    assert.match(off[1], /^Send now.+↵$/);
+    await page.keyboard.type('Make it friendlier');
+    await page.keyboard.press('Enter');
+    await noteField(page).waitFor({ state: 'detached' });
+    await recorded();
+    await page.waitForTimeout(1200);
+    assert.equal(await statusOf('Make it friendlier'), 'pending', 'it waits for Send');
+    await discardEdits();
+
+    await click(page, ui(page, '.dock .switch'));
+    await ui(page, '.dock .switch.on').waitFor();
+    await click(page, page.locator('.hero p').first());
+    await noteField(page).waitFor();
+    assert.deepEqual(await ways(), ['Cancel', 'Send↵']);
+    await page.keyboard.type('Say it in fewer words');
+    await page.keyboard.press('Enter');
+    await noteField(page).waitFor({ state: 'detached' });
+    await until(async () => ['sent', 'working'].includes(await statusOf('Say it in fewer words')), 'the note to be sent');
+
+    // The card beside a text that is being retyped says the same: what is done is sent.
+    await api('/api/agent/stop', { method: 'POST' });
+    await switchOn(page, 'edit');
+    await click(page, page.locator('main h1'));
+    await typed(page).waitFor();
+    await tool(page, 'Send').waitFor();
+    assert.equal(await tool(page, 'Done').count(), 0);
+    await page.keyboard.press('Escape');
+  } finally {
+    if (await ui(page, '.dock .switch.on').count()) await click(page, ui(page, '.dock .switch'));
+    plan({ mode: 'apply' });
+    await tidy(page);
+  }
+});
+
+test('the Live switch is explained in the editor itself, on pointing and from the keyboard, and the explanation says which mode is on', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  const tip = ui(page, '.tip');
+  const said = async () => ({
+    heading: await tip.locator('strong').textContent(),
+    now: await tip.locator('.mode.now b').textContent(),
+    text: await tip.textContent(),
+  });
+  const live = ui(page, '.dock .switch');
+  try {
+    assert.equal(await live.getAttribute('title'), null, 'not the browser’s own tooltip');
+    // Pointing at it, after a moment.
+    const at = await point(live);
+    await page.mouse.move(at.x, at.y, { steps: 3 });
+    await tip.waitFor();
+    const off = await said();
+    assert.deepEqual([off.heading, off.now], ['Live is off', 'Off']);
+    assert.match(off.text, /wait in the list until you press Send/);
+    assert.match(off.text, /Nothing touches the code before that/);
+    // This dev server is told to write nothing itself, and the explanation says so.
+    assert.match(off.text, /every change goes to the agent: this dev server writes nothing itself/);
+    // Its own box, above the switch, and nothing to click.
+    const box = await tip.boundingBox();
+    assert.ok(box.y + box.height <= at.y, 'above the switch');
+    assert.equal(await tip.evaluate((element) => getComputedStyle(element).pointerEvents), 'none');
+
+    // Switched on under the pointer: the switch is drawn again, and what is said follows.
+    await page.mouse.down();
+    await page.mouse.up();
+    await ui(page, '.dock .switch.on').waitFor();
+    await until(async () => (await said()).heading === 'Live is on', 'the explanation to say Live is on');
+    assert.equal((await said()).now, 'On');
+    await page.mouse.down();
+    await page.mouse.up();
+    await until(async () => (await said()).heading === 'Live is off', 'the explanation to say Live is off');
+
+    // The pointer leaves for the page: it goes.
+    await page.mouse.move(at.x - 400, at.y - 300, { steps: 4 });
+    await tip.waitFor({ state: 'hidden' });
+
+    // From the keyboard: in focus, it is explained at once, and Space keeps the keyboard on it.
+    await click(page, ui(page, '.dock textarea[aria-label="Message for the agent"]'));
+    for (let tries = 0; tries < 6 && !(await live.evaluate((element) => element.matches(':focus'))); tries++) await page.keyboard.press('Tab');
+    assert.ok(await live.evaluate((element) => element.matches(':focus')), 'the switch has the keyboard');
+    await tip.waitFor();
+    assert.equal((await said()).heading, 'Live is off');
+    assert.equal(await live.getAttribute('aria-describedby'), await tip.getAttribute('id'));
+    await page.keyboard.press(' ');
+    await until(async () => (await said()).heading === 'Live is on', 'Space to switch it on and the explanation to follow');
+    assert.ok(await ui(page, '.dock .switch').evaluate((element) => element.matches(':focus')), 'the keyboard is still on the switch');
+    await page.keyboard.press(' ');
+    await until(async () => (await said()).heading === 'Live is off', 'Space to switch it off again');
+    await page.keyboard.press('Tab');
+    await tip.waitFor({ state: 'hidden' });
+
+    // Pointing at it while a text is being retyped leaves the keyboard in the text.
+    await click(page, page.locator('main h1'));
+    await typed(page).waitFor();
+    await page.mouse.move(at.x, at.y, { steps: 3 });
+    await tip.waitFor();
+    await page.keyboard.type('XYZ');
+    assert.match(await typed(page).textContent(), /XYZ/, 'what is typed goes into the text');
+    assert.ok(await typed(page).evaluate((element) => element.matches(':focus')));
+    await page.keyboard.press('Escape');
+
+    // Hidden means gone.
+    await tip.waitFor();
+    await page.keyboard.press('Alt+L');
+    await tip.waitFor({ state: 'hidden' });
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a picture taller than its element is held in sight for as long as the button is down, and nothing the editor drew moves meanwhile', { skip, timeout: TIMEOUT }, async () => {
+  // Three lines before the agent's change, one after it.
+  plan({ mode: 'apply', delay: 300, changes: [{ file: data, from: `body: '${LONG}'`, to: `body: '${SHORT}'` }], reply: 'Shorter now.' });
+  const page = await open();
+  try {
+    const body = page.locator('.card p').first();
+    await body.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    const was = await body.boundingBox();
+    await pinNote(page, body, 'Say it in four words');
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the note to be answered');
+    await until(async () => (await body.textContent()) === SHORT, 'the page to show what the agent made');
+    const now = await body.boundingBox();
+    assert.ok(was.height > now.height * 2, 'the words took more lines before');
+
+    await clickMarker(page, body, 'A note');
+    const hold = ui(page, '.popover .btn:has-text("Hold to see before")');
+    await hold.waitFor();
+    // Longer than the editor waits for a press that it never hears the end of.
+    const { at, looks } = await holdAndLook(page, hold);
+    for (const seen of looks) {
+      assert.equal(seen.held, 'Hold to see before', 'the button stays under the pointer');
+      assert.deepEqual(seen.card, looks[0].card, 'the card does not move');
+      assert.equal(seen.veiled, 1);
+      // Over the element, at its full height from before.
+      assert.deepEqual(seen.picture && { left: seen.picture.left, top: seen.picture.top, height: seen.picture.height }, { left: seen.element.left, top: seen.element.top, height: Math.round(was.height) });
+      assert.equal(seen.hides, false, 'the card makes way for the picture');
+    }
+    // Let go away from the button: that ends it too.
+    await page.mouse.move(at.x - 200, at.y + 150, { steps: 4 });
+    await page.mouse.up();
+    await until(async () => !(await look(page, at)).picture, 'the picture to go');
+    const after = await look(page, at);
+    assert.equal(after.veiled, 0);
+    assert.equal(after.hides, true, 'the card is all there again');
+    await hold.waitFor();
+
+    // From the keyboard: the button has the focus once it was pressed, and Space is held on it.
+    await click(page, hold);
+    await page.keyboard.down(' ');
+    await until(async () => (await look(page, at)).picture, 'the picture with Space held');
+    await page.waitForTimeout(400);
+    assert.ok((await look(page, at)).picture, 'it stays while Space is down');
+    await page.keyboard.up(' ');
+    await until(async () => !(await look(page, at)).picture && !(await look(page, at)).veiled, 'the picture to go when Space is let go');
+    await page.keyboard.down('Enter');
+    await until(async () => (await look(page, at)).picture, 'the picture with Enter held');
+    await page.keyboard.up('Enter');
+    await until(async () => !(await look(page, at)).picture, 'the picture to go when Enter is let go');
+    // The window losing the focus ends it as well.
+    await page.keyboard.down(' ');
+    await until(async () => (await look(page, at)).picture, 'the picture once more');
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await until(async () => !(await look(page, at)).picture && !(await look(page, at)).veiled, 'the picture to go with the focus');
+    await page.keyboard.up(' ');
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('the words a text had are shown in place while a button is held, before it is sent, while the agent has it and once it landed', { skip, timeout: TIMEOUT * 2 }, async () => {
+  plan({ mode: 'hang' });
+  const page = await open();
+  try {
+    const body = page.locator('.card p').first();
+    await body.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await retype(page, body, SHORT);
+    const [edit] = await recorded();
+    const shown = () => body.textContent();
+    const peek = async (state) => {
+      const hold = ui(page, '.popover .btn:has-text("Hold to see before")');
+      await hold.waitFor();
+      const { looks } = await holdAndLook(page, hold);
+      for (const seen of looks) {
+        assert.equal(seen.text, LONG, `the old words, ${state}`);
+        assert.equal(seen.held, 'Hold to see before', `the button stays under the pointer, ${state}`);
+        assert.deepEqual(seen.card, looks[0].card, `the card does not move, ${state}`);
+        assert.equal(seen.hides, false, `the card makes way for the words, ${state}`);
+      }
+      await page.mouse.up();
+      await until(async () => (await shown()) === SHORT, `the new words again, ${state}`);
+      // Nothing was recorded or sent by looking.
+      assert.equal((await edits()).length, 1);
+      await hold.waitFor();
+    };
+
+    await page.keyboard.press('Escape');
+    await clickMarker(page, body, 'A text change');
+    // Both wordings, with what changed marked in each.
+    const marks = await ui(page, '.popover .compare').evaluateAll((boxes) =>
+      boxes.map((box) => [...box.querySelectorAll('del, ins')].map((mark) => `${mark.localName}:${mark.textContent}`)),
+    );
+    assert.deepEqual(marks, [
+      ['del:Effortlessly create stunning invoices', 'del:elevate your brand and delight your customers'],
+      ['ins:Invoices', 'ins:look good'],
+    ]);
+    await peek('before it is sent');
+    assert.equal((await edits())[0].status, 'pending');
+
+    await click(page, ui(page, '.popover .btn:has-text("Send")'));
+    await until(async () => (await edits())[0].status === 'working', 'the agent to take it');
+    await peek('while the agent has it');
+    assert.equal((await edits())[0].status, 'working');
+
+    await api('/api/agent/stop', { method: 'POST' });
+    await until(async () => !(await api('/api/state')).agent.own.running, 'the run to stop');
+    plan({ mode: 'apply' });
+    await page.keyboard.press('Escape');
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the change to land');
+    assert.match(read(data), new RegExp(`body: '${SHORT}'`));
+    await until(async () => (await shown()) === SHORT, 'the page to show it');
+    // A change that landed has no marker after a moment: it is looked at from the list.
+    await click(page, ui(page, '.dock .changes'));
+    await click(page, ui(page, `.dock .list .row`));
+    await peek('once it landed');
+    assert.equal((await edits())[0].id, edit.id);
+  } finally {
+    plan({ mode: 'apply' });
     await tidy(page);
   }
 });

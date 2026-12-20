@@ -238,11 +238,25 @@ export function looksLike(element: HTMLElement, look: Look): boolean {
 }
 
 /**
- * Draws a picture into an element of the editor. The picture came back from the
- * hub, so nothing in it is trusted to be what `takeLook` wrote: anything that
- * could run or load a page is taken out again.
+ * The colour a picture is laid on: that of the nearest element around it that paints one. The page
+ * around the element may have moved since the picture was taken, into the room it took then, and
+ * would show through a picture that has no ground of its own.
  */
-export function drawLook(into: HTMLElement, look: Look): void {
+export function groundOf(element: Element): string {
+  for (let at = element.parentElement; at; at = at.parentElement) {
+    const color = getComputedStyle(at).backgroundColor;
+    if (color && color !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(color)) return color;
+  }
+  return 'Canvas';
+}
+
+/**
+ * Builds the element that shows a picture, to be put where it is shown. Building it is the slow
+ * part, so it can be done ahead of the moment it is wanted. The picture came back from the hub,
+ * so nothing in it is trusted to be what `takeLook` wrote: anything that could run or load a page
+ * is taken out again.
+ */
+export function lookElement(look: Look): HTMLElement {
   const holder = document.createElement('div');
   // A picture, not a part of the page: nothing in it is read out or reached.
   holder.setAttribute('data-lw-look', '');
@@ -261,5 +275,5 @@ export function drawLook(into: HTMLElement, look: Look): void {
     }
   }
   root.append(...parsed.body.childNodes);
-  into.replaceChildren(holder);
+  return holder;
 }

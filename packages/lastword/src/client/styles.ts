@@ -2,6 +2,7 @@
 export const pageCss = `
 [data-lw-hidden] { display: none !important; }
 [data-lw-veiled] { opacity: 0 !important; transition: none !important; }
+last-word-root[data-lw-peek] > last-word-pin:not([data-lw-stays]) { opacity: 0 !important; transition: none !important; }
 [data-lw-clone][contenteditable="true"] { outline: none !important; cursor: text !important; }
 [data-lw-clone][contenteditable="true"] * { cursor: text !important; }
 [data-lw-locked] {
@@ -182,6 +183,7 @@ button.field:hover { border-color: var(--faint); }
 .compare .cap { display: block; font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
 .compare del { color: #b42318; background: rgba(220,38,38,.12); text-decoration: line-through; border-radius: 2px; }
 .compare ins { color: #0f7a37; background: rgba(22,163,74,.14); text-decoration: none; border-radius: 2px; }
+.compare .gap { color: var(--faint); }
 .reply { margin-top: 7px; padding: 7px 10px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 7%, var(--bg)); font-size: 12px; line-height: 1.45; }
 .reply .cap { display: block; font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
 /* A note is a conversation: what was said before stands back, and the person goes on in the box under it. */
@@ -197,6 +199,14 @@ button.field:hover { border-color: var(--faint); }
 }
 .answer .plane { width: 28px; height: 28px; border-radius: 8px; }
 .actions { display: flex; gap: 6px; margin-top: 10px; justify-content: flex-end; align-items: center; }
+/* "Hold to see before" has a line of its own under what changed, the same in the card of a note and of a text: it changes nothing. */
+.item .peek { display: flex; margin-top: 8px; }
+.item .btn.held, .item .btn.held:hover { background: var(--ink); color: var(--ink-text); transform: none; }
+/* While it is held, the card stays where it is and makes way for the page under it: only the button that is held is left. */
+.popover.peeking { background: transparent; box-shadow: none; }
+.popover.peeking * { visibility: hidden; }
+.popover.peeking .held, .popover.peeking .held * { visibility: visible; }
+.popover.peeking .held { box-shadow: var(--shadow-small); }
 .foot { display: flex; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
 .btn { height: 28px; padding: 0 10px; border-radius: 7px; background: var(--bg-raised); font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .btn:hover { background: var(--bg-hover); }
@@ -313,6 +323,14 @@ button.field:hover { border-color: var(--faint); }
 
 .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); padding: 8px 12px; border-radius: 10px; font-size: 12.5px; max-width: 440px; display: none; z-index: 101; background: var(--ink); color: var(--ink-text); }
 .toast.on { display: block; animation: rise .14s ease-out; }
+/* An explanation of one of the editor's buttons. It takes no click and no focus. */
+.tip { position: fixed; z-index: 102; width: max-content; max-width: 288px; padding: 9px 11px; border-radius: 10px; background: var(--ink); color: var(--ink-text); font-size: 12px; line-height: 1.45; pointer-events: none; box-shadow: var(--shadow); }
+.tip[hidden] { display: none; }
+.tip strong { display: block; font-weight: 600; margin-bottom: 5px; }
+.tip .mode { display: flex; gap: 8px; padding: 1px 0; color: rgba(255,255,255,.55); }
+.tip .mode b { flex: none; width: 22px; font-weight: 600; }
+.tip .mode.now { color: var(--ink-text); }
+.tip p { margin: 6px 0 0; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.14); color: rgba(255,255,255,.75); }
 
 [data-tone="pending"] { --tone: var(--pending); }
 [data-tone="sent"], [data-tone="working"], [data-tone="applied"] { --tone: var(--sent); }
@@ -346,6 +364,7 @@ const paths: Record<string, string> = {
   file: '<path d="M4.2 2.6h5l2.6 2.6v8.2H4.2zM9 2.8v2.6h2.6"/>',
   search: '<path d="M7.2 11.4a4.2 4.2 0 100-8.4 4.2 4.2 0 000 8.4zM10.4 10.4l3 3"/>',
   hide: '<path d="M2.2 8s2.1-3.8 5.8-3.8S13.8 8 13.8 8s-2.1 3.8-5.8 3.8S2.2 8 2.2 8z"/><path d="M3.2 12.8l9.6-9.6"/>',
+  eye: '<path d="M2.2 8s2.1-3.8 5.8-3.8S13.8 8 13.8 8s-2.1 3.8-5.8 3.8S2.2 8 2.2 8z"/><circle cx="8" cy="8" r="1.8"/>',
   clock: '<circle cx="8" cy="8" r="5.4"/><path d="M8 5.2V8l1.9 1.4"/>',
 };
 

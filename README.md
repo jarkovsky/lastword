@@ -83,7 +83,7 @@ To work on a dialog, a menu or a popover, open it first and then switch a mode o
 | Go to the next or previous text | <kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd> |
 | Show or hide the editor | <kbd>Alt</kbd>+<kbd>L</kbd>, the round button, or the eye on the agent's card. <kbd>Alt</kbd>+<kbd>E</kbd> and <kbd>Alt</kbd>+<kbd>N</kbd> also bring a hidden editor back, with their mode on. |
 | See other ways to say a text | Click the text, then **See variations** on the card beside it; **−** and **+** set how many. They are shown in the text itself, one at a time: <kbd>←</kbd> <kbd>→</kbd> step through them, <kbd>Enter</kbd> takes the one you see. Ask for something in particular, such as "shorter", in the field above them. <kbd>Esc</kbd>, **Decide later** or a click elsewhere puts them aside: they wait under a marker on the text, through reloads and from page to page, until you pick one or choose **Keep the original**. |
-| Ask for any other change | In **Note**, click the element and write what you want. <kbd>Enter</kbd> adds the note, <kbd>⌘</kbd>+<kbd>Enter</kbd> sends it at once. While retyping a text, the field **What should change about this text?** on the card beside it does the same for that text, and for the words you have selected in it. |
+| Ask for any other change | In **Note**, click the element and write what you want. <kbd>Enter</kbd> adds the note, <kbd>⌘</kbd>+<kbd>Enter</kbd> sends it at once. With **Live** on, a note is sent as soon as it is written: the box has one button, **Send**, and <kbd>Enter</kbd> presses it. While retyping a text, the field **What should change about this text?** on the card beside it does the same for that text, and for the words you have selected in it. |
 | Open the code behind a text | <kbd>Alt</kbd>+click it, or **Open in code editor** on the card beside it. It opens in your code editor, on the line. |
 | Send everything | **Send changes** on the agent's card, or <kbd>⌘</kbd>+<kbd>Enter</kbd> (<kbd>Ctrl</kbd> on Windows and Linux). What can be written into the code at once is; the rest goes to the agent. |
 | Write to the agent about the page as a whole | Type in the box on the agent's card and press <kbd>Enter</kbd>. |
@@ -99,6 +99,8 @@ What the editor tells you before you send:
 
 Each element with something unfinished on it carries one marker at its corner, and the marker stays on the element however the page scrolls. A pencil in it stands for a text change, a speech bubble for a note, a stack for other wordings that wait to be picked from; an element with several shows them all. Click it to see the text before and after, your notes, what the agent said, and what you can do next.
 
+The card of a text change shows both wordings, the words that changed struck out in the old one and marked in the new one; of a long text, only the words around each change. Under them, **Hold to see before** puts the old words back into the page for as long as you hold it, whether the change waits to be sent, is with the agent or has landed, and the new ones come back when you let go. Nothing is recorded or sent by it. A note's card has the same button in the same place: see below.
+
 A marker does not outstay its use. When a change has landed its marker shows a tick for a moment and then goes, so that you see the page as it now is. The change stays on the list on the agent's card: click it there to look at it again, to hold a button and see the text as it was, or to revert it. Markers for what went wrong stay until you have dealt with it.
 
 A note is different, because only you can say whether the agent did what you meant. Its marker stays until you have decided, on a page that is loaded again as well, and the agent's card counts it as one "to decide". Its card holds everything that was said about it, and three ways on:
@@ -109,12 +111,12 @@ A note is different, because only you can say whether the agent did what you mea
 
 Closing the card, by Escape or a click elsewhere, decides nothing: the marker waits.
 
-The card also has a button, **Hold to see before**: while you hold it, the element is shown as it looked when you first sent the note, in the same place, so you can compare the two by pressing and letting go. That is also what a rejection goes back to. When the element looks exactly as it did, the card says so instead and offers **Reload the page**: either the change is not one that shows there, or the page has not taken the new code.
+The card also has a button, **Hold to see before**: while you hold it down, with the mouse or with <kbd>Space</kbd> or <kbd>Enter</kbd>, the element is shown as it looked when you first sent the note, in the same place, so you can compare the two by pressing and letting go. Meanwhile the card stays where it is and makes way for the page, all but the button, and the markers step aside; letting go anywhere brings everything back. That is also what a rejection goes back to. When the element looks exactly as it did, the card says so instead and offers **Reload the page**: either the change is not one that shows there, or the page has not taken the new code.
 
 | A change says | Meaning |
 |---|---|
 | Not sent yet | Waiting for you to send. You can change it again or discard it. |
-| Sent | Waiting for the agent to pick it up. You can take it back. |
+| Sent | Waiting for the agent to pick it up, or, for a retyped text, a moment while the dev server writes it. You can take it back. |
 | The agent is working on it | The marker turns until it is done. |
 | Changed in the code | The agent says it is done. The page has not shown it yet. If the page does not update by itself, as when content is read from disk for each request, the editor asks the server for the page again and reloads once the change is in it. |
 | Written into the code | Last Word put the new words in the file itself, and is waiting for the page to show them. |
@@ -136,7 +138,7 @@ When you send something that Last Word does not write itself, the dev server sta
 A note is a conversation of its own, kept with the note. When you answer what the agent made of it, the agent is handed what you and it said before, so a session of your own, or a dev server that was started again since, knows what "it" is. The dev server also writes down what its Claude Code replaced in your files for a note, and hands that back when you reject the change: the agent takes the replacements back, the last one first, and says so when the code no longer holds them. It is the agent that puts the code back, not Last Word.
 
 - **Stop** ends a run. Changes it had not finished wait on the page again, unsent.
-- **Live** sends each change a moment after you make it, so you edit and watch the code follow without pressing Send.
+- **Live** sends each change a moment after you make it, so you edit and watch the code follow without pressing Send. The boxes and cards where a change is made then offer **Send** where they would otherwise keep it for later. Point at the switch, or reach it with <kbd>Tab</kbd>, and it explains itself: what happens with Live on and with it off, and which of the two is in force. With Live off, changes wait in the list until you press Send, and nothing touches the code before that.
 - **The model and the effort** are picked with one button under the message box, which says what is picked, such as "Opus Extra high". Its menu has a column for each: the model is the one your Claude Code uses until you pick Haiku, Sonnet, Opus or Fable, and the effort, which is how hard Claude Code thinks, is its own default until you pick low, medium, high, extra high or max. Haiku is the quickest for small requests. Both choices are kept in `.lastword/` and hold from the next run on.
 - **Variations** are written the same way, by a short run that has no tools at all.
 
@@ -202,7 +204,9 @@ Then the new words replace the old ones, with whatever the place needs: `{` and 
 
 Everything else goes to the agent: a note, a request for other wordings, a text that is written in several places or mixed with data, a text you emptied, a change that altered the structure of a block, and anything Last Word is not sure of. So does a change that was written and that the page then did not show.
 
-Set `direct: false` to switch this off, and every change goes to the agent.
+When a retyped text goes to the agent, you are told why, in one line on the card of that change and in the agent's activity: for example, "The agent is doing this one: these words are also written in a package the app uses". An agent takes longer than a write, and the line says what made the difference.
+
+Set `direct: false` to switch this off, and every change goes to the agent. The card of each text then says so.
 
 ## Safety
 

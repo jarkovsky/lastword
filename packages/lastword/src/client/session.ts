@@ -156,7 +156,11 @@ export class Session {
   /** Changes made here that the hub has not echoed back yet. */
   private optimistic = new Map<string, { edit: Edit; at: number }>();
   private tombstones = new Map<string, number>();
-  private trial: { node: Text; shown: string } | null = null;
+  /**
+   * Texts that show something for a moment without anything being recorded: a wording tried on, or the
+   * words an edit replaced while "Hold to see before" is held. Each with what it showed before, to go back to.
+   */
+  private trial = new Map<Text, string>();
   private timers = new Set<string>();
   private tasks = new Set<Promise<unknown>>();
   /** The page has loaded and had a moment: what React was going to hydrate at once, it has. */
@@ -295,7 +299,8 @@ export class Session {
 
   /** The text the framework last rendered into a node, whatever the page shows now. */
   truthOf(node: Text): string {
-    if (this.trial?.node === node && !this.overrides.has(node)) return this.trial.shown;
+    const tried = this.trial.get(node);
+    if (tried !== undefined && !this.overrides.has(node)) return tried;
     return this.overrides.get(node)?.truth ?? node.data;
   }
 
@@ -717,7 +722,7 @@ export class Session {
 
     this.flush();
     this.overrides.set(node, { editId: edit.id, truth });
-    if (this.trial?.node === node) this.trial = null;
+    this.trial.delete(node);
     node.data = edit.after;
     this.observer.takeRecords();
     edit.reach = Math.max(0, this.applyText(edit) - 1);
@@ -870,17 +875,49 @@ export class Session {
 
   /** Shows a text in place without recording anything, to try a suggestion on. Null puts the page back. */
   tryOn(node: Text | null, text?: string): void {
-    if (!this.trial && !node) return;
+    if (!this.trial.size && !node) return;
     this.flush();
-    if (this.trial && this.trial.node !== node) {
-      if (this.trial.node.isConnected) this.trial.node.data = this.trial.shown;
-      this.trial = null;
+    for (const [other, shown] of this.trial) {
+      if (other === node) continue;
+      if (other.isConnected) other.data = shown;
+      this.trial.delete(other);
     }
     if (node && text !== undefined) {
-      if (!this.trial) this.trial = { node, shown: node.data };
+      if (!this.trial.has(node)) this.trial.set(node, node.data);
       node.data = text;
     }
     this.observer.takeRecords();
+  }
+
+  /**
+   * Shows the words a text edit replaced, in every place on this page that shows its new words, the way
+   * the editor shows any change: by writing them into those text nodes. Nothing is recorded. Null puts
+   * the new words back; a node the framework wrote to meanwhile is left as the framework wrote it.
+   * Returns whether there was a place to show them in.
+   */
+  showWas(edit: Edit | null): boolean {
+    this.tryOn(null);
+    const nodes = edit ? this.showingNew(edit) : [];
+    if (!edit || !nodes.length) return false;
+    this.flush();
+    for (const node of nodes) {
+      this.trial.set(node, node.data);
+      node.data = edit.before;
+    }
+    this.observer.takeRecords();
+    return true;
+  }
+
+  /** The texts on this page that show a text edit's new words, or are showing its old ones for a moment. */
+  private showingNew(edit: Edit): Text[] {
+    if (edit.kind !== 'text' || edit.page !== this.page) return [];
+    const after = normalize(edit.after);
+    return this.locate(edit).filter((node) => normalize(this.trial.get(node) ?? node.data) === after && !node.parentElement?.closest(`[${HIDDEN_ATTR}]`));
+  }
+
+  /** Whether the words a text edit replaced can be shown in place: the page shows its new words somewhere. */
+  canPeek(edit: Edit): boolean {
+    return this.showingNew(edit).length > 0;
   }
 
   // ---- Sending and undoing ----
@@ -1074,6 +1111,18 @@ export class Session {
     return { look, block, state: now - edit.updatedAt < LOOK_GRACE_MS ? 'settling' : 'same' };
   }
 
+  /**
+   * The picture of a note's element and that element as it is now, as `before` finds them but without
+   * comparing the two: comparing looks at every part of the element, which is slow on a large one, and
+   * at the press of a button the picture is wanted at once.
+   */
+  pictureOf(edit: Edit): Pick<Before, 'look' | 'block'> | null {
+    if (edit.status !== 'landed' && !(edit.status === 'failed' && edit.thread?.length)) return null;
+    const look = this.lookOf(edit);
+    const block = look ? this.findBlock(edit) : null;
+    return look && block?.isConnected ? { look, block } : null;
+  }
+
   /** Asks the agent to put back what an edit replaced. */
   async revert(id: string): Promise<void> {
     await this.api
@@ -1143,7 +1192,9 @@ export class Session {
     this.flush();
     for (const [node, override] of this.overrides) {
       if (override.editId !== id) continue;
-      if (restore && node.isConnected) node.data = override.truth;
+      // A text that shows something for a moment goes back to the framework's words once that moment is over.
+      if (restore && this.trial.has(node)) this.trial.set(node, override.truth);
+      else if (restore && node.isConnected) node.data = override.truth;
       this.overrides.delete(node);
     }
     const preview = this.previews.get(id);
@@ -1197,7 +1248,11 @@ export class Session {
     let count = 0;
     for (const node of nodes) {
       const override = this.overrides.get(node);
-      if (override) {
+      if (this.trial.has(node)) {
+        // Shows something else for a moment. What it goes back to afterwards is the edit.
+        if (override) this.trial.set(node, edit.after);
+        count++;
+      } else if (override) {
         if (node.data !== edit.after) node.data = edit.after;
         count++;
       } else if (normalize(node.data) === before && this.ready(node.parentElement)) {
@@ -1226,7 +1281,7 @@ export class Session {
       foreign = true;
       if (record.type !== 'characterData') continue;
       const node = record.target as Text;
-      if (this.trial?.node === node) this.trial = null;
+      this.trial.delete(node);
       const override = this.overrides.get(node);
       if (!override) continue;
       // The framework wrote to a text the editor had changed: the page now shows what the code says.

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Demo, click, clickMarker, markers, noteField, pinNote, retype, switchOn, tool, typed, ui, until } from './support.js';
@@ -234,12 +235,48 @@ test('a text that comes from a data file is written there, and only what needs t
   await tidy(page);
 });
 
+test('a text whose place is not certain goes to the agent, and its card and the activity say why in plain words', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'hang' });
+  // The words of the first card's title stand in the code a second time.
+  writeFileSync(join(vite.root, data), `${read(data)}export const again = 'Seamless invoicing';\n`);
+  const page = await open();
+  try {
+    const title = page.locator('.card h3').first();
+    await retype(page, title, 'Invoices in one click');
+    await recorded();
+    await page.keyboard.press('Escape');
+    await clickMarker(page, title, 'A text change');
+    // Before it is sent, the page already knows where the words are written.
+    assert.match(await ui(page, '.popover .item .meta').textContent(), /These words are written in 2 places/);
+    await click(page, ui(page, '.popover .btn:has-text("Send")'));
+    await until(async () => (await edits())[0].status === 'working', 'the agent to take it');
+    assert.match(read(data), /title: 'Seamless invoicing'/, 'nothing was written');
+    const why = 'these words are written in more than one place';
+    await until(async () => (await ui(page, '.popover .item .why').textContent().catch(() => '')) === `The agent is doing this one: ${why}.`, 'the card to say why');
+    // Said once: the line from before it was sent makes way for it.
+    assert.doesNotMatch(await ui(page, '.popover .item .meta').textContent(), /The agent picks/);
+    await page.keyboard.press('Escape');
+    await click(page, ui(page, '.dock .agent'));
+    await until(
+      async () => (await ui(page, '.dock .feed .line.handed').allTextContents()).includes(`“Seamless invoicing” goes to the agent: ${why}.`),
+      'the activity to say why',
+    );
+  } finally {
+    await api('/api/agent/stop', { method: 'POST' });
+    plan({ mode: 'apply' });
+    await tidy(page);
+  }
+});
+
 test('with Live on, a text is in the code a moment after it is typed', { skip, timeout: TIMEOUT }, async () => {
   const page = await open();
   const runsBefore = lines('claude.jsonl').length;
   await click(page, ui(page, '.dock .switch'));
   await ui(page, '.dock .switch.on').waitFor();
   try {
+    // Pointed at, the switch says what Live does here, where the dev server writes plain changes itself.
+    await ui(page, '.tip').waitFor();
+    assert.match(await ui(page, '.tip').textContent(), /^Live is on.*a plain change of words is written into the code by the dev server itself\. Anything else goes to the agent\.$/);
     await retype(page, page.locator('.activity h2'), 'What happened lately');
     await until(() => read(app).includes('<h2>What happened lately</h2>'), 'the file to hold the new words');
     await until(async () => (await edits())[0]?.confirmedBy === 'page', 'the page to confirm it');

@@ -131,6 +131,11 @@ export interface Edit {
   confirmedBy?: 'source' | 'page' | 'agent';
   /** True when Last Word wrote the new text into the file itself, and no agent was asked. */
   direct?: boolean;
+  /**
+   * For a retyped text that went to the agent: why the dev server did not write it into the code itself,
+   * in the dev server's own words. A person is told it only in plain words (`plainWhy` in `why.ts`).
+   */
+  notWritten?: string;
   /** For a revert, the edit it undoes. */
   reverts?: string;
   /**
@@ -212,11 +217,12 @@ export interface AgentPresence {
  * - `start`, `step`: a run began; a file is being read or changed.
  * - `say`: the agent's own words.
  * - `done`, `failed`, `stopped`: how a run ended.
+ * - `handed`: a retyped text went to the agent instead of being written by the dev server, and why.
  */
 export interface AgentActivity {
   id: number;
   at: number;
-  kind: 'person' | 'start' | 'step' | 'say' | 'done' | 'failed' | 'stopped';
+  kind: 'person' | 'start' | 'step' | 'say' | 'done' | 'failed' | 'stopped' | 'handed';
   text: string;
 }
 
@@ -224,6 +230,8 @@ export interface HubState {
   edits: Edit[];
   variations: VariationRequest[];
   agent: AgentPresence;
+  /** Whether the dev server writes a plain change of words into the code itself. Left out by an older hub, which does. */
+  writes?: boolean;
   /** The latest lines of what the agent did, oldest first. */
   activity: AgentActivity[];
 }

@@ -17,6 +17,10 @@ export const HOST_TAG = 'last-word-root';
 export const PIN_TAG = 'last-word-pin';
 /** Names an element of the page so that a pin can be attached to it. */
 export const PIN_ATTR = 'data-lw-pin';
+/** Set on the editor's element while "Hold to see before" is held: what it drew on the page steps back. */
+export const PEEK_ATTR = 'data-lw-peek';
+/** Marks a pin that stays in sight meanwhile: the card that is held, and the picture it shows. */
+export const STAYS_ATTR = 'data-lw-stays';
 /** How data is marked in the markup handed to an agent. */
 export const DATA_TAG = 'lw-data';
 

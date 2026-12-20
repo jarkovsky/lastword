@@ -1,9 +1,12 @@
-import { type AgentActivity, type ClientConfig, type Edit, type HubState, PAGE_TAG, type VariationRequest } from '../shared/protocol.js';
+import { type AgentActivity, type ClientConfig, type Edit, type HubState, type Look, PAGE_TAG, type VariationRequest } from '../shared/protocol.js';
+import { agentWhy } from '../shared/why.js';
 import { HubClient } from './api.js';
 import {
   CLONE_ATTR,
   HOST_TAG,
+  PEEK_ATTR,
   STAMP_ATTR,
+  STAYS_ATTR,
   VEILED_ATTR,
   blockFor,
   cloneOf,
@@ -17,10 +20,12 @@ import {
   textNodesIn,
 } from './dom.js';
 import { HOVER_EVENTS, cancelsDefault } from './events.js';
-import { drawLook } from './look.js';
+import { type Piece, wordDiff } from './diff.js';
+import { groundOf, lookElement } from './look.js';
 import { type Pin, Pins } from './pins.js';
 import { type Before, Session } from './session.js';
 import { css, icon, pageCss } from './styles.js';
+import { Tips } from './tip.js';
 
 declare global {
   interface Window {
@@ -165,6 +170,8 @@ function statusLine(edit: Edit, agent: HubState['agent']): string {
     case 'pending':
       return 'Not sent yet';
     case 'sent':
+      // A retyped text may yet be written by the dev server itself: it is the agent's once the hub says why.
+      if (edit.kind === 'text' && !edit.notWritten) return 'Sent';
       if (agent.waiting) return 'Sent. Your agent is picking it up';
       if (agent.own?.enabled && agent.own.available) return 'Sent. Claude Code is starting';
       return agent.connected ? 'Sent. Waiting for your agent' : 'Sent. No agent is there to take it';
@@ -205,32 +212,9 @@ function toneOf(edits: Edit[]): Edit['status'] {
   return 'landed';
 }
 
-/** Marks the words that differ between two texts. */
-function diff(before: string, after: string): { before: Child[]; after: Child[] } {
-  const a = before.split(/(\s+)/).filter(Boolean);
-  const b = after.split(/(\s+)/).filter(Boolean);
-  if (a.length * b.length > 60_000) return { before: [before], after: [after] };
-  const table: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
-  for (let i = a.length - 1; i >= 0; i--) {
-    for (let j = b.length - 1; j >= 0; j--) {
-      table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
-    }
-  }
-  const left: Child[] = [];
-  const right: Child[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < a.length || j < b.length) {
-    if (i < a.length && j < b.length && a[i] === b[j]) {
-      left.push(a[i++]);
-      right.push(b[j++]);
-    } else if (j < b.length && (i >= a.length || table[i][j + 1] >= table[i + 1][j])) {
-      right.push(h('ins', null, b[j++]));
-    } else {
-      left.push(h('del', null, a[i++]));
-    }
-  }
-  return { before: left, after: right };
+/** One wording of a text, with what changed marked: struck out in the old one, underlaid in the new. */
+function marked(pieces: Piece[], as: 'del' | 'ins'): Child[] {
+  return pieces.map((piece) => (piece.kind === 'changed' ? h(as, null, piece.text) : piece.kind === 'gap' ? h('span', { class: 'gap' }, piece.text) : piece.text));
 }
 
 /** Sets the size of a box, leaving the page alone when nothing changed. */
@@ -365,6 +349,12 @@ class Editor {
   private readonly lookBox = h('div');
   /** The element whose earlier look is being shown: it is not drawn meanwhile. */
   private looking: HTMLElement | null = null;
+  /** Pictures made ready to show, so that a press shows one at once. */
+  private pictures = new WeakMap<Look, HTMLElement>();
+  /** A "Hold to see before" that is held down: the page shows how it was, and the editor holds still. */
+  private peeking: { end: (redraw?: boolean) => void } | null = null;
+  /** Explanations of the editor's own buttons. */
+  private readonly tips: Tips;
 
   /** The tools, down a side edge of the window: the right one, over the agent's card, until the person drags them. */
   private readonly rail = h('div', { class: 'surface rail', role: 'toolbar', 'aria-label': 'Last Word' });
@@ -464,6 +454,8 @@ class Editor {
     this.pins.style(this.root);
     // Pins are children of the editor's element, and show through this slot.
     this.root.append(h('slot'), this.dock, this.toastBox, this.rail, this.launcher);
+    this.tips = new Tips(this.root, (name) => this.explain(name));
+    this.root.append(this.tips.el);
     this.hoverPin = this.pins.create(1, true);
     this.activePin = this.pins.create(2, true);
     this.tagPin = this.pins.create(3, true);
@@ -473,6 +465,9 @@ class Editor {
     // Under everything else the editor draws: the picture stands where the element is.
     this.lookPin = this.pins.create(0, true);
     this.lookPin.root.append(this.lookBox);
+    // While "Hold to see before" is held, these two stay in sight and the rest steps back.
+    this.popPin.el.setAttribute(STAYS_ATTR, '');
+    this.lookPin.el.setAttribute(STAYS_ATTR, '');
     this.hoverPin.root.append(this.hoverOutline);
     this.activePin.root.append(this.activeOutline);
     this.tagPin.root.append(this.tag);
@@ -631,6 +626,7 @@ class Editor {
       this.pop?.leave?.();
       this.setMode('off');
       this.closePopover();
+      this.tips.hide();
       this.panelOpen = false;
       this.pickerOpen = false;
       this.revealed.clear();
@@ -1058,6 +1054,26 @@ class Editor {
     }, 700);
   }
 
+  /** What the editor says about one of its buttons, named by its `data-explain`. */
+  private explain(name: string): Node | null {
+    if (name !== 'live') return null;
+    const mode = (on: boolean, text: string): HTMLElement => h('div', { class: `mode ${this.live === on ? 'now' : ''}` }, h('b', null, on ? 'On' : 'Off'), h('span', null, text));
+    return h(
+      'div',
+      null,
+      h('strong', null, this.live ? 'Live is on' : 'Live is off'),
+      mode(true, 'Each change is sent a moment after you make it.'),
+      mode(false, 'Changes wait in the list until you press Send. Nothing touches the code before that.'),
+      h(
+        'p',
+        null,
+        this.session.state.writes === false
+          ? 'Once sent, every change goes to the agent: this dev server writes nothing itself.'
+          : 'Once sent, a plain change of words is written into the code by the dev server itself. Anything else goes to the agent.',
+      ),
+    );
+  }
+
   private setLive(on: boolean): void {
     this.live = on;
     try {
@@ -1129,6 +1145,8 @@ class Editor {
     const pop = this.pop;
     if (!pop) return;
     this.pop = null;
+    // A card that goes while its button is held takes what it showed with it. Whoever closed it draws next.
+    this.peeking?.end(false);
     this.popover.replaceChildren();
     this.popPin.show(false);
     if (pop.kind === 'items') this.revealed.clear();
@@ -1212,10 +1230,10 @@ class Editor {
           }
           item.append(edit.undo ? turnedDown() : h('div', { class: 'compare' }, edit.note ?? ''));
         } else {
-          const marked = diff(normalize(edit.before), normalize(edit.after));
+          const wordings = wordDiff(normalize(edit.before), normalize(edit.after));
           item.append(
-            h('div', { class: 'compare' }, h('span', { class: 'cap' }, 'Before'), ...marked.before),
-            h('div', { class: 'compare' }, h('span', { class: 'cap' }, 'After'), ...marked.after),
+            h('div', { class: 'compare' }, h('span', { class: 'cap' }, 'Before'), ...marked(wordings.before, 'del')),
+            h('div', { class: 'compare' }, h('span', { class: 'cap' }, 'After'), ...marked(wordings.after, 'ins')),
           );
         }
 
@@ -1224,7 +1242,10 @@ class Editor {
         const meta = h('div', { class: 'meta' });
         const places = this.session.places(edit);
         if (places > 1) meta.append(h('span', { class: 'warn' }, `Changes ${places} places on this page. They share one source.`));
-        if (edit.resolution?.kind === 'ambiguous') {
+        // Why the dev server left a retyped text to the agent, once it has. Before that, where the words are written.
+        const why = agentWhy(edit);
+        if (why) meta.append(h('span', { class: 'why' }, why));
+        else if (edit.resolution?.kind === 'ambiguous') {
           meta.append(h('span', null, `These words are written in ${edit.resolution.candidates.length} places. The agent picks the one this page uses.`));
         }
         if (edit.result && failed) meta.append(h('span', { class: 'error' }, edit.result));
@@ -1237,22 +1258,15 @@ class Editor {
         };
         const discard = button('Discard', () => this.session.discard(edit.id), 'danger');
         const reload = (): HTMLButtonElement => button('Reload the page', () => location.reload());
-        /** Held, not switched: the page is never left showing what is no longer there. */
-        const holdToSee = (show: () => void, hide: () => void): HTMLButtonElement => {
-          const peek = button('Hold to see before', () => undefined);
-          peek.addEventListener('mousedown', () => {
-            show();
-            // Let go anywhere, or the window left with the button still down: either way the page is back as it is.
-            const end = (): void => {
-              window.removeEventListener('mouseup', end, true);
-              window.removeEventListener('blur', end);
-              hide();
-            };
-            window.addEventListener('mouseup', end, true);
-            window.addEventListener('blur', end);
+        /** How it was, shown while a button is held. Looked up at the press: the card may have been drawn a while ago. */
+        let peek: HTMLButtonElement | null = null;
+        if (edit.kind === 'text' && !failed && this.session.canPeek(edit)) {
+          // The old words go back into the page's own text for the moment, wherever it shows the new ones.
+          peek = this.holdToSee(() => {
+            const now = this.session.edit(edit.id);
+            return now && this.session.showWas(now) ? () => this.session.showWas(null) : null;
           });
-          return peek;
-        };
+        }
         if (edit.status === 'pending') {
           actions.append(
             discard,
@@ -1280,16 +1294,15 @@ class Editor {
               actions.append(reload());
             }
           } else if (was?.state === 'changed') {
-            // Looked up at the press: the page may have put another element in its place since the card was drawn.
-            actions.append(
-              holdToSee(
-                () => {
-                  const now = this.session.edit(edit.id);
-                  this.showBefore(now ? this.session.before(now) : null);
-                },
-                () => this.showBefore(null),
-              ),
-            );
+            // The picture is made ready now, to show at once at the press.
+            this.pictureFor(was.look);
+            // The page may have put another element in its place since the card was drawn.
+            peek = this.holdToSee(() => {
+              const now = this.session.edit(edit.id);
+              const picture = now ? this.session.pictureOf(now) : null;
+              if (!picture || !this.showBefore(picture)) return null;
+              return () => this.showBefore(null);
+            });
           } else if (was?.state === 'same' && edit.status === 'landed') {
             meta.append(h('span', null, 'This looks the same as when the note was sent. The page may not have the new code yet.'));
             actions.append(reload());
@@ -1311,19 +1324,6 @@ class Editor {
             if (failed) actions.append(button('Send again', () => void this.session.retry(edit.id), 'primary'));
           }
         } else if (edit.status === 'landed') {
-          const textNow = (): Text | undefined =>
-            this.session.anchors(edit).find((anchor): anchor is Text => anchor instanceof Text && normalize(anchor.data) === normalize(edit.after));
-          if (edit.kind === 'text' && textNow()) {
-            actions.append(
-              holdToSee(
-                () => {
-                  const node = textNow();
-                  if (node) this.session.tryOn(node, edit.before);
-                },
-                () => this.session.tryOn(null),
-              ),
-            );
-          }
           actions.append(
             h('span', { class: 'grow' }),
             titled(button('Clear', () => this.session.dismiss([edit.id])), 'Take it off the list. The code keeps the change'),
@@ -1341,6 +1341,7 @@ class Editor {
         } else if (failed) {
           actions.append(discard, h('span', { class: 'grow' }), button('Send again', () => void this.session.retry(edit.id), 'primary'));
         }
+        if (peek) item.append(h('div', { class: 'peek' }, peek));
         if (meta.childNodes.length) item.append(meta);
         // Where the person goes on: "even lighter". The box itself is put in once the card is drawn.
         if (answered(edit)) {
@@ -1427,19 +1428,107 @@ class Editor {
   /**
    * Lays the picture of how an element looked before the agent's change over that element, which is
    * not drawn meanwhile. Null takes the picture away. Nothing of the page is moved or replaced for it.
+   * Returns whether the picture is shown.
    */
-  private showBefore(was: Before | null): void {
+  private showBefore(was: Pick<Before, 'look' | 'block'> | null): boolean {
     if (this.looking) {
       this.looking.removeAttribute(VEILED_ATTR);
       this.looking = null;
       this.lookBox.replaceChildren();
       this.lookPin.show(false);
     }
-    if (!was?.block.isConnected) return;
-    drawLook(this.lookBox, was.look);
+    if (!was?.block.isConnected) return false;
+    const box = was.block.getBoundingClientRect();
+    if (!box.width || !box.height) return false;
+    const picture = this.pictureFor(was.look);
+    picture.style.backgroundColor = groundOf(was.block);
+    this.lookBox.replaceChildren(picture);
     was.block.setAttribute(VEILED_ATTR, '');
     this.looking = was.block;
-    this.place();
+    this.pins.place(this.lookPin, was.block, box.left, box.top);
+    return true;
+  }
+
+  /** The element that shows a picture. Made once, so that showing it again takes no time. */
+  private pictureFor(look: Look): HTMLElement {
+    let made = this.pictures.get(look);
+    if (!made) this.pictures.set(look, (made = lookElement(look)));
+    return made;
+  }
+
+  /**
+   * "Hold to see before": held, not switched, so that the page is never left showing what is no longer
+   * there. It is held with the mouse, or with Space or Enter while it has the keyboard. `show` puts how it
+   * was on the page and returns what puts it back, or null when there is nothing to show.
+   */
+  private holdToSee(show: () => (() => void) | null): HTMLButtonElement {
+    const peek = button('Hold to see before', () => undefined, '', [glyph('eye')]);
+    peek.addEventListener('mousedown', (event) => {
+      if (event.button === 0) this.peek(peek, show, 'mouse');
+    });
+    peek.addEventListener('keydown', (event) => {
+      if ((event.key !== ' ' && event.key !== 'Enter') || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+      // Pressing it does nothing by itself: what it does lasts for as long as the key is down.
+      event.preventDefault();
+      this.peek(peek, show, event.key);
+    });
+    return peek;
+  }
+
+  /**
+   * Shows how it was for as long as a button is held, `by` the mouse or a key. Meanwhile the editor holds
+   * still: nothing it drew is drawn again or put somewhere else, the card stays where it is and makes way
+   * for the page under it but for the button, and the rest of what it drew on the page steps back. What
+   * the old words or the picture take up, more room or less, moves nothing of the editor's. Letting go
+   * anywhere ends it, as do the window losing the focus, the key's button losing the keyboard, and anything
+   * that closes the card.
+   */
+  private peek(held: HTMLButtonElement, show: () => (() => void) | null, by: string): void {
+    if (this.peeking) return;
+    const undo = show();
+    if (!undo) return;
+    // Where the card is now is where it stays, whatever the page does under it: it no longer follows its element.
+    const at = this.popover.getBoundingClientRect();
+    if (this.popPin.shown) this.popPin.free(at.left, at.top);
+    this.popover.classList.add('peeking');
+    held.classList.add('held');
+    this.host.setAttribute(PEEK_ATTR, '');
+    const capture = true;
+    const end = (redraw = true): void => {
+      if (this.peeking !== peeking) return;
+      this.peeking = null;
+      window.removeEventListener('mouseup', release, capture);
+      window.removeEventListener('pointercancel', release, capture);
+      window.removeEventListener('pointermove', moved, capture);
+      window.removeEventListener('keyup', up, capture);
+      window.removeEventListener('blur', release);
+      held.removeEventListener('blur', release);
+      undo();
+      held.classList.remove('held');
+      this.popover.classList.remove('peeking');
+      this.host.removeAttribute(PEEK_ATTR);
+      // What changed meanwhile is drawn now, and everything goes to its place again.
+      if (redraw) this.render();
+    };
+    const release = (): void => end();
+    // A release outside the window may never be heard of: a pointer that moves with no button down was let go.
+    const moved = (event: PointerEvent): void => {
+      if (!(event.buttons & 1)) end();
+    };
+    const up = (event: KeyboardEvent): void => {
+      if (event.key === by) end();
+    };
+    const peeking = { end };
+    this.peeking = peeking;
+    if (by === 'mouse') {
+      window.addEventListener('mouseup', release, capture);
+      window.addEventListener('pointercancel', release, capture);
+      window.addEventListener('pointermove', moved, capture);
+    } else {
+      window.addEventListener('keyup', up, capture);
+      held.addEventListener('blur', release);
+    }
+    window.addEventListener('blur', release);
   }
 
   /** Writes a note for the agent, pinned to an element. `quote` holds the words the person had selected. */
@@ -1469,9 +1558,16 @@ class Editor {
     input.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
       event.preventDefault();
-      save(event.metaKey || event.ctrlKey);
+      save(this.live || event.metaKey || event.ctrlKey);
     });
     const said = existing?.quote ?? quote;
+    // With Live on, a note that is written is sent: there is nothing to keep it for, and one way on.
+    const ways = this.live
+      ? [h('button', { class: 'btn primary', type: 'button', onclick: () => save(true) }, glyph('send'), 'Send', h('kbd', null, '↵'))]
+      : [
+          h('button', { class: 'btn quiet', type: 'button', onclick: () => save(true) }, 'Send now', h('kbd', null, `${MOD}↵`)),
+          h('button', { class: 'btn primary', type: 'button', onclick: () => save(false) }, existing ? 'Save' : 'Add note', h('kbd', null, '↵')),
+        ];
     this.openPopover(
       {
         kind: 'note',
@@ -1496,8 +1592,7 @@ class Editor {
             this.render();
           }, 'quiet'),
           h('span', { class: 'grow' }),
-          h('button', { class: 'btn quiet', type: 'button', onclick: () => save(true) }, 'Send now', h('kbd', null, `${MOD}↵`)),
-          h('button', { class: 'btn primary', type: 'button', onclick: () => save(false) }, existing ? 'Save' : 'Add note', h('kbd', null, '↵')),
+          ...ways,
         ),
       ),
     );
@@ -1714,7 +1809,7 @@ class Editor {
   private render(): void {
     if (this.selected && !this.selected.isConnected) this.selected = null;
     if (this.focusText && !this.focusText.isConnected) this.focusText = null;
-    if (this.pressed) {
+    if (this.pressed || this.peeking) {
       this.stale = true;
     } else {
       this.renderLauncher();
@@ -1725,6 +1820,7 @@ class Editor {
       this.pop?.update?.();
       // What was just drawn goes to its place at once, not a frame later where it stood before.
       this.place();
+      this.tips.update();
     }
     this.autoSend();
     this.loop();
@@ -2092,13 +2188,21 @@ class Editor {
       );
     }
 
-    if (this.changed('send', pending)) {
+    const writes = this.session.state.writes !== false;
+    if (this.changed('send', pending, writes)) {
       this.sendAll.replaceChildren(
         ...solid([
           pending
             ? h(
                 'button',
-                { class: 'send', type: 'button', title: `Send (${MOD}↵). A plain text change is written into the code at once; the rest goes to the agent`, onclick: () => void this.send() },
+                {
+                  class: 'send',
+                  type: 'button',
+                  title: writes
+                    ? `Send (${MOD}↵). A plain text change is written into the code at once; the rest goes to the agent`
+                    : `Send (${MOD}↵). Everything goes to the agent`,
+                  onclick: () => void this.send(),
+                },
                 glyph('send'),
                 h('span', { class: 'label' }, `Send ${pending} ${pending === 1 ? 'change' : 'changes'}`),
                 h('kbd', null, `${MOD}↵`),
@@ -2125,7 +2229,9 @@ class Editor {
             type: 'button',
             role: 'switch',
             'aria-checked': String(this.live),
-            title: 'Live: send each change as soon as you have made it',
+            // Explained in the editor's own words, and given the keyboard back when it is drawn again.
+            'data-explain': 'live',
+            'data-line': 'live',
             onclick: () => this.setLive(!this.live),
           },
           h('i'),
@@ -2287,7 +2393,7 @@ class Editor {
           ? 'alert'
           : line.kind === 'stopped'
             ? 'stop'
-            : line.kind === 'start'
+            : line.kind === 'start' || line.kind === 'handed'
               ? 'send'
               : /^(Changing|Writing)/.test(line.text)
                 ? 'pencil'
@@ -2327,7 +2433,7 @@ class Editor {
     if (active) {
       const preview = !!active.editId;
       const shared = node ? this.session.shared(node) : 0;
-      if (!this.changed('sheet', 'active', this.ident(active), this.ident(node), preview, shared, this.wordingCount)) return;
+      if (!this.changed('sheet', 'active', this.ident(active), this.ident(node), preview, shared, this.wordingCount, this.live)) return;
       const target = preview ? active.clone : active.block;
       const noWordings = !node || preview;
       this.sheet.replaceChildren(
@@ -2381,7 +2487,10 @@ class Editor {
           line('code', 'Open in code editor', () => this.openInEditor(node?.isConnected ? node : active.block), `${ALT}click`, true),
           shared ? h('div', { class: 'info' }, h('strong', null, `Also changes ${shared} other ${shared === 1 ? 'place' : 'places'}`)) : null,
           h('div', { class: 'rule' }),
-          line('check', 'Done', () => this.session.commit(), h('kbd', null, '↵'), true),
+          // With Live on, a text that is done is sent a moment later: that is what the line says.
+          this.live
+            ? line('send', 'Send', () => this.session.commit(), h('kbd', null, '↵'), true)
+            : line('check', 'Done', () => this.session.commit(), h('kbd', null, '↵'), true),
         ]),
       );
     } else if (this.selected && this.on) {
@@ -2664,6 +2773,11 @@ class Editor {
   }
 
   private place(): void {
+    if (this.peeking) {
+      // Held still until the button is let go. A picture whose element went away goes with it.
+      if (this.looking && !this.looking.isConnected) this.showBefore(null);
+      return;
+    }
     if (this.frames++ % 20 === 0) this.mount();
     this.showCursor(this.cursor);
     const width = window.innerWidth;

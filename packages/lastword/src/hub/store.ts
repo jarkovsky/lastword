@@ -18,6 +18,7 @@ import {
   PAGE_TAG,
   type VariationRequest,
 } from '../shared/protocol.js';
+import { ACROSS_TEXTS, NOT_SHOWN, WRITES_NOTHING, handedLine } from '../shared/why.js';
 
 const AGENT_TIMEOUT_MS = 15_000;
 const MAX_FINISHED_EDITS = 200;
@@ -146,6 +147,7 @@ export class Store extends EventEmitter {
       edits: [...this.edits.values()].sort((a, b) => a.createdAt - b.createdAt),
       variations: [...this.variations.values()],
       agent: this.presence(),
+      writes: !!this.options.direct,
       activity: this.activity,
     };
   }
@@ -217,6 +219,7 @@ export class Store extends EventEmitter {
       previous: undefined,
       confirmedBy: undefined,
       direct: undefined,
+      notWritten: undefined,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
@@ -306,7 +309,9 @@ export class Store extends EventEmitter {
     this.answered.delete(edit.id);
     edit.updatedAt = Date.now();
     if (!stood) {
+      // Waiting again: sent once more, it may well be written into the code after all.
       edit.status = 'pending';
+      edit.notWritten = undefined;
       return;
     }
     edit.note = stood.note;
@@ -433,7 +438,20 @@ export class Store extends EventEmitter {
         certain.push(edit);
         continue;
       }
-      if (edit.direct && edit.status === 'mismatch') this.takeBack(edit);
+      if (edit.status === 'pending' && edit.kind !== 'note') {
+        // Words retyped across several texts are never written directly. With nothing written
+        // directly at all, the person chose that, and the activity need not say it each time.
+        if (this.options.direct) {
+          this.handOver(edit, ACROSS_TEXTS);
+          continue;
+        }
+        edit.notWritten = WRITES_NOTHING;
+      }
+      if (edit.direct && edit.status === 'mismatch') {
+        this.takeBack(edit);
+        this.handOver(edit, NOT_SHOWN);
+        continue;
+      }
       this.handOver(edit);
     }
     if (certain.length) this.writeAll(certain);
@@ -455,7 +473,15 @@ export class Store extends EventEmitter {
       : `Last Word wrote this into ${place} by itself, but the page did not change. The new text is still there, and the page gets its text from somewhere else.`;
   }
 
-  private handOver(edit: Edit): void {
+  /**
+   * Gives an edit to the agent. `notWritten` is why the dev server did not write a retyped text itself,
+   * when it tried: the person is told it, on the change and in the activity.
+   */
+  private handOver(edit: Edit, notWritten?: string): void {
+    if (notWritten) {
+      edit.notWritten = notWritten;
+      this.log('handed', handedLine(edit));
+    }
     // An agent that tries again should know what went wrong the first time.
     edit.previous = edit.status === 'pending' ? undefined : edit.result;
     edit.status = 'sent';
@@ -487,19 +513,21 @@ export class Store extends EventEmitter {
     const outside = (): ProjectIndex[] => (around ??= this.packagesAround());
     const placed = edits.map((edit) => {
       const place = placeFor(this.index, edit, outside);
-      return { edit, file: 'source' in place ? place.source.file : '', start: 'source' in place ? place.source.start : -1 };
+      if ('why' in place) return { edit, file: '', start: -1, why: place.why };
+      return { edit, file: place.source.file, start: place.source.start, why: '' };
     });
     placed.sort((a, b) => (a.file === b.file ? b.start - a.start : a.file < b.file ? -1 : 1));
-    for (const { edit, start } of placed) {
+    for (const { edit, start, why } of placed) {
       const done = start === -1 ? null : writeDirect(this.index, edit, outside);
       if (!done?.written) {
-        this.handOver(edit);
+        this.handOver(edit, done?.why ?? why);
         continue;
       }
       this.wrote.set(edit.id, `${done.file}, line ${done.line}`);
       edit.status = 'landed';
       edit.confirmedBy = 'source';
       edit.direct = true;
+      edit.notWritten = undefined;
       edit.result = undefined;
       edit.previous = undefined;
       edit.updatedAt = Date.now();
@@ -552,6 +580,7 @@ export class Store extends EventEmitter {
       previous: undefined,
       confirmedBy: undefined,
       direct: undefined,
+      notWritten: undefined,
       reverts: edit.id,
       createdAt: now,
       updatedAt: now,

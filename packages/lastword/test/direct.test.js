@@ -130,6 +130,7 @@ test('the page has the last word on it: what it shows confirms the change or cal
   assert.equal(handed.status, 'sent');
   assert.match(handed.previous, /wrote this into src\/App\.tsx, line 10 .* put back/);
   assert.equal(handed.direct, undefined);
+  assert.equal(handed.notWritten, 'the page did not show what was written');
 });
 
 test('a note, and a text whose place is not certain, wait for an agent', async () => {
@@ -155,6 +156,63 @@ test('a note, and a text whose place is not certain, wait for an agent', async (
   assert.equal(read('src/App.tsx'), source);
   assert.equal(read('src/data.ts'), FILES['src/data.ts']);
   assert.equal(read('src/App.test.tsx'), FILES['src/App.test.tsx']);
+});
+
+test('a text that goes to the agent carries why, and the activity says it in plain words', async () => {
+  const note = { ...edit('Old heading', '', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h1' }), kind: 'note', note: 'Make it friendlier' };
+  const twice = edit('Same words', 'Other words', { tag: 'div' });
+  const inTest = edit('Only in a test', 'Changed', { tag: 'div' });
+  const stale = edit('Second heading', 'Changed', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h2' });
+  const nowhere = edit('Words the code does not hold', 'Changed', { tag: 'div' });
+  const across = { ...edit('Retyped across two texts', 'Changed', { tag: 'p' }), kind: 'block' };
+  const written = edit('Old heading', 'New heading', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h1' });
+  // The hub's activity goes on from the tests before this one.
+  const since = (await call('GET', '/api/state')).activity.at(-1)?.id ?? 0;
+  await send(note, twice, inTest, stale, nowhere, across, written);
+
+  const why = async (one) => (await state(one.id)).notWritten;
+  assert.equal(await why(twice), 'the text is not written in one known place (ambiguous)');
+  assert.equal(await why(inTest), 'the only match is in a test or a story');
+  assert.equal(await why(stale), 'the code has moved on since the page was rendered');
+  assert.equal(await why(nowhere), 'the text is not written in one known place (data)');
+  assert.equal(await why(across), 'the change spans more than one text');
+  // A note is always the agent's, and what was written needs no reason.
+  assert.equal(await why(note), undefined);
+  assert.equal(await why(written), undefined);
+
+  // One line for each text that went to the agent, in the person's words: never the dev server's.
+  const handed = (await call('GET', '/api/state')).activity.filter((line) => line.kind === 'handed' && line.id > since).map((line) => line.text);
+  assert.deepEqual(handed.sort(), [
+    '“Only in a test” goes to the agent: these words are written only in a test or a story.',
+    '“Retyped across two texts” goes to the agent: the words changed across more than one part of the element.',
+    '“Same words” goes to the agent: these words are written in more than one place.',
+    '“Second heading” goes to the agent: the code has changed since the page was loaded.',
+    '“Words the code does not hold” goes to the agent: these words were not found as they are in the code.',
+  ]);
+
+  // Taken back to change it, it waits again with no reason: sent again, it may be written after all.
+  await call('POST', '/api/recall', { id: twice.id });
+  assert.deepEqual([(await state(twice.id)).status, await why(twice)], ['pending', undefined]);
+});
+
+test('a hub that writes nothing itself says so on each text, and leaves the activity alone', async () => {
+  const quiet = realpathSync(mkdtempSync(join(tmpdir(), 'lw-quiet-')));
+  mkdirSync(join(quiet, 'src'));
+  writeFileSync(join(quiet, 'src/App.tsx'), FILES['src/App.tsx']);
+  const other = await startHub(quiet);
+  try {
+    const headers = { 'x-lastword-token': other.token, 'content-type': 'application/json' };
+    const talk = (method, path, body) =>
+      fetch(`http://127.0.0.1:${other.port}${path}`, { method, headers, body: body && JSON.stringify(body) }).then((response) => response.json());
+    await talk('POST', '/api/edits', edit('Old heading', 'New heading', { tag: 'h1' }, { id: 'q1' }));
+    await talk('POST', '/api/send', {});
+    const seen = await talk('GET', '/api/state');
+    const [one] = seen.edits;
+    assert.deepEqual([one.status, one.notWritten], ['sent', 'the dev server writes nothing itself']);
+    assert.equal(seen.activity.filter((line) => line.kind === 'handed').length, 0);
+  } finally {
+    await other.close();
+  }
 });
 
 test('a text that comes from one place in a data file, an attribute or Markdown is written there', async () => {
@@ -291,6 +349,10 @@ test('words that a shared package of a monorepo holds as well are not a certain 
     const answer = await post('/api/send', {});
     assert.deepEqual([answer.sent, answer.handed], [3, 2]);
     assert.deepEqual([(await now('m1')).status, (await now('m2')).status], ['sent', 'sent']);
+    // The person is told why, in their words.
+    assert.equal((await now('m1')).notWritten, 'a package the project uses holds the same words');
+    const told = (await fetch(`http://127.0.0.1:${other.port}/api/state`, { headers }).then((response) => response.json())).activity;
+    assert.ok(told.some((line) => line.kind === 'handed' && line.text === '“Hide” goes to the agent: these words are also written in a package the app uses.'));
     assert.equal(got('apps/site/src/Sync.tsx'), 'export const Sync = () => <p><button>Hide</button><button>Close</button></p>;\n');
     assert.deepEqual([(await now('m3')).status, (await now('m3')).direct], ['landed', true]);
     assert.equal(got('apps/site/src/titles.ts'), "export const titles = { columns: 'Fields' };\n");
