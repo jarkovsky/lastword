@@ -320,6 +320,30 @@ test('what is hidden from the eye is decided in one place: hidden, clipped or mo
   await tidy(page);
 });
 
+test('a button is explained whatever its explanation is named', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open('', 'edit', { hidden: true });
+  // A button of its own, named with the characters that end a quoted name in a selector.
+  await page.evaluate(async () => {
+    const { Tips } = await import(`${window.__lastWord.hub}/client/tip.js`);
+    const host = document.createElement('div');
+    host.id = 'tip-probe';
+    host.style.cssText = 'position:fixed;left:240px;top:320px;z-index:2147483647';
+    document.querySelector('main').append(host);
+    const root = host.attachShadow({ mode: 'open' });
+    const button = document.createElement('button');
+    button.textContent = 'Probe';
+    button.setAttribute('data-explain', 'say "this" \\ that');
+    const tips = new Tips(root, (name) => document.createTextNode(`Explained: ${name}`));
+    root.append(button, tips.el);
+  });
+  const { x, y } = await point(page.locator('#tip-probe button'));
+  await page.mouse.move(x, y);
+  const said = await until(() => page.locator('#tip-probe .tip').evaluate((tip) => !tip.hidden && tip.textContent), 'the button to be explained', 5000);
+  assert.equal(said, 'Explained: say "this" \\ that');
+  await page.evaluate(() => document.getElementById('tip-probe').remove());
+  await tidy(page);
+});
+
 test('what is sent is made in the code by the agent, and the page shows it happen', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply', delay: 500, reply: 'The button says it shorter now.' });
   const page = await open();
@@ -430,6 +454,36 @@ test('a message written in the page is answered there, and the agent can be stop
     plan({ mode: 'apply' });
     await tidy(page);
   }
+});
+
+test('the keyboard stays on a button of the wordings card while the editor draws again', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  const lead = page.locator('main .lead');
+  await click(page, lead);
+  await typed(page).waitFor();
+  await click(page, tool(page, 'See variations'));
+  const where = ui(page, '.wordings .where');
+  await until(async () => (await where.textContent().catch(() => '')) === '1 / 4', 'the wordings');
+  /** The label of what has the keyboard in a card of the editor. */
+  const focused = () => page.evaluate(() => [...document.querySelectorAll('last-word-pin')].map((pin) => pin.shadowRoot.activeElement).find(Boolean)?.getAttribute('aria-label') ?? null);
+  // From the field above them, the keyboard goes on to the buttons that step through them.
+  await click(page, ui(page, '.wordings input'));
+  for (let i = 0; i < 4 && (await focused()) !== 'Next (→)'; i++) await page.keyboard.press('Tab');
+  assert.equal(await focused(), 'Next (→)');
+
+  // A change made on another page reaches this one, and the editor draws everything again.
+  const dock = ui(page, '.dock');
+  const before = await dock.textContent();
+  await api('/api/edits', { method: 'POST', body: JSON.stringify({ id: 'elsewhere', kind: 'text', page: '/elsewhere', target: { parent: 'src/App.tsx:1:1', callers: [], tag: 'p' }, before: 'Some words', after: 'Other words', reach: 0, status: 'pending', createdAt: 0, updatedAt: 0 }) });
+  await until(async () => (await dock.textContent()) !== before, 'the editor to draw the change');
+  assert.equal(await focused(), 'Next (→)');
+  // The arrows step through the wordings, and the keyboard stays where it was.
+  await page.keyboard.press('ArrowRight');
+  await until(async () => (await where.textContent()) === '2 / 4', 'the second wording');
+  assert.equal(await focused(), 'Next (→)');
+  await page.keyboard.press('Escape');
+  await tidy(page);
 });
 
 test('other wordings are tried on in the text itself and stepped through with the arrow keys', { skip, timeout: TIMEOUT }, async () => {

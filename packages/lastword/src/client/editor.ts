@@ -1,4 +1,4 @@
-import { type AgentActivity, type ClientConfig, type Edit, type HubState, PAGE_TAG, type VariationRequest } from '../shared/protocol.js';
+import { type AgentActivity, type ClientConfig, type Edit, type HubState, type VariationRequest, aboutPage } from '../shared/protocol.js';
 import { agentWhy } from '../shared/why.js';
 import { HubClient } from './api.js';
 import { ALT, type Child, MOD, button, counter, glyph, grow, h, isMac, keepCaret, line, onEnter, sendButton, solid, tool } from './build.js';
@@ -6,7 +6,9 @@ import { DockPlace } from './dock-place.js';
 import {
   CLONE_ATTR,
   HOST_TAG,
+  MODE_ATTR,
   STAMP_ATTR,
+  STYLE_ATTR,
   blockFor,
   cloneOf,
   directTextNodes,
@@ -24,11 +26,11 @@ import { Peek } from './peek.js';
 import { modelPicker } from './picker.js';
 import { type Pin, Pins } from './pins.js';
 import { type Mode, Rail } from './rail.js';
-import { Session } from './session.js';
+import { Session, UNREACHABLE, inHand } from './session.js';
 import { Spots } from './spots.js';
 import { css, pageCss } from './styles.js';
-import { Tips } from './tip.js';
-import { beforeComposing, cutFrom, keepUnseen, selectAllOf, typeInto } from './unseen.js';
+import { EXPLAIN_ATTR, Tips } from './tip.js';
+import { beforeComposing, cutFrom, keepUnseen, oneLine, selectAllOf, typeInto } from './unseen.js';
 
 declare global {
   interface Window {
@@ -110,9 +112,6 @@ function nameOf(element: Element): string {
   if (/^h[1-6]$/.test(tag)) return 'this heading';
   return NAMES[tag] ?? 'this part';
 }
-
-/** Whether a note is a message about the page, pinned to nothing. */
-const aboutPage = (edit: Edit): boolean => edit.target.tag === PAGE_TAG;
 
 /**
  * Whether what an agent made of a note waits for the person's yes or no. Until they resolve it,
@@ -484,7 +483,7 @@ class Editor {
     this.tagPin.root.append(this.tag);
     this.sheetPin.root.append(this.sheet);
     this.popPin.root.append(this.popover);
-    document.head.append(h('style', { 'data-lw-style': true }, pageCss));
+    document.head.append(h('style', { [STYLE_ATTR]: true }, pageCss));
     this.mount();
 
     onEnter(this.message, () => this.sendMessage());
@@ -655,9 +654,9 @@ class Editor {
   private showCursor(cursor: string | null): void {
     this.cursor = cursor;
     const root = document.documentElement;
-    if (root.getAttribute('data-lw-mode') === cursor) return;
-    if (cursor === null) root.removeAttribute('data-lw-mode');
-    else if (this.session.settledFor(root)) root.setAttribute('data-lw-mode', cursor);
+    if (root.getAttribute(MODE_ATTR) === cursor) return;
+    if (cursor === null) root.removeAttribute(MODE_ATTR);
+    else if (this.session.settledFor(root)) root.setAttribute(MODE_ATTR, cursor);
   }
 
   // ---- Pointing ----
@@ -934,7 +933,7 @@ class Editor {
     // Only the words are pasted, never the styling they came with.
     event.preventDefault();
     event.stopPropagation();
-    const text = (event.clipboardData?.getData('text/plain') ?? '').replace(/\s*\n\s*/g, ' ');
+    const text = oneLine(event.clipboardData?.getData('text/plain') ?? '');
     if (text) typeInto(copy, text);
   }
 
@@ -1248,7 +1247,7 @@ class Editor {
       h(
         'div',
         { class: 'head' },
-        edit.status === 'working' || edit.status === 'applied' ? h('span', { class: 'spinner' }) : glyph(edit.kind === 'note' ? 'note' : 'pencil'),
+        inHand(edit) ? h('span', { class: 'spinner' }) : glyph(edit.kind === 'note' ? 'note' : 'pencil'),
         edit.kind === 'note' ? 'Note' : 'Text',
         h('span', { class: 'state' }, `· ${statusLine(edit, agent)}`),
       ),
@@ -1466,6 +1465,9 @@ class Editor {
     const next = tool('Next (→)', [glyph('right')], () => move(1));
     const useIt = tool('Use this wording (↵)', ['Use this', h('kbd', null, '↵')], () => use(), 'primary');
     const row = h('div', { class: 'row1' });
+    // The buttons that step through the wordings are put in the row once, not again on every render:
+    // a button taken out of the page, if only for a moment, loses the keyboard.
+    const stepping = [previous, where, next, h('span', { class: 'grow' }), useIt];
     const input = h('input', { class: 'field', type: 'text', placeholder: 'Shorter, warmer, more direct…', 'aria-label': 'What the other wordings should be like' });
     const again = h('div', { class: 'do' });
 
@@ -1487,7 +1489,7 @@ class Editor {
         if (node.isConnected) this.session.tryOn(node, index === 0 ? original : list[index - 1]);
         where.textContent = index === 0 ? 'Original' : `${index} / ${list.length}`;
         useIt.disabled = index === 0;
-        row.replaceChildren(previous, where, next, h('span', { class: 'grow' }), useIt);
+        if (row.firstChild !== previous) row.replaceChildren(...stepping);
         return;
       }
       this.session.tryOn(null);
@@ -1544,7 +1546,7 @@ class Editor {
         createdAt: Date.now(),
       };
       show();
-      void this.session.requestVariations(asked).catch(() => this.toast('Could not reach the dev server.'));
+      void this.session.requestVariations(asked).catch(() => this.toast(UNREACHABLE));
     };
     const setCount = (to: number): void => {
       count = wordingsToAsk(to);
@@ -1981,7 +1983,7 @@ class Editor {
             role: 'switch',
             'aria-checked': String(this.live),
             // Explained in the editor's own words, and given the keyboard back when it is drawn again.
-            'data-explain': 'live',
+            [EXPLAIN_ATTR]: 'live',
             'data-line': 'live',
             onclick: () => this.setLive(!this.live),
           },

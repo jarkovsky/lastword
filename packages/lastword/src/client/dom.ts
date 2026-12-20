@@ -27,6 +27,12 @@ export const PEEK_ATTR = 'data-lw-peek';
 export const STAYS_ATTR = 'data-lw-stays';
 /** How data is marked in the markup handed to an agent. */
 export const DATA_TAG = 'lw-data';
+/** Set on the page's root element while a mode is on, to say which pointer the page shows. */
+export const MODE_ATTR = 'data-lw-mode';
+/** Marks the style sheet the editor adds to the page. */
+export const STYLE_ATTR = 'data-lw-style';
+/** Marks the element that shows a picture of how an element looked (`look.ts`). */
+export const LOOK_ATTR = 'data-lw-look';
 
 const SKIPPED_TAGS = new Set([
   'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION', 'IFRAME', 'CANVAS', 'VIDEO', 'AUDIO',
@@ -191,7 +197,7 @@ const levelOf = (heading: Element): number => Number(heading.localName[1]);
  * outranks every heading inside it. A card with its own h3 is placed by the section's h2, not by the
  * h3 of the card before it. `read` gives a heading's words.
  */
-export function contextFor(element: Element, read: (heading: Element) => string = (heading) => heading.textContent ?? ''): string {
+export function contextFor(element: Element, read: (heading: Element) => string): string {
   const inside = [...(element.matches(HEADINGS) ? [element] : []), ...element.querySelectorAll(HEADINGS)];
   const limit = Math.min(7, ...inside.map(levelOf));
   const fits = (heading: Element): boolean => levelOf(heading) < limit && !cloneOf(heading) && !inUi(heading);
@@ -206,7 +212,7 @@ export function contextFor(element: Element, read: (heading: Element) => string 
   return '';
 }
 
-export type RunItem = Text | HTMLElement;
+type RunItem = Text | HTMLElement;
 
 export interface Layout {
   /** The block's elements in order, with `#` for each run of visible text. Words are left out. */
@@ -262,7 +268,7 @@ export function layoutOf(root: Element): Layout {
 }
 
 /** A copy of a block for the person to type into, without anything the editor added to the original. */
-export function copyOf(block: HTMLElement, mark = ''): HTMLElement {
+export function copyOf(block: HTMLElement): HTMLElement {
   const copy = block.cloneNode(true) as HTMLElement;
   for (const nested of [...copy.querySelectorAll(`[${CLONE_ATTR}]`)]) nested.remove();
   for (const hidden of [...copy.querySelectorAll(`[${HIDDEN_ATTR}]`)]) hidden.removeAttribute(HIDDEN_ATTR);
@@ -271,7 +277,7 @@ export function copyOf(block: HTMLElement, mark = ''): HTMLElement {
   copy.removeAttribute('id');
   copy.removeAttribute(PIN_ATTR);
   copy.removeAttribute(HIDDEN_ATTR);
-  copy.setAttribute(CLONE_ATTR, mark);
+  copy.setAttribute(CLONE_ATTR, '');
   return copy;
 }
 
@@ -402,13 +408,6 @@ export function wordsOf(
   };
   visit(root);
   return text;
-}
-
-/** The words inside a piece of markup. */
-export function textOfHtml(html: string): string {
-  const template = document.createElement('template');
-  template.innerHTML = html;
-  return normalize(wordsOf(template.content));
 }
 
 /** Where something sits on screen, hugging its words where it has any. */

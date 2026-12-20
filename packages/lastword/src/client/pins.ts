@@ -33,7 +33,7 @@ const anchorName = (number: number): string => `--lw-pin-${number}`;
 
 export class Pin {
   /** The element the browser moves this pin with, when it does. */
-  anchor: Element | null = null;
+  private anchor: Element | null = null;
   /** Where the pin was last asked to be, as an offset from its anchor's box. */
   private rx = 0;
   private ry = 0;

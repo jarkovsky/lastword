@@ -200,7 +200,12 @@ export function keepUnseen(copy: HTMLElement | null, event: InputEvent): void {
   if (!range || !reaches(copy, range) || !event.cancelable) return;
   event.preventDefault();
   const text = kind.startsWith('insert') ? (event.data ?? event.dataTransfer?.getData('text/plain') ?? '') : '';
-  typeOver(copy, range, text.replace(/\s*\n\s*/g, ' '));
+  typeOver(copy, range, oneLine(text));
+}
+
+/** Words brought in from elsewhere, as one line: a text that is retyped is typed without breaks. */
+export function oneLine(text: string): string {
+  return text.replace(/\s*\n\s*/g, ' ');
 }
 
 /**

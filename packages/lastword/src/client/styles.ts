@@ -1,22 +1,24 @@
+import { CLONE_ATTR, HIDDEN_ATTR, HOST_TAG, LOCKED_ATTR, MODE_ATTR, PEEK_ATTR, PIN_TAG, STAYS_ATTR, VEILED_ATTR } from './dom.js';
+
 /** Styles for the page itself: only what the editor's copies and locks need. */
 export const pageCss = `
-[data-lw-hidden] { display: none !important; }
-[data-lw-veiled] { opacity: 0 !important; transition: none !important; }
-last-word-root[data-lw-peek] > last-word-pin:not([data-lw-stays]) { opacity: 0 !important; transition: none !important; }
-[data-lw-clone][contenteditable="true"] { outline: none !important; cursor: text !important; }
-[data-lw-clone][contenteditable="true"] * { cursor: text !important; }
-[data-lw-locked] {
+[${HIDDEN_ATTR}] { display: none !important; }
+[${VEILED_ATTR}] { opacity: 0 !important; transition: none !important; }
+${HOST_TAG}[${PEEK_ATTR}] > ${PIN_TAG}:not([${STAYS_ATTR}]) { opacity: 0 !important; transition: none !important; }
+[${CLONE_ATTR}][contenteditable="true"] { outline: none !important; cursor: text !important; }
+[${CLONE_ATTR}][contenteditable="true"] * { cursor: text !important; }
+[${LOCKED_ATTR}] {
   background: repeating-linear-gradient(135deg, rgba(128,128,128,.22) 0 4px, rgba(128,128,128,.1) 4px 8px);
   border-radius: 3px;
   cursor: not-allowed !important;
   user-select: none;
   -webkit-user-select: none;
 }
-html[data-lw-mode] a, html[data-lw-mode] button, html[data-lw-mode] [role="button"] { cursor: default; }
-html[data-lw-mode="text"], html[data-lw-mode="text"] * { cursor: text !important; }
-html[data-lw-mode="pick"], html[data-lw-mode="pick"] * { cursor: default !important; }
-html[data-lw-mode="note"], html[data-lw-mode="note"] * { cursor: crosshair !important; }
-html[data-lw-mode="locked"], html[data-lw-mode="locked"] * { cursor: not-allowed !important; }
+html[${MODE_ATTR}] a, html[${MODE_ATTR}] button, html[${MODE_ATTR}] [role="button"] { cursor: default; }
+html[${MODE_ATTR}="text"], html[${MODE_ATTR}="text"] * { cursor: text !important; }
+html[${MODE_ATTR}="pick"], html[${MODE_ATTR}="pick"] * { cursor: default !important; }
+html[${MODE_ATTR}="note"], html[${MODE_ATTR}="note"] * { cursor: crosshair !important; }
+html[${MODE_ATTR}="locked"], html[${MODE_ATTR}="locked"] * { cursor: not-allowed !important; }
 `;
 
 /**
@@ -52,8 +54,8 @@ export const css = `
   color: var(--text);
   -webkit-font-smoothing: antialiased;
 }
-:host(last-word-root) { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; }
-:host(last-word-pin) { position: fixed; left: 0; top: 0; pointer-events: none; }
+:host(${HOST_TAG}) { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; }
+:host(${PIN_TAG}) { position: fixed; left: 0; top: 0; pointer-events: none; }
 * { box-sizing: border-box; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

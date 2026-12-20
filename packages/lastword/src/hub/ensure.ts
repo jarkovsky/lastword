@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TOKEN_HEADER } from '../shared/protocol.js';
 import { projectId } from './id.js';
 
 /** How to reach a running hub. Written to `.lastword/hub.json` in the project. */
@@ -54,7 +55,7 @@ export async function dependOn(hub: Pick<HubInfo, 'port' | 'token'>, pid: number
   try {
     const response = await fetch(`${hubUrl(hub)}/api/parent`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-lastword-token': hub.token },
+      headers: { 'content-type': 'application/json', [TOKEN_HEADER]: hub.token },
       body: JSON.stringify({ pid }),
       signal: AbortSignal.timeout(800),
     });

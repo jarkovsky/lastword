@@ -19,7 +19,7 @@ module.exports = function lastWordLoader(this: LoaderContext, source: string, in
   const resourcePath = this.resourcePath;
 
   (async () => {
-    const [{ stampSource }, { loaderSnippet, loaderExpression }, { hubFile, readHubFile }, path] = await Promise.all([
+    const [{ stampSource }, { loaderExpression }, { hubFile }, path] = await Promise.all([
       import('./core/stamp.js'),
       import('./inject.js'),
       import('./hub/ensure.js'),
@@ -31,11 +31,9 @@ module.exports = function lastWordLoader(this: LoaderContext, source: string, in
     const bodyInsert = ROOT_LAYOUT.test(file)
       ? (): string | null => {
           // Next.js keeps compiled files between runs, and the hub may come back on
-          // another port. So the layout reads the hub's address each time it renders;
-          // the address known now is only what it falls back to. With no hub yet,
-          // the layout finds it when it renders.
-          const known = readHubFile(root);
-          return `<script dangerouslySetInnerHTML={{ __html: ${loaderExpression(hubFile(root), known ? loaderSnippet(known) : '')} }} />`;
+          // another port with another token. So nothing of this run is written here:
+          // the layout reads the hub's address each time it renders.
+          return `<script dangerouslySetInnerHTML={{ __html: ${loaderExpression(hubFile(root))} }} />`;
         }
       : undefined;
 

@@ -45,6 +45,9 @@ export type EditKind = 'text' | 'block' | 'note';
 /** The tag of a note that is not pinned to anything: a message about the page. */
 export const PAGE_TAG = 'page';
 
+/** Whether a note is a message about the page, pinned to nothing. */
+export const aboutPage = (edit: Pick<Edit, 'target'>): boolean => edit.target.tag === PAGE_TAG;
+
 /**
  * Where an edit stands. The hub moves it from one to the next: `Store` in `hub/store.ts` says how.
  * - `pending`: made on the page, not sent.
@@ -268,6 +271,9 @@ export interface EditResult {
   status: 'applied' | 'failed';
   note?: string;
 }
+
+/** The header every caller of the hub names its token in. */
+export const TOKEN_HEADER = 'x-lastword-token';
 
 /** What the page loader puts on `window.__lastWord`. */
 export interface ClientConfig {

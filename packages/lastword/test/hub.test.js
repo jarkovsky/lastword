@@ -190,7 +190,8 @@ test('an agent that asks again gets back what it took and never reported; anothe
 
 test('a waiting agent is woken by a send', async () => {
   const waiting = call('GET', '/agent/work?agent=t&wait=5');
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  // The agent waits once its request has reached the hub.
+  for (let tries = 0; tries < 100 && !(await hubState()).agent.waiting; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal((await hubState()).agent.waiting, true);
   await call('POST', '/api/edits', edit('d1', 'Old words', 'Fresh words'));
   const started = Date.now();
@@ -273,10 +274,46 @@ test('a picture of how a note\'s element looked is kept beside the note, and goe
   await call('DELETE', '/api/edits/look-text');
 });
 
+test('a note that is reverted takes its picture with it', async () => {
+  const project = writeFiles(folder('hub-revert-look'), { 'src/App.tsx': 'export function App() {\n  return <h1>Old words</h1>;\n}\n' });
+  const own = await startHub(project);
+  try {
+    const ask = talkTo(own);
+    const file = join(project, '.lastword/looks/gone-note.json');
+    await ask('POST', '/api/edits', { ...edit('gone-note', '', ''), kind: 'note', note: 'Make this stand out' });
+    await ask('PUT', '/api/edits/gone-note/look', { html: '<h1>Old words</h1>', width: 320, height: 48, mark: 'm' });
+    await ask('POST', '/api/send', { ids: ['gone-note'] });
+    await ask('GET', '/agent/work?agent=t&wait=0');
+    await ask('POST', '/agent/results?agent=t', { results: [{ id: 'gone-note', status: 'applied' }] });
+    assert.equal(existsSync(file), true);
+
+    const reverse = await ask('POST', '/api/revert', { id: 'gone-note', newId: 'gone-note-back' });
+    assert.equal(reverse.reverts, 'gone-note');
+    // The note is gone, and so is what was kept beside it.
+    assert.equal(existsSync(file), false);
+  } finally {
+    await own.close();
+  }
+});
+
 test('edits are kept on disk', async () => {
-  hub.store.save();
-  const saved = JSON.parse(readFileSync(join(root, '.lastword/state.json'), 'utf8'));
-  assert.ok(saved.edits.length >= 3);
+  const project = writeFiles(folder('hub-disk'), { 'src/App.tsx': 'export function App() {\n  return <h1>Old words</h1>;\n}\n' });
+  const first = await startHub(project);
+  const page = talkTo(first);
+  await page('POST', '/api/edits', edit('k1', 'Old words', 'New words'));
+  await page('POST', '/api/edits', { ...edit('k2', '', ''), kind: 'note', note: 'Make this stand out' });
+  await page('POST', '/api/send', { ids: ['k2'] });
+  const kept = (await page('GET', '/api/state')).edits;
+  assert.deepEqual(kept.map((e) => [e.id, e.status]), [['k1', 'pending'], ['k2', 'sent']]);
+  await first.close();
+
+  // A dev server started again reads them back as they were.
+  const second = await startHub(project);
+  try {
+    assert.deepEqual((await talkTo(second)('GET', '/api/state')).edits, kept);
+  } finally {
+    await second.close();
+  }
 });
 
 test('a place in the code is opened in the person\'s editor, and only inside the project', async () => {

@@ -1,5 +1,5 @@
 import type { Look } from '../shared/protocol.js';
-import { CLONE_ATTR, HOST_TAG, inUi } from './dom.js';
+import { CLONE_ATTR, HOST_TAG, LOOK_ATTR, inUi } from './dom.js';
 
 /**
  * A picture of an element: a copy of it that looks the same with nothing of
@@ -267,7 +267,7 @@ export function groundOf(element: Element): string {
 export function lookElement(look: Look): HTMLElement {
   const holder = document.createElement('div');
   // A picture, not a part of the page: nothing in it is read out or reached.
-  holder.setAttribute('data-lw-look', '');
+  holder.setAttribute(LOOK_ATTR, '');
   holder.setAttribute('aria-hidden', 'true');
   // Nothing of the editor's own styles reaches the picture, and nothing is handed down to it.
   holder.style.cssText = `all:initial;display:block;width:${look.width}px;height:${look.height}px;pointer-events:none;`;

@@ -13,6 +13,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { ErrorCode, ListResourcesResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { startHub } from '../dist/hub/server.js';
 import { CHANNEL_INSTRUCTIONS, CHANNEL_MESSAGE, INSTRUCTIONS } from '../dist/mcp/guide.js';
+import { Hubs } from '../dist/mcp/hubs.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 let hub;
@@ -419,5 +420,18 @@ test('on the wire: one message a line, whatever else is sent', async () => {
     const ended = new Promise((resolve) => bridge.once('exit', resolve));
     bridge.stdin.end();
     assert.equal(await ended, 0);
+  }
+});
+
+test('two looks for dev servers at once share one, and open one link to a hub', async () => {
+  // The bridge looks on a timer and whenever the agent waits; both can come at once.
+  const hubs = new Hubs(root);
+  try {
+    const [first, second] = await Promise.all([hubs.discover(), hubs.discover()]);
+    assert.equal(first.length, 1);
+    // A second link to the same hub would replace the first in the list and leave its stream open.
+    assert.equal(second[0], first[0]);
+  } finally {
+    await hubs.close();
   }
 });

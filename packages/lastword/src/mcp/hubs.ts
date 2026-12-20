@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { type HubInfo, hubAnswers, hubUrl, readHubFile } from '../hub/ensure.js';
-import type { AgentWork, EditResult } from '../shared/protocol.js';
+import { type AgentWork, type EditResult, TOKEN_HEADER } from '../shared/protocol.js';
 
 const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'target']);
 const MAX_DEPTH = 4;
@@ -13,7 +13,7 @@ const FOLDERS_TTL_MS = 30_000;
  * Folders that could be the root of a dev server: the starting folder, the
  * folders above it, and every folder below it that has a package.json.
  */
-export function candidateRoots(start: string): string[] {
+function candidateRoots(start: string): string[] {
   const found = new Set<string>([start]);
   for (let dir = dirname(start), steps = 0; steps < 6 && dir !== dirname(dir); dir = dirname(dir), steps++) found.add(dir);
 
@@ -60,7 +60,7 @@ export class HubLink {
   private async listen(): Promise<void> {
     try {
       const response = await fetch(`${this.base}/agent/events?agent=${this.agent}${this.wakes ? '&wakes=1' : ''}`, {
-        headers: { 'x-lastword-token': this.info.token },
+        headers: { [TOKEN_HEADER]: this.info.token },
         signal: this.stop.signal,
       });
       if (!response.ok || !response.body) throw new Error(`status ${response.status}`);
@@ -96,7 +96,7 @@ export class HubLink {
   private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
     const response = await fetch(`${this.base}${path}${path.includes('?') ? '&' : '?'}agent=${this.agent}`, {
       method,
-      headers: { 'x-lastword-token': this.info.token, 'content-type': 'application/json' },
+      headers: { [TOKEN_HEADER]: this.info.token, 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(10_000),
     });
@@ -143,6 +143,7 @@ export class Hubs {
   private folders: string[] = [];
   private foldersAt = 0;
   private listeners = new Set<() => void>();
+  private looking: Promise<HubLink[]> | null = null;
 
   constructor(
     readonly root: string,
@@ -153,8 +154,19 @@ export class Hubs {
     return [...this.links.values()].filter((link) => link.alive);
   }
 
-  /** Looks for dev servers that started or stopped since the last call. */
-  async discover(): Promise<HubLink[]> {
+  /**
+   * Looks for dev servers that started or stopped since the last call. A call that
+   * comes while a look is under way shares it: two looks at once would each open a
+   * link to a new hub, and the one replaced would keep its stream open.
+   */
+  discover(): Promise<HubLink[]> {
+    this.looking ??= this.look().finally(() => {
+      this.looking = null;
+    });
+    return this.looking;
+  }
+
+  private async look(): Promise<HubLink[]> {
     const now = Date.now();
     if (now - this.foldersAt > FOLDERS_TTL_MS) {
       this.folders = candidateRoots(this.root);

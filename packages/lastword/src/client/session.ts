@@ -1,4 +1,4 @@
-import { type Edit, type EditTarget, type HubState, type Look, PAGE_TAG, type Resolution, type VariationRequest } from '../shared/protocol.js';
+import { type Edit, type EditTarget, type HubState, type Look, PAGE_TAG, type Resolution, type VariationRequest, aboutPage } from '../shared/protocol.js';
 import type { HubClient } from './api.js';
 import {
   CLONE_ATTR,
@@ -68,12 +68,15 @@ export interface SessionHooks {
   notify(message: string): void;
 }
 
+/** What a person is told when a request to the hub got no answer. */
+export const UNREACHABLE = 'Could not reach the dev server.';
+
 /** Statuses in which an edit can still be retyped or thrown away without asking the agent. */
 const REPLACEABLE = new Set<Edit['status']>(['pending', 'sent', 'failed', 'mismatch']);
 /** Statuses in which the page shows an edit by writing it in itself, since the framework does not show it yet. */
 const SHOWN = new Set<Edit['status']>(['pending', 'sent', 'working', 'applied']);
 /** Whether an agent has an edit in hand: what it touches cannot be retyped until the agent is done. */
-const inHand = (edit: Edit): boolean => edit.status === 'working' || edit.status === 'applied';
+export const inHand = (edit: Edit): boolean => edit.status === 'working' || edit.status === 'applied';
 /** Whether an edit did not work out. Retyping its text starts it over. */
 const gaveUp = (edit: Edit): boolean => edit.status === 'failed' || edit.status === 'mismatch';
 /**
@@ -305,16 +308,10 @@ export class Session {
   }
 
   /** The text the framework last rendered into a node, whatever the page shows now. */
-  truthOf(node: Text): string {
+  private truthOf(node: Text): string {
     const tried = this.trial.get(node);
     if (tried !== undefined && !this.overrides.has(node)) return tried;
     return this.overrides.get(node)?.truth ?? node.data;
-  }
-
-  /** The edit a text node is showing, if any. */
-  editOn(node: Text): Edit | undefined {
-    const override = this.overrides.get(node);
-    return override ? this.edit(override.editId) : undefined;
   }
 
   /** An edit the agent has in hand that touches a block. Such a block cannot be edited until the agent is done. */
@@ -417,7 +414,7 @@ export class Session {
   anchors(edit: Edit): (HTMLElement | Text)[] {
     if (edit.page !== this.page) return [];
     // A message about the page is pinned to nothing.
-    if (edit.target.tag === PAGE_TAG) return [];
+    if (aboutPage(edit)) return [];
     const preview = this.previews.get(edit.id);
     if (preview?.clone.isConnected) return [preview.clone];
     if (edit.kind === 'text') {
@@ -832,7 +829,7 @@ export class Session {
       );
       this.hooks.notify(`${result.detail} ${copied ? `Copied ${short} instead.` : `It is at ${short}.`}`);
     } catch {
-      this.hooks.notify('Could not reach the dev server.');
+      this.hooks.notify(UNREACHABLE);
     }
   }
 
@@ -1013,7 +1010,7 @@ export class Session {
    * What the agent makes of it cannot be shown beforehand, so this is what "before" will mean.
    */
   private picture(edit: Edit): void {
-    if (edit.kind !== 'note' || edit.page !== this.page || edit.target.tag === PAGE_TAG) return;
+    if (edit.kind !== 'note' || edit.page !== this.page || aboutPage(edit)) return;
     // A note that was answered has its picture: "before" stays what was there before the first answer.
     if (edit.thread?.length) return;
     // Found by what it reads now, not by where an earlier picture had it.
@@ -1040,7 +1037,7 @@ export class Session {
    * loaded since, or another tab, asks the hub for it once, and the editor is told when it is there.
    */
   private lookOf(edit: Edit): Look | null {
-    if (edit.kind !== 'note' || edit.status === 'pending' || edit.page !== this.page || edit.target.tag === PAGE_TAG) return null;
+    if (edit.kind !== 'note' || edit.status === 'pending' || edit.page !== this.page || aboutPage(edit)) return null;
     if (!this.looks.has(edit.id)) {
       this.looks.set(edit.id, null);
       void this.api.look(edit.id).then((look) => {
@@ -1123,12 +1120,12 @@ export class Session {
   }
 
   stopAgent(): void {
-    void this.api.stopAgent().catch(() => this.hooks.notify('Could not reach the dev server.'));
+    void this.api.stopAgent().catch(() => this.hooks.notify(UNREACHABLE));
   }
 
   /** Picks the model the dev server's Claude Code is asked for, how hard it thinks, or both. */
   setAgent(choice: { model?: string; effort?: string }): void {
-    void this.api.setAgent(choice).catch(() => this.hooks.notify('Could not reach the dev server.'));
+    void this.api.setAgent(choice).catch(() => this.hooks.notify(UNREACHABLE));
   }
 
   // ---- Keeping the page in step ----
@@ -1300,7 +1297,7 @@ export class Session {
    * Brings the page in line with the edits: shows the unfinished ones, removes
    * what is finished or gone, and reports what the page shows for the ones an agent has applied.
    */
-  reconcile(): void {
+  private reconcile(): void {
     if (this.active) return;
     if (this.behind.size && this.catchUp()) return;
     const known = new Set(this.state.edits.map((edit) => edit.id));

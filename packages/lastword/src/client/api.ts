@@ -1,4 +1,4 @@
-import type { ClientConfig, Edit, HubState, Look, OpenResult, ResolveQuery, Resolution, VariationRequest } from '../shared/protocol.js';
+import { type ClientConfig, type Edit, type HubState, type Look, type OpenResult, type ResolveQuery, type Resolution, TOKEN_HEADER, type VariationRequest } from '../shared/protocol.js';
 
 const editPath = (id: string): string => `/api/edits/${encodeURIComponent(id)}`;
 
@@ -10,7 +10,7 @@ export class HubClient {
     const response = await fetch(this.config.hub + path, {
       method,
       headers: {
-        'x-lastword-token': this.config.token,
+        [TOKEN_HEADER]: this.config.token,
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),

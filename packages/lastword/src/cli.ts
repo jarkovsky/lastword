@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import type { HubState } from './shared/protocol.js';
+import { type HubState, TOKEN_HEADER } from './shared/protocol.js';
 import { packageVersion } from './version.js';
 
 const HELP = `lastword: edit the copy on your running page and hand the changes to your coding agent.
@@ -200,7 +200,7 @@ async function status(): Promise<void> {
     return;
   }
   for (const link of links) {
-    const response = await fetch(`${link.base}/api/state`, { headers: { 'x-lastword-token': link.info.token } });
+    const response = await fetch(`${link.base}/api/state`, { headers: { [TOKEN_HEADER]: link.info.token } });
     const state = (await response.json()) as HubState;
     const counts = new Map<string, number>();
     for (const edit of state.edits) counts.set(edit.status, (counts.get(edit.status) ?? 0) + 1);

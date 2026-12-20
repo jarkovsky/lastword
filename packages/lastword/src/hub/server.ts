@@ -3,7 +3,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Edit, EditResult, Look, ResolveQuery, VariationRequest } from '../shared/protocol.js';
+import { type Edit, type EditResult, type Look, type ResolveQuery, TOKEN_HEADER, type VariationRequest } from '../shared/protocol.js';
 import { projectId } from './id.js';
 import { openInEditor } from './open.js';
 import { Runner, type RunnerOptions } from './runner.js';
@@ -67,7 +67,7 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
   });
 
   const authorized = (request: IncomingMessage, url: URL): boolean => {
-    const given = request.headers['x-lastword-token'] ?? url.searchParams.get('token') ?? '';
+    const given = request.headers[TOKEN_HEADER] ?? url.searchParams.get('token') ?? '';
     const a = Buffer.from(String(given));
     const b = Buffer.from(token);
     return a.length === b.length && timingSafeEqual(a, b);
@@ -86,7 +86,7 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     if (origin) {
       response.setHeader('Access-Control-Allow-Origin', origin);
       response.setHeader('Vary', 'Origin');
-      response.setHeader('Access-Control-Allow-Headers', 'content-type, x-lastword-token');
+      response.setHeader('Access-Control-Allow-Headers', `content-type, ${TOKEN_HEADER}`);
       response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
       response.setHeader('Access-Control-Max-Age', '600');
     }

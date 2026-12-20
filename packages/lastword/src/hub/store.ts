@@ -265,12 +265,14 @@ export class Store extends EventEmitter {
     if (this.dropEdit(id)) this.changed();
   }
 
-  /** Drops an edit, and the picture kept with it. */
+  /** Drops an edit, and everything kept with it: its picture first of all. Every edit that goes, goes through here. */
   private dropEdit(id: string): boolean {
     const file = this.lookFile(id);
     if (file) rmSync(file, { force: true });
     this.made.delete(id);
     this.answered.delete(id);
+    this.countsAtSend.delete(id);
+    this.taken.delete(id);
     return this.edits.delete(id);
   }
 
@@ -614,7 +616,7 @@ export class Store extends EventEmitter {
       createdAt: now,
       updatedAt: now,
     };
-    this.edits.delete(id);
+    this.dropEdit(id);
     this.edits.set(reverse.id, reverse);
     // The page's stamps the reverse keeps are those of the edit it puts back: they last named the code when
     // that one was made, or, for a text Last Word wrote itself into a place it followed the code to, when it
@@ -765,7 +767,7 @@ export class Store extends EventEmitter {
       if (edit?.status !== 'working') continue;
       this.countsAtSend.delete(item);
       if (isPageMessage(edit)) {
-        this.edits.delete(item);
+        this.dropEdit(item);
         continue;
       }
       this.backOff(edit);
@@ -841,8 +843,7 @@ export class Store extends EventEmitter {
         // A message about the page lives on in the conversation, not in the list of changes.
         if (result.status === 'failed') this.log('failed', result.note || 'The agent could not do that.');
         else if (result.note) this.log('say', result.note);
-        this.edits.delete(edit.id);
-        this.countsAtSend.delete(edit.id);
+        this.dropEdit(edit.id);
         return { id: edit.id, status: result.status === 'failed' ? ('failed' as const) : ('landed' as const) };
       }
       edit.result = result.note;

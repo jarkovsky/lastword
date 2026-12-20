@@ -14,7 +14,7 @@ const MAX_EARLIER = 12;
 const MAX_TURN = 600;
 
 /** A path inside a dev server's project, as seen from the agent's folder. */
-export function pathFrom(base: string, hubRoot: string, file: string): string {
+function pathFrom(base: string, hubRoot: string, file: string): string {
   const absolute = isAbsolute(file) ? file : join(hubRoot, file);
   const fromBase = relative(base, absolute);
   if (!fromBase || fromBase.startsWith('..') || isAbsolute(fromBase)) return absolute;

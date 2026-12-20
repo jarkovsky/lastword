@@ -89,9 +89,19 @@ test('the editor waits behind one small button, and comes and goes with a click 
 test('a browser that a program drives gets no editor unless it asks for one', { skip, timeout: TIMEOUT }, async () => {
   // As an end-to-end test of the app itself would open it.
   const page = await open('', 'off', { asked: false });
+  // The editor's code has run, and has made its choice: an editor it starts is there in the same turn.
+  assert.equal(await page.evaluate(() => window.__lastWordLoaded), true);
   assert.equal(await page.locator('last-word-root').count(), 0);
+  // The keys that call it reach the page, and whatever would answer them has had its turn.
+  await page.evaluate(() => {
+    window.heard = [];
+    window.addEventListener('keyup', (event) => window.heard.push(event.code), true);
+  });
   await page.keyboard.press('Alt+L');
   await page.keyboard.press('Alt+E');
+  await page.waitForFunction(() => window.heard.includes('KeyL') && window.heard.includes('KeyE'));
+  await page.waitForLoadState('networkidle');
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await page.locator('last-word-root').count(), 0);
   // The page is the app's own: a link is followed.
   await page.locator('nav a[href="#activity"]').click();
@@ -495,7 +505,7 @@ test('one button picks the model and the effort, and they are what Claude Code i
     await until(async () => (await own()).model === 'opus', 'the model picked with the keyboard');
     await until(async () => (await focused()) === 'model:opus', 'the keyboard to stay on that line');
     await page.keyboard.press('ArrowRight');
-    assert.equal(await focused(), 'effort:high');
+    await until(async () => (await focused()) === 'effort:high', 'the keyboard to move to the picked effort');
     await page.keyboard.press('Enter');
     await until(async () => (await own()).effort === 'high', 'the effort picked with the keyboard');
     await page.keyboard.press('Escape');

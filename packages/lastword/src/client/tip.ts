@@ -10,6 +10,8 @@
  * a click or the focus, so pointing at a button never takes the keyboard from text being typed.
  */
 
+import { escapeAttribute } from './dom.js';
+
 export const EXPLAIN_ATTR = 'data-explain';
 /** How long the pointer rests on a button before it is explained. */
 const WAIT_MS = 350;
@@ -100,7 +102,7 @@ export class Tips {
 
   /** Puts what is said now next to the button that asks for it: above it, or below when there is no room. */
   private draw(): void {
-    const button = this.name ? this.root.querySelector<HTMLElement>(`[${EXPLAIN_ATTR}="${this.name}"]`) : null;
+    const button = this.name ? this.root.querySelector<HTMLElement>(`[${EXPLAIN_ATTR}="${escapeAttribute(this.name)}"]`) : null;
     const said = button && button.getClientRects().length ? this.explain(this.name ?? '') : null;
     if (!button || !said) {
       this.hide();
