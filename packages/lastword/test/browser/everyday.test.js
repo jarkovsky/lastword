@@ -269,6 +269,30 @@ test('a retyped text is written into the code at once, with no agent, and its ma
   await tidy(page);
 });
 
+test('a text beside a label only a screen reader hears is retyped whole and written into the code, with the label kept', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  const runsBefore = lines('claude.jsonl').length;
+  const line = page.locator('.hero .trial');
+  // Every word that is seen is selected and typed over: the label for screen readers is not among them.
+  // At the start of the line, where its words are.
+  await click(page, line, 0.1);
+  await typed(page).waitFor();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('Free for a month, then $12.');
+  await page.keyboard.press('Enter');
+  await recorded();
+  await page.keyboard.press('ControlOrMeta+Enter');
+  const landed = await until(async () => {
+    const [edit] = await edits();
+    return edit.status === 'landed' && edit.confirmedBy === 'page' ? edit : null;
+  }, 'the page to show what was written');
+  assert.equal(landed.direct, true);
+  assert.match(read(app), /<span className="sr-only">Pricing: <\/span>\s*Free for a month, then \$12\.\s*<\/p>/);
+  assert.equal(await line.textContent(), 'Pricing: Free for a month, then $12.');
+  assert.equal(lines('claude.jsonl').length, runsBefore, 'Claude Code was not started');
+  await tidy(page);
+});
+
 test('a text that comes from a data file is written there, and only what needs thought goes to the agent', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply' });
   const page = await open();

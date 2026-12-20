@@ -238,8 +238,10 @@ button.field:hover { border-color: var(--faint); }
 .dock > .head { display: flex; align-items: center; gap: 2px; min-height: 30px; padding: 0 0 0 2px; }
 .agent, .changes { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 8px; color: var(--muted); font-size: 12.5px; font-weight: 500; white-space: nowrap; min-width: 0; }
 /* Where the changes stand is what the line is for: the agent's words give way first. */
-.agent { flex: 0 100 auto; max-width: 190px; min-width: 28px; gap: 7px; }
-.changes { flex: 0 1 auto; overflow: hidden; }
+.agent { flex: none; min-width: 28px; gap: 7px; }
+.changes { flex: none; }
+.dock > .head.tight .agent { flex: 0 100 auto; }
+.dock > .head.tight .changes { flex: 0 1 auto; overflow: hidden; }
 .changes .count { overflow: hidden; text-overflow: ellipsis; }
 .changes .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
 .changes svg { width: 13px; height: 13px; flex: none; }

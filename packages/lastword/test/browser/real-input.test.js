@@ -134,6 +134,170 @@ test('only the words can be changed: no formatting, no new line, and a text cann
   await tidy(page);
 });
 
+/**
+ * Selects the words of the demo's lines that hold a label for screen readers in every way a person can, types over
+ * them, and checks that the label is still there, in its place, and that what was made is a change of the words seen.
+ */
+async function keepsHiddenWords(page) {
+  // A label for screen readers, and then the words that are seen.
+  const line = page.locator('.hero .trial');
+  const SEEN = 'Free for 30 days, then $12 a month per seat.';
+  assert.equal(await line.textContent(), `Pricing: ${SEEN}`);
+  const label = (of = line) => of.evaluate((element) => [...element.children].map((child) => [child.className, child.textContent]));
+  const reads = async (of, text, what) => until(async () => (await of.textContent()) === text, what);
+  /** Where the words that are seen lie in the copy. */
+  const words = () =>
+    typed(page).evaluate((clone) => {
+      const range = document.createRange();
+      range.selectNodeContents([...clone.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.data.trim()));
+      return range.getBoundingClientRect().toJSON();
+    });
+  const begin = async (of, fx) => {
+    await click(page, of, fx);
+    await typed(page).waitFor();
+  };
+  const ways = {
+    'select all': async () => page.keyboard.press('ControlOrMeta+A'),
+    'a triple click': async () => {
+      const at = await words();
+      await page.mouse.click(at.left + 30, at.top + at.height / 2, { clickCount: 3 });
+    },
+    'dragging from the end to past the start': async () => {
+      const at = await words();
+      await page.mouse.move(at.right - 1, at.top + at.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(at.left + 40, at.top + at.height / 2, { steps: 4 });
+      await page.mouse.move(at.left - 90, at.top - 6, { steps: 4 });
+      await page.mouse.up();
+    },
+    'Shift and the arrow keys': async () => {
+      const at = await words();
+      await page.mouse.click(at.right - 1, at.top + at.height / 2);
+      for (let i = 0; i < SEEN.length + 12; i++) await page.keyboard.press('Shift+ArrowLeft');
+    },
+  };
+  for (const [way, select] of Object.entries(ways)) {
+    await begin(line, 0.3);
+    await select();
+    await page.keyboard.type('Free for a month.');
+    await page.keyboard.press('Enter');
+    // A change of the words that are seen, as if the label were not there.
+    const [edit] = await recorded();
+    assert.equal(edit.kind, 'text', way);
+    assert.equal(edit.before, SEEN, way);
+    assert.equal(edit.after, 'Free for a month.', way);
+    assert.equal(await line.textContent(), 'Pricing: Free for a month.', way);
+    assert.deepEqual(await label(), [['sr-only', 'Pricing: ']], way);
+    await discardEdits();
+    await reads(line, `Pricing: ${SEEN}`, `the line to read as before after ${way}`);
+  }
+
+  // Backspace at the start of the words that are seen has nothing before it to take.
+  await begin(line, 0.3);
+  const start = await words();
+  await page.mouse.click(start.left + 1, start.top + start.height / 2);
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Backspace');
+  await page.keyboard.type('Now ');
+  await page.keyboard.press('Enter');
+  const [edit] = await recorded();
+  assert.equal(edit.kind, 'text');
+  assert.equal(edit.after, `Now ${SEEN}`);
+  assert.equal(await line.textContent(), `Pricing: Now ${SEEN}`);
+  await discardEdits();
+  await reads(line, `Pricing: ${SEEN}`, 'the line to read as before');
+
+  // Taking every word that is seen out is not a change, as with any other text.
+  await begin(line, 0.3);
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Enter');
+  await ui(page, '.toast:has-text("Nothing was changed")').waitFor();
+  assert.equal((await edits()).length, 0);
+  assert.equal(await line.textContent(), `Pricing: ${SEEN}`);
+
+  // A link that says more to a screen reader at its end. What is cut is what is seen, and a word put together
+  // from several keys, as in Japanese, goes in its place.
+  const link = page.locator('.card .card-link').first();
+  assert.equal(await link.textContent(), 'Learn more about seamless invoicing');
+  await begin(link, 0.15);
+  let at = await words();
+  await page.mouse.click(at.left + 10, at.top + at.height / 2, { clickCount: 3 });
+  await page.keyboard.press('ControlOrMeta+X');
+  await page.keyboard.type('Read on');
+  at = await words();
+  await page.mouse.click(at.left + 10, at.top + at.height / 2, { clickCount: 3 });
+  const ime = await page.context().newCDPSession(page);
+  await ime.send('Input.imeSetComposition', { text: 'も', selectionStart: 1, selectionEnd: 1 });
+  await ime.send('Input.imeSetComposition', { text: 'もっと', selectionStart: 3, selectionEnd: 3 });
+  await ime.send('Input.insertText', { text: 'もっと見る' });
+  await page.keyboard.press('Enter');
+  const [linked] = await recorded();
+  assert.equal(linked.kind, 'text');
+  assert.equal(linked.before, 'Learn more');
+  assert.equal(linked.after, 'もっと見る');
+  assert.equal(await link.textContent(), 'もっと見る about seamless invoicing');
+  assert.deepEqual(await label(link), [['sr-only', ' about seamless invoicing']]);
+  await discardEdits();
+  await reads(link, 'Learn more about seamless invoicing', 'the link to read as before');
+}
+
+test('words hidden from the eye are kept, however the words around them are selected and typed over', { skip, timeout: TIMEOUT * 2 }, async () => {
+  const page = await open();
+  // The usual class for screen readers: clipped to a pixel, out of the flow of the text.
+  await keepsHiddenWords(page);
+  await tidy(page);
+});
+
+test('words hidden from the eye that keep their room in the text are kept as well', { skip, timeout: TIMEOUT * 2 }, async () => {
+  const page = await open();
+  // Clipped away where they stand, so that a gap the size of the words is left.
+  await page.addStyleTag({ content: '.sr-only { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; clip-path: inset(50%); }' });
+  const gap = await page.locator('.hero .trial .sr-only').evaluate((label) => label.getBoundingClientRect().width);
+  assert.ok(gap > 20, 'the label keeps its room');
+  await keepsHiddenWords(page);
+  await tidy(page);
+});
+
+test('what is hidden from the eye is decided in one place: hidden, clipped or moved away, but not faint, small or hidden from a screen reader', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open('', 'off');
+  const found = await page.evaluate(async () => {
+    const { hiddenFromEye } = await import(`${window.__lastWord.hub}/client/unseen.js`);
+    const cases = {
+      hidden: [
+        '<span class="sr-only">screen readers only</span>',
+        '<span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(1px,1px,1px,1px)">an older way</span>',
+        '<span style="clip-path:inset(50%)">clipped where it stands</span>',
+        '<span style="position:absolute;left:-9999px">far to the left</span>',
+        '<span style="visibility:hidden">invisible</span>',
+        '<span style="display:none">not displayed</span>',
+        '<span style="display:inline-block;width:0;height:0;overflow:hidden">no size</span>',
+      ],
+      seen: [
+        '<span style="color:#f2f2f2">faint</span>',
+        '<span style="font-size:7px">small</span>',
+        '<span aria-hidden="true">hidden from a screen reader</span>',
+        '<span style="opacity:0">faded out</span>',
+        '<span style="visibility:hidden"><b style="visibility:visible">shown again</b></span>',
+        '<span style="position:absolute;left:20px;top:20px">placed</span>',
+      ],
+    };
+    const box = document.createElement('div');
+    document.querySelector('main').append(box);
+    const result = {};
+    for (const [kind, list] of Object.entries(cases)) {
+      result[kind] = list.map((html) => {
+        box.innerHTML = html;
+        return [box.textContent, hiddenFromEye(box.firstElementChild)];
+      });
+    }
+    box.remove();
+    return result;
+  });
+  for (const [words, hidden] of found.hidden) assert.equal(hidden, true, words);
+  for (const [words, hidden] of found.seen) assert.equal(hidden, false, words);
+  await tidy(page);
+});
+
 test('what is sent is made in the code by the agent, and the page shows it happen', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply', delay: 500, reply: 'The button says it shorter now.' });
   const page = await open();
@@ -231,6 +395,9 @@ test('a message written in the page is answered there, and the agent can be stop
     await page.keyboard.press('Enter');
     const stop = ui(page, '.dock .btn:has-text("Stop")');
     await stop.waitFor();
+    // While it works, the head of the card says so without cutting a word.
+    await until(async () => (await ui(page, '.dock > .head .agent').getAttribute('title')).startsWith('Reading src/App.tsx'), 'the agent to read a file');
+    assert.deepEqual(await cutInHead(page), []);
     await click(page, stop);
     await until(async () => (await ui(page, '.feed .line').last().getAttribute('class')).includes('stopped'), 'the conversation to say it was stopped');
     await until(async () => !(await api('/api/state')).agent.own.running, 'the run to stop');
@@ -965,16 +1132,234 @@ test('a card goes beside a text that fills its line, under one that does not, an
   await tidy(page);
 });
 
+test("a card low in the window keeps clear of the agent's card, in each of its three places", { skip, timeout: TIMEOUT * 2 }, async () => {
+  const page = await open();
+  const box = (locator) => locator.evaluate((element) => element.getBoundingClientRect().toJSON());
+  const apart = (one, other) => one.bottom <= other.top || one.top >= other.bottom || one.right <= other.left || one.left >= other.right;
+  /** Where a part is once it has stopped moving. */
+  const still = (locator, what) =>
+    until(async () => {
+      const one = await box(locator);
+      await page.waitForTimeout(150);
+      const two = await box(locator);
+      return two.width > 0 && JSON.stringify(one) === JSON.stringify(two) ? two : null;
+    }, what);
+  const hints = page.locator('.stat-hint');
+  // For each place of the agent's card, a text whose card would lie on it, left where it went before: one
+  // across the page and one in the second column, whose cards go under them for want of room on their right,
+  // and one in the first column, whose card goes next to it. A note's box is next to the words it is about.
+  const cases = [
+    { spot: 'left', text: page.locator('.activity h2'), under: true },
+    { spot: 'middle', text: hints.nth(0) },
+    { spot: 'right', text: hints.nth(1), under: true },
+    { spot: 'right', text: hints.nth(0) },
+    { spot: 'right', text: hints.nth(1), note: true },
+  ];
+  for (const { spot, text, under, note } of cases) {
+    const what = `${note ? 'the note box' : 'the card'} of ${await text.textContent()}, with the agent's card in its ${spot} place`;
+    await page.evaluate((at) => (at === 'right' ? localStorage.removeItem('lastword:card') : localStorage.setItem('lastword:card', at)), spot);
+    await page.reload();
+    await switchOn(page, note ? 'note' : 'edit');
+    const dock = await still(ui(page, '.dock'), `the agent's card in its ${spot} place`);
+    assert.equal(await ui(page, `.dock[data-at="${spot}"]`).count(), 1);
+    await text.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await click(page, text, 0.1, 0.5);
+    const subject = note ? text : typed(page);
+    const card = ui(page, note ? '.sheet.note' : '.sheet.edit');
+    if (note) await noteField(page).waitFor();
+    else await subject.waitFor();
+    const size = await still(card, what);
+    // Low in the window: a card next to the text reaches down to the agent's card, and one under it, into it.
+    const bottom = under ? dock.top + 20 - 10 - size.height : dock.top - 12;
+    await subject.evaluate((element, to) => window.scrollBy(0, element.getBoundingClientRect().bottom - to), bottom);
+    await still(subject, 'the text low in the window');
+    const at = await subject.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getBoundingClientRect().toJSON();
+    });
+    assert.ok(Math.abs(at.bottom - bottom) < 2, `the text is low in the window: ${JSON.stringify(at)}`);
+    const placed = await still(card, what);
+    assert.ok(apart(placed, dock), `${what} keeps clear of it: ${JSON.stringify({ placed, dock })}`);
+    assert.ok(apart(placed, at), `${what} keeps clear of the text: ${JSON.stringify({ placed, at })}`);
+    assert.ok(placed.top >= 0 && placed.bottom <= 900, `${what} is in the window`);
+    // Next to the text, it stays there and moves up.
+    if (!under) assert.ok(placed.left >= at.right, `${what} is still next to the text`);
+    assert.ok(apart(await still(ui(page, '.rail'), 'the tools'), placed), 'the tools keep clear of it too');
+    await page.keyboard.press('Escape');
+  }
+
+  // In a low window, with no room over the text and none beside it, the card lies over the agent's card rather than over the text.
+  await page.setViewportSize({ width: 1280, height: 300 });
+  await page.evaluate(() => localStorage.setItem('lastword:card', 'left'));
+  await page.reload();
+  await switchOn(page, 'edit');
+  const dock = await still(ui(page, '.dock'), "the agent's card in the left corner");
+  const heading = page.locator('.activity h2');
+  await heading.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+  await click(page, heading, 0.1, 0.5);
+  await typed(page).waitFor();
+  await typed(page).evaluate((element) => window.scrollBy(0, element.getBoundingClientRect().top - 20));
+  const text = await still(typed(page), 'the heading at the top of the window');
+  const placed = await still(ui(page, '.sheet.edit'), 'the card of the heading');
+  assert.ok(text.top - 10 - placed.height < 8 && text.bottom + 10 + placed.height > dock.top, 'there is no place clear of both');
+  assert.ok(apart(placed, text), `the card keeps clear of the text: ${JSON.stringify({ placed, text })}`);
+  assert.ok(!apart(placed, dock), `and lies over the agent's card: ${JSON.stringify({ placed, dock })}`);
+  await page.keyboard.press('Escape');
+  await tidy(page);
+});
+
+/**
+ * Has the page told by the test, not by the hub, where the changes and the agent stand: its stream of the
+ * hub's state is replaced before the page loads. It is given the hub's own state first; `tell(page, state)`
+ * then gives it another.
+ */
+async function staged(page) {
+  await page.addInitScript(() => {
+    const Real = window.EventSource;
+    const streams = [];
+    window.EventSource = class {
+      constructor(url) {
+        if (!String(url).includes('/api/events')) return new Real(url);
+        streams.push(this);
+        fetch(String(url).replace('/api/events', '/api/state'))
+          .then((response) => response.json())
+          .then((state) => this.onmessage?.({ data: JSON.stringify(state) }));
+      }
+      close() {}
+    };
+    window.__tell = (state) => streams.forEach((stream) => stream.onmessage?.({ data: JSON.stringify(state) }));
+    window.__down = () => streams.forEach((stream) => stream.onerror?.());
+  });
+}
+const tell = (page, state) => page.evaluate((one) => window.__tell(one), state);
+
+/** What the head of the agent's card cuts: any text in it that is wider than its box, and anything pushed out of it. */
+const cutInHead = (page) =>
+  ui(page, '.dock > .head').evaluate((head) => {
+    const cut = [];
+    if (head.scrollWidth > head.clientWidth) cut.push(`the head (${head.scrollWidth} > ${head.clientWidth})`);
+    for (const element of head.querySelectorAll('*')) {
+      if (!element.getClientRects().length || !element.textContent.trim()) continue;
+      if (element.scrollWidth > element.clientWidth) cut.push(`${element.textContent} (${element.scrollWidth} > ${element.clientWidth})`);
+    }
+    const box = head.getBoundingClientRect();
+    for (const element of head.children) {
+      const at = element.getBoundingClientRect();
+      if (at.width && (at.left < box.left - 0.5 || at.right > box.right + 0.5)) cut.push(`${element.className} out of the head`);
+    }
+    return cut;
+  });
+
+test("the head of the agent's card cuts no word, in any state, in each of its places and as narrow as a phone", { skip, timeout: TIMEOUT * 2 }, async () => {
+  const page = await open('', 'off');
+  await staged(page);
+  const base = await api('/api/state');
+  let made = 0;
+  /** Changes on another page, so that this one shows nothing of them but the head of the card. */
+  const changes = (count, status, extra = {}) =>
+    Array.from({ length: count }, () => {
+      made += 1;
+      return { id: `staged-${made}`, kind: 'text', page: '/elsewhere', target: { tag: 'p', callers: [] }, before: 'Old', after: 'New', reach: 0, status, createdAt: made, updatedAt: made, ...extra };
+    });
+  const decided = { kind: 'note', note: 'Make it shorter', confirmedBy: 'agent' };
+  const ready = { connected: false, waiting: false, own: { enabled: true, available: true, running: false, model: '', effort: '' } };
+  const working = { ...ready, own: { ...ready.own, running: true } };
+  const reading = [{ id: 1, at: 1, kind: 'step', text: 'Reading src/components/Dashboard.tsx' }];
+  const searching = [{ id: 1, at: 1, kind: 'step', text: 'Searching the code for “Effortlessly create stunning invoices”' }];
+  // Each with where its changes stand, said whole.
+  const states = {
+    'waiting, with nothing to do': { summary: 'No changes yet', edits: [], agent: ready },
+    'waiting to be sent': { summary: '2 to send', edits: changes(2, 'pending'), agent: ready },
+    'waiting for an agent of the person': { summary: '2 waiting', edits: changes(2, 'sent'), agent: { connected: true, waiting: false } },
+    'working with one change': { summary: '1 with the agent', edits: changes(1, 'working'), agent: working, activity: reading },
+    'working with nine changes': { summary: '9 with the agent', edits: changes(9, 'working'), agent: working, activity: searching },
+    'an agent of the person working': { summary: '3 with the agent', edits: changes(3, 'working'), agent: { connected: true, waiting: false } },
+    'to decide': { summary: '1 to decide', edits: changes(1, 'landed', decided), agent: ready },
+    failed: { summary: '1 could not be done', edits: changes(1, 'failed'), agent: ready },
+    'failed while working': {
+      summary: '1 could not be done · 2 with the agent',
+      edits: [...changes(1, 'failed'), ...changes(2, 'working')],
+      agent: working,
+      activity: reading,
+    },
+    'everything at once': {
+      summary: '1 could not be done · 2 to send · 3 with the agent · 1 to decide',
+      edits: [...changes(1, 'failed'), ...changes(2, 'pending'), ...changes(3, 'working'), ...changes(1, 'landed', decided)],
+      agent: working,
+      activity: reading,
+    },
+    'no agent': { summary: '1 to send', edits: changes(1, 'pending'), agent: { connected: false, waiting: false } },
+    'looking for Claude Code': { summary: '4 to send', edits: changes(4, 'pending'), agent: { ...ready, own: { ...ready.own, available: undefined } } },
+    'all landed': {
+      summary: '3 landed · 1 put back',
+      edits: [...changes(3, 'landed', { confirmedBy: 'source' }), ...changes(1, 'landed', { ...decided, undo: true })],
+      agent: ready,
+    },
+  };
+  /** Tells the page a state, and waits for the head to have drawn it. */
+  const show = async ({ summary, ...state }) => {
+    await tell(page, { ...base, activity: [], ...state });
+    await until(async () => (await ui(page, '.dock .changes').getAttribute('title')).startsWith(`${summary}. `), `the head to say ${summary}`);
+  };
+  const says = (selector) => ui(page, `.dock > .head ${selector}`).innerText();
+  for (const [width, spots] of [[1280, ['left', 'middle', 'right']], [375, ['right']]]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const spot of spots) {
+      await page.evaluate((at) => (at === 'right' ? localStorage.removeItem('lastword:card') : localStorage.setItem('lastword:card', at)), spot);
+      await page.reload();
+      await ui(page, `.dock[data-at="${spot}"] .head .changes`).waitFor();
+      for (const [name, state] of Object.entries(states)) {
+        await show(state);
+        assert.deepEqual(await cutInHead(page), [], `${name}, ${width} pixels wide, with the card in its ${spot} place`);
+      }
+      // Where the dev server cannot be reached.
+      await page.evaluate(() => window.__down());
+      await ui(page, '.dock .agent.off').waitFor();
+      assert.deepEqual(await cutInHead(page), [], `the dev server out of reach, ${width} pixels wide, with the card in its ${spot} place`);
+    }
+  }
+
+  // What gives way, and in what order. The changes are what the head is for: they are said whole.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.reload();
+  await ui(page, '.dock .head .changes').waitFor();
+  await show(states['working with one change']);
+  assert.equal(await says('.changes .count'), '1 with the agent');
+  // The agent's own words go first. Its spinner says it works, and its words are in the title and in the conversation.
+  assert.equal(await ui(page, '.dock > .head .agent .text').isVisible(), false);
+  assert.match(await ui(page, '.dock > .head .agent').getAttribute('title'), /^Reading src\/components\/Dashboard\.tsx\./);
+  assert.equal(await says('.btn:has-text("Stop")'), 'Stop');
+  // A file's name alone, where there is room for that.
+  await show({ ...states['working with one change'], activity: [{ id: 1, at: 1, kind: 'step', text: 'Reading src/App.tsx' }] });
+  await until(async () => (await says('.agent')) === 'Reading App.tsx', "the agent's words with the name of the file alone");
+  // Then the word on the Stop button.
+  await show(states['failed while working']);
+  assert.equal(await says('.changes .count'), '1 could not be done · 2 with the agent');
+  assert.equal(await says('.btn:has-text("Stop")'), '');
+  assert.equal(await ui(page, '.dock > .head .btn:has-text("Stop")').getAttribute('aria-label'), 'Stop');
+  // Then the later parts of where the changes stand are counted together.
+  await show(states['everything at once']);
+  assert.equal(await says('.changes .count'), '1 could not be done · 6 more', 'the later parts are counted together');
+  assert.match(await ui(page, '.dock .changes').getAttribute('title'), /^1 could not be done · 2 to send · 3 with the agent · 1 to decide\./);
+  // As narrow as a phone, the first part alone.
+  await page.setViewportSize({ width: 375, height: 800 });
+  await until(async () => (await says('.changes .count')) === '1 could not be done', 'the first part alone');
+  assert.deepEqual(await cutInHead(page), []);
+  await tidy(page);
+});
+
 test('in a narrow window the tools move out of the way of the text that is being retyped', { skip, timeout: TIMEOUT }, async () => {
   const page = await open();
   await page.setViewportSize({ width: 820, height: 620 });
   const rail = ui(page, '.rail');
   const box = (locator) => locator.evaluate((element) => element.getBoundingClientRect().toJSON());
   // On the right edge, half way between the top of the window and the agent's card, once they have followed it to its new size.
+  // They glide there: a place on the way, a pixel or two short of it, is not where they are.
   const home = await until(async () => {
-    const now = await box(rail);
+    const now = await rail.evaluate((element) => (element.getAnimations().length ? null : element.getBoundingClientRect().toJSON()));
     const card = await box(ui(page, '.dock'));
-    return now.right > 820 - 20 && Math.abs(now.top - Math.round((card.top - 8 - now.height) / 2)) < 1.5 ? now : null;
+    return now && now.right > 820 - 20 && Math.abs(now.top - Math.round((card.top - 8 - now.height) / 2)) < 1.5 ? now : null;
   }, 'the tools to be half way down to the card in the narrow window');
   // Scrolled so that the heading lies where the tools are.
   const heading = page.locator('.features h2');

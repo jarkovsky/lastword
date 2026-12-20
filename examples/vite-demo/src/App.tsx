@@ -25,6 +25,10 @@ export function App() {
           <Button>Get started</Button>
           <Button variant="ghost">Learn more</Button>
         </div>
+        <p className="trial">
+          <span className="sr-only">Pricing: </span>
+          Free for 30 days, then $12 a month per seat.
+        </p>
         <p className="fine">
           Read the <a href="#docs">documentation</a> or <strong>talk to sales</strong> to learn more.
         </p>

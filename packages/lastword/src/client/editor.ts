@@ -26,6 +26,7 @@ import { type Pin, Pins } from './pins.js';
 import { type Before, Session } from './session.js';
 import { css, icon, pageCss } from './styles.js';
 import { Tips } from './tip.js';
+import { beforeComposing, cutFrom, keepUnseen, selectAllOf, typeInto } from './unseen.js';
 
 declare global {
   interface Window {
@@ -304,6 +305,23 @@ interface RailSpot {
 /** Where the agent's card sits on the bottom edge of the window. */
 type DockSpot = 'left' | 'middle' | 'right';
 /**
+ * What the head of the agent's card can say in less room, and what was last fitted. Its words are shown
+ * whole or not at all: first the agent's own words give way, then the word on its Stop button, and then
+ * the later parts of where the changes stand are counted together.
+ */
+interface HeadFit {
+  count: HTMLElement;
+  /** Where the changes stand, whole and part by part. */
+  summary: string;
+  parts: { text: string; count: number }[];
+  words: HTMLElement;
+  /** The agent's words, and the shorter ones that may stand for them. */
+  says: string[];
+  stop: HTMLElement | null;
+  /** The width it was fitted to: none while the card is hidden. */
+  width: number;
+}
+/**
  * How wide a window has to be for the agent's card to have three places on its bottom edge: room for the card
  * in both corners at once, with a margin at each side and between them. The card is 372 pixels wide (`.dock` in
  * the styles). A narrower window, such as a phone's, has one place for it, the right corner, and nothing to drag.
@@ -436,6 +454,7 @@ class Editor {
   private dockDrag: { moved: boolean } | null = null;
   /** Whether the press that just ended was a drag of the card, so that its click is not one on a button of the card. */
   private dockDragged = false;
+  private headFit: HeadFit | null = null;
   /** Whether the menu for the model and the effort is open, and which of its lines has the keyboard. */
   private pickerOpen = false;
   private pickerFocus: string | null = null;
@@ -579,10 +598,17 @@ class Editor {
     });
     window.setInterval(() => this.stepAside(), 1500);
     // The card grows when it is opened and when a long message is typed: the tools make room.
-    new ResizeObserver(() => this.loop()).observe(this.dock);
+    new ResizeObserver(() => {
+      this.fitHead();
+      this.loop();
+    }).observe(this.dock);
     window.addEventListener('keyup', (event) => this.onKeyOther(event), capture);
     window.addEventListener('keypress', (event) => this.onKeyOther(event), capture);
     window.addEventListener('paste', (event) => this.onPaste(event), capture);
+    // Words hidden from the eye in the text being retyped are kept, whatever is selected around them.
+    window.addEventListener('beforeinput', (event) => keepUnseen(this.typedIn(event), event as InputEvent), capture);
+    window.addEventListener('compositionstart', (event) => beforeComposing(this.typedIn(event)), capture);
+    window.addEventListener('cut', (event) => cutFrom(this.typedIn(event), event), capture);
     window.addEventListener('drop', (event) => this.onDrop(event), capture);
 
     api.subscribe(
@@ -963,7 +989,10 @@ class Editor {
       } else if (event.key === ' ' && !mod && !event.altKey && !event.isComposing && pressedBySpace()) {
         // A browser takes Space in a button for a press, and types nothing.
         event.preventDefault();
-        document.execCommand('insertText', false, ' ');
+        typeInto(active.clone, ' ');
+      } else if ((isMac ? event.metaKey : event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a') {
+        // All of the text that is seen: with words hidden from the eye at its start or end, the browser's own command fails.
+        if (selectAllOf(active.clone)) event.preventDefault();
       }
       return;
     }
@@ -1012,12 +1041,19 @@ class Editor {
   }
 
   private onPaste(event: ClipboardEvent): void {
-    if (!this.session.active?.clone.contains(event.target as Node)) return;
+    const copy = this.typedIn(event);
+    if (!copy) return;
     // Only the words are pasted, never the styling they came with.
     event.preventDefault();
     event.stopPropagation();
     const text = (event.clipboardData?.getData('text/plain') ?? '').replace(/\s*\n\s*/g, ' ');
-    if (text) document.execCommand('insertText', false, text);
+    if (text) typeInto(copy, text);
+  }
+
+  /** The copy that is being typed into, when an event happens in it. */
+  private typedIn(event: Event): HTMLElement | null {
+    const copy = this.session.active?.clone;
+    return copy?.contains(event.target as Node) ? copy : null;
   }
 
   private onDrop(event: DragEvent): void {
@@ -1881,13 +1917,16 @@ class Editor {
   }
 
   /** What the agent is doing, in a few words. */
-  private agentStatus(): { state: 'off' | 'ready' | 'idle' | 'busy'; label: string } {
+  /** How the agent is, and fewer words for it, for where there is no room for the whole: a file by its name alone. */
+  private agentStatus(): { state: 'off' | 'ready' | 'idle' | 'busy'; label: string; short?: string } {
     const { agent, activity, edits } = this.session.state;
     const own = agent.own;
-    if (!this.session.online) return { state: 'off', label: 'Dev server unreachable' };
+    if (!this.session.online) return { state: 'off', label: 'Dev server unreachable', short: 'Offline' };
     if (own?.running) {
       const last = [...activity].reverse().find((line) => line.kind === 'step' || line.kind === 'start');
-      return { state: 'busy', label: last?.text ?? 'Claude Code is working…' };
+      const label = last?.text ?? 'Claude Code is working…';
+      const short = label.replace(/\S*\/(\S+)/g, '$1');
+      return { state: 'busy', label, ...(short !== label ? { short } : {}) };
     }
     if (edits.some((edit) => edit.status === 'working')) return { state: 'busy', label: 'Your agent is working…' };
     if (agent.waiting) return { state: 'ready', label: 'Your agent is listening' };
@@ -2168,6 +2207,50 @@ class Editor {
   }
 
   /**
+   * Fits the head of the agent's card to its width without cutting a word. Each thing it can say in less room
+   * is tried in turn until the line fits: the agent's words shorter, then not at all, since its spinner or dot
+   * still says how it is; then the Stop button without its word; then where the changes stand with its later
+   * parts counted together, and at last its first part alone. What is left out is in the titles of the buttons,
+   * and in the list and the conversation the buttons open.
+   * Fitted again when the card is drawn, shown or resized.
+   */
+  private fitHead(): void {
+    const fit = this.headFit;
+    const width = this.head.clientWidth;
+    if (!fit || fit.width === width) return;
+    fit.width = width;
+    // Hidden, it has no width: it is fitted when it shows.
+    if (!width) return;
+    const fits = (): boolean => this.head.scrollWidth <= this.head.clientWidth;
+    const tries: (() => void)[] = [];
+    this.head.classList.remove('tight');
+    fit.count.textContent = fit.summary;
+    if (fit.stop) fit.stop.hidden = false;
+    const words = fit.words;
+    words.hidden = false;
+    words.textContent = fit.says[0] ?? '';
+    for (const say of fit.says.slice(1)) tries.push(() => (words.textContent = say));
+    tries.push(() => (words.hidden = true));
+    if (fit.stop) {
+      const stop = fit.stop;
+      tries.push(() => (stop.hidden = true));
+    }
+    for (let kept = fit.parts.length - 1; kept >= 1; kept--) {
+      const more = fit.parts.slice(kept).reduce((sum, part) => sum + part.count, 0);
+      const text = [...fit.parts.slice(0, kept).map((part) => part.text), `${more} more`].join(' · ');
+      tries.push(() => (fit.count.textContent = text));
+    }
+    // At the narrowest, the part that matters most: what went wrong, else what waits for the person.
+    if (fit.parts.length > 1) tries.push(() => (fit.count.textContent = fit.parts[0]?.text ?? ''));
+    for (const next of tries) {
+      if (fits()) return;
+      next();
+    }
+    // A window narrower than anything the card is made for: it cuts what it must, as a last resort.
+    if (!fits()) this.head.classList.add('tight');
+  }
+
+  /**
    * A press on the head of the agent's card that moves is a drag: the card follows the pointer along the bottom
    * edge, and when it is let go it settles at the nearest of its three places there, the left corner, the middle
    * or the right corner. A press that stays put is the click it was. Nothing is cancelled, so the click still comes.
@@ -2273,13 +2356,13 @@ class Editor {
     if (this.changed('head', pending, waiting, moving, bad, edits.length, toPick, decide, status, this.panelOpen, this.tab, own?.running)) {
       // The changes come first: what went wrong, what waits for the person, what is on its way.
       const parts = [
-        bad ? `${bad} could not be done` : '',
-        pending ? `${pending} to send` : '',
-        waiting ? `${waiting} waiting` : '',
-        moving ? `${moving} with the agent` : '',
-        toPick ? `${toPick} to pick` : '',
-        decide ? `${decide} to decide` : '',
-      ].filter(Boolean);
+        { count: bad, text: `${bad} could not be done` },
+        { count: pending, text: `${pending} to send` },
+        { count: waiting, text: `${waiting} waiting` },
+        { count: moving, text: `${moving} with the agent` },
+        { count: toPick, text: `${toPick} to pick` },
+        { count: decide, text: `${decide} to decide` },
+      ].filter((part) => part.count);
       const done = (edit: Edit): boolean => edit.status === 'landed' && !toDecide(edit);
       const landed = edits.filter(done).length;
       // Asked at the press, not when the button was drawn: the list may have changed under the same count.
@@ -2289,11 +2372,18 @@ class Editor {
       const open = (tab: 'changes' | 'agent'): boolean => this.panelOpen && this.tab === tab;
       // A note that was rejected did not land: its change was put back.
       const back = edits.filter((edit) => done(edit) && edit.undo).length;
-      const finished = [landed - back ? `${landed - back} landed` : '', back ? `${back} put back` : ''].filter(Boolean).join(' · ');
-      const summary = parts.join(' · ') || finished || 'No changes yet';
-      // The line is for where the changes stand. When that takes room, a working agent is its spinner alone.
-      const bare = status.state === 'busy' && parts.length > 1;
+      const finished = [
+        { count: landed - back, text: `${landed - back} landed` },
+        { count: back, text: `${back} put back` },
+      ].filter((part) => part.count);
+      const shown = parts.length ? parts : finished;
+      const summary = shown.map((part) => part.text).join(' · ') || 'No changes yet';
       const agentSays = `${status.label}. ${open('agent') ? 'Close the conversation (Esc)' : 'Open the conversation'}`;
+      // An agent that is there needs no words. One that is working, or missing, does, as far as there is room for them.
+      const says = status.state === 'ready' ? ['Agent'] : [status.label, ...(status.short ? [status.short] : [])];
+      const count = h('span', { class: 'count' }, summary);
+      const words = h('span', { class: 'text' }, says[0] ?? '');
+      const stop = own?.running ? h('span', null, 'Stop') : null;
       this.head.replaceChildren(
         ...solid([
           h(
@@ -2314,12 +2404,14 @@ class Editor {
                 : tone === 'failed'
                   ? glyph('alert')
                   : h('span', { class: 'dot' }),
-            h('span', { class: 'count' }, summary),
+            count,
           ),
           // Nothing is left to do about changes that landed. One press takes them off the list.
           clears ? button('Clear', clear, 'quiet clear') : null,
           h('span', { class: 'grow' }),
-          own?.running ? button('Stop', () => this.session.stopAgent(), 'quiet', [glyph('stop')]) : null,
+          stop
+            ? h('button', { class: 'btn quiet', type: 'button', title: 'Stop', 'aria-label': 'Stop', onclick: () => this.session.stopAgent() }, glyph('stop'), stop)
+            : null,
           h(
             'button',
             {
@@ -2331,13 +2423,14 @@ class Editor {
               onclick: () => this.togglePanel('agent'),
             },
             status.state === 'busy' ? h('span', { class: 'spinner' }) : h('span', { class: 'dot' }),
-            // An agent that is there needs no words. One that is working, or missing, does.
-            bare ? null : h('span', { class: 'text' }, status.state === 'ready' ? 'Agent' : clip(status.label, 26)),
+            words,
           ),
           tool(`Hide Last Word (${ALT}L)`, [glyph('hide')], () => this.setOpen(false), 'hide'),
         ]),
       );
+      this.headFit = { count, summary, parts: shown, words, says, stop, width: 0 };
     }
+    this.fitHead();
 
     const writes = this.session.state.writes !== false;
     // How many there are to send is said once, on the line above.
@@ -2840,6 +2933,9 @@ class Editor {
    * Where a card that belongs to a part of the page goes: beside it when that part fills its line and
    * there is room, so that what stands above and below it can still be read; else under it or over it;
    * else next to it, on either side; and on it only when there is no room around it at all.
+   * Of those places, the first that keeps clear of the agent's card on the bottom edge is taken, and a card
+   * next to its part moves up for it. When none does, the card lies over the agent's card rather than over
+   * what it is about.
    * `drop` is how far down a card next to its part starts, to leave that part's corner free, and
    * `around` is the box such a card keeps clear of: the element, when `rect` is only what it holds.
    * Decided like `goesAbove`: when it first shows and whenever the page is at rest.
@@ -2849,26 +2945,40 @@ class Editor {
     const edge = 8;
     const width = window.innerWidth;
     const height = window.innerHeight;
+    const at = (spot: Spot): { left: number; top: number } => {
+      if (spot.side === 'right') return { left: rect.right + spot.dx + gap, top: rect.top - 4 + drop + spot.dy };
+      if (spot.side === 'left') return { left: rect.left + spot.dx - gap - box.width, top: rect.top - 4 + drop + spot.dy };
+      if (spot.side === 'over') return { left: rect.left + spot.dx, top: rect.top + spot.dy };
+      const left = Math.min(Math.max(edge, rect.left - 4), width - box.width - edge);
+      return { left, top: spot.side === 'above' ? rect.top - box.height - gap : rect.bottom + gap };
+    };
     if (this.spotFor[part] !== subject || !this.spots[part] || this.pins.settled) {
       this.spotFor[part] = subject;
       const lowest = Math.max(edge, height - box.height - edge);
       const farthest = Math.max(edge, width - box.width - edge);
-      let spot: Spot;
       // Beside something near the bottom of the window, the card moves up to stay in view.
       const level = Math.min(Math.max(rect.top - 4 + drop, edge), lowest) - (rect.top - 4 + drop);
-      const roomRight = rect.right + gap + box.width <= width - edge;
-      if (wide && roomRight) {
-        spot = { side: 'right', dx: 0, dy: level };
-      } else if (rect.bottom + gap + box.height <= height - edge) {
-        spot = { side: 'below', dx: 0, dy: 0 };
-      } else if (rect.top - gap - box.height >= edge) {
-        spot = { side: 'above', dx: 0, dy: 0 };
-      } else if (around.right + gap + box.width <= width - edge) {
-        // No room under it or over it: next to it, so that what the card is about can still be seen.
-        spot = { side: 'right', dx: around.right - rect.right, dy: level };
-      } else if (around.left - gap - box.width >= edge) {
-        spot = { side: 'left', dx: around.left - rect.left, dy: level };
-      } else {
+      const places: Spot[] = [];
+      if (wide && rect.right + gap + box.width <= width - edge) places.push({ side: 'right', dx: 0, dy: level });
+      if (rect.bottom + gap + box.height <= height - edge) places.push({ side: 'below', dx: 0, dy: 0 });
+      if (rect.top - gap - box.height >= edge) places.push({ side: 'above', dx: 0, dy: 0 });
+      // No room under it or over it: next to it, so that what the card is about can still be seen.
+      if (around.right + gap + box.width <= width - edge) places.push({ side: 'right', dx: around.right - rect.right, dy: level });
+      if (around.left - gap - box.width >= edge) places.push({ side: 'left', dx: around.left - rect.left, dy: level });
+      const dock = this.dock.offsetHeight ? this.dock.getBoundingClientRect() : null;
+      const clear = (spot: Spot): boolean => {
+        if (!dock) return true;
+        const { left, top } = at(spot);
+        return left + box.width <= dock.left || left >= dock.right || top + box.height <= dock.top || top >= dock.bottom;
+      };
+      // A card next to its part can also move up, out of the agent's card's way, and still be next to it.
+      const lifted = (spot: Spot): Spot[] => {
+        if (!dock || (spot.side !== 'right' && spot.side !== 'left')) return [spot];
+        const up = dock.top - gap - box.height - at(spot).top;
+        return up < 0 && at(spot).top + up >= edge ? [spot, { ...spot, dy: spot.dy + up }] : [spot];
+      };
+      let spot = places.flatMap(lifted).find(clear) ?? places[0];
+      if (!spot) {
         // Something taller than the window has no room around it: the card lies on its corner.
         const left = Math.min(Math.max(rect.right - box.width - 12, edge), farthest);
         const top = Math.min(Math.max(rect.top + 12, edge), lowest);
@@ -2876,12 +2986,7 @@ class Editor {
       }
       this.spots[part] = spot;
     }
-    const spot = this.spots[part] as Spot;
-    if (spot.side === 'right') return { left: rect.right + spot.dx + gap, top: rect.top - 4 + drop + spot.dy };
-    if (spot.side === 'left') return { left: rect.left + spot.dx - gap - box.width, top: rect.top - 4 + drop + spot.dy };
-    if (spot.side === 'over') return { left: rect.left + spot.dx, top: rect.top + spot.dy };
-    const left = Math.min(Math.max(edge, rect.left - 4), width - box.width - edge);
-    return { left, top: spot.side === 'above' ? rect.top - box.height - gap : rect.bottom + gap };
+    return at(this.spots[part] as Spot);
   }
 
   /**

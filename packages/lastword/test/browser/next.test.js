@@ -79,6 +79,28 @@ test('the page as the server sent it is left alone until React has it', { skip, 
   await tidy(page);
 });
 
+test('a label only a screen reader hears is kept when the words beside it are retyped, once React has the page', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  const line = page.locator('.hero .trial');
+  const SEEN = 'Try every plan for 14 days before you pay.';
+  assert.equal(await line.textContent(), `Trial: ${SEEN}`);
+  // At the start of the line, where its words are.
+  await click(page, line, 0.1);
+  await typed(page).waitFor();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('Two weeks free on every plan.');
+  await page.keyboard.press('Enter');
+  const [edit] = await recorded();
+  assert.equal(edit.kind, 'text');
+  assert.equal(edit.before, SEEN);
+  assert.equal(edit.after, 'Two weeks free on every plan.');
+  assert.equal(edit.resolution.kind, 'literal');
+  assert.equal(edit.resolution.source.file, home);
+  assert.equal(await line.textContent(), 'Trial: Two weeks free on every plan.');
+  assert.deepEqual(await line.evaluate((element) => [...element.children].map((child) => [child.className, child.textContent])), [['sr-only', 'Trial: ']]);
+  await tidy(page);
+});
+
 test("what is sent from a server component's page is made in the code, and the page shows it without loading again", { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply', delay: 300 });
   const page = await open();

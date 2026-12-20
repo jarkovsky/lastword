@@ -12,6 +12,8 @@ export const HIDDEN_ATTR = 'data-lw-hidden';
 export const VEILED_ATTR = 'data-lw-veiled';
 /** Wraps data inside a copy so it cannot be typed into. */
 export const LOCKED_ATTR = 'data-lw-locked';
+/** Marks words in a copy that are hidden from the eye, so they cannot be typed into either (`unseen.ts`). */
+export const UNSEEN_ATTR = 'data-lw-unseen';
 export const HOST_TAG = 'last-word-root';
 /** A piece of the editor's interface that is attached to an element of the page. It sits inside the host. */
 export const PIN_TAG = 'last-word-pin';
@@ -28,7 +30,7 @@ const SKIPPED_TAGS = new Set([
   'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION', 'IFRAME', 'CANVAS', 'VIDEO', 'AUDIO',
 ]);
 
-function isSkipped(element: Element): boolean {
+export function isSkipped(element: Element): boolean {
   return SKIPPED_TAGS.has(element.tagName) || element.localName === 'svg';
 }
 
@@ -338,7 +340,7 @@ export function caretOffsetIn(root: Element): number | null {
   return before.toString().length;
 }
 
-/** Puts the caret a number of characters into a block, never inside locked data. */
+/** Puts the caret a number of characters into a block, never inside locked data or words hidden from the eye. */
 export function placeCaret(root: Element, offset: number): void {
   const selection = document.getSelection();
   if (!selection) return;
@@ -349,7 +351,7 @@ export function placeCaret(root: Element, offset: number): void {
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
     last = node;
     if (remaining <= node.data.length) {
-      const lock = node.parentElement?.closest(`[${LOCKED_ATTR}]`);
+      const lock = node.parentElement?.closest(`[${LOCKED_ATTR}], [${UNSEEN_ATTR}]`);
       if (lock && root.contains(lock)) range.setStartAfter(lock);
       else range.setStart(node, remaining);
       range.collapse(true);

@@ -5,6 +5,7 @@ import {
   HIDDEN_ATTR,
   LOCKED_ATTR,
   STAMP_ATTR,
+  UNSEEN_ATTR,
   caretOffsetIn,
   chainOf,
   cleanHtml,
@@ -29,6 +30,7 @@ import {
   type Layout,
 } from './dom.js';
 import { looksLike, takeLook } from './look.js';
+import { type SetAside, putBack, setUnseenAside } from './unseen.js';
 
 /** A text node that shows an edit instead of what the framework last rendered. */
 interface Override {
@@ -72,6 +74,8 @@ export interface ActiveEdit {
   shape: string;
   /** Set when the copy is the preview of an edit that already exists. */
   editId?: string;
+  /** Words hidden from the eye that are out of the copy while it is typed into (`unseen.ts`). */
+  aside: SetAside[];
 }
 
 /** A copy that stands in for a block until the code catches up. */
@@ -520,7 +524,8 @@ export class Session {
     if (existing) {
       const [editId, preview] = existing;
       preview.clone.contentEditable = 'true';
-      this.active = { block: preview.block, clone: preview.clone, pristine: null, runs: null, shape: '', editId };
+      const aside = setUnseenAside(preview.clone);
+      this.active = { block: preview.block, clone: preview.clone, pristine: null, runs: null, shape: '', editId, aside };
       return this.active;
     }
 
@@ -552,8 +557,10 @@ export class Session {
     block.setAttribute(HIDDEN_ATTR, '');
     clone.contentEditable = 'true';
     clone.spellcheck = false;
+    // Measured in the page, where the copy is styled as the block is.
+    const aside = setUnseenAside(clone);
 
-    this.active = { block, clone, pristine, runs, shape: copy.shape };
+    this.active = { block, clone, pristine, runs, shape: copy.shape, aside };
     void this.lockData(this.active);
     return this.active;
   }
@@ -586,6 +593,7 @@ export class Session {
     const active = this.active;
     if (!active) return;
     this.active = null;
+    putBack(active.aside);
     if (active.editId) {
       // The copy is an existing preview: put its saved content back.
       const edit = this.edit(active.editId);
@@ -604,7 +612,11 @@ export class Session {
     const active = this.active;
     if (!active) return;
     this.active = null;
+    putBack(active.aside);
     semanticize(active.clone);
+    // A line break cannot be typed here. One the block did not have is what the browser leaves to hold the caret
+    // in a text that was emptied beside words that cannot be typed into, and it is not part of what was typed.
+    if (active.pristine && !active.pristine.querySelector('br')) for (const br of active.clone.querySelectorAll('br')) br.remove();
 
     if (active.editId) {
       this.commitPreview(active);
@@ -636,8 +648,9 @@ export class Session {
       restore();
       return;
     }
-    if (!normalize(wordsOf(active.clone)) && normalize(this.truthText(active.block))) {
-      // Every word was removed. Taking an element out is not a change of words: that is what a note is for.
+    const seen = wordsOf(active.clone, undefined, (element) => element.hasAttribute(UNSEEN_ATTR));
+    if (!normalize(seen) && normalize(this.truthText(active.block))) {
+      // Every word that is seen was removed. Taking an element out is not a change of words: that is what a note is for.
       restore();
       this.hooks.notify('Nothing was changed. To have this removed, pin a note to it.');
       return;
