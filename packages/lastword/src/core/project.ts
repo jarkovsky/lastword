@@ -1,9 +1,11 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, join, posix, relative, sep } from 'node:path';
 import type { ResolveQuery, Resolution, SourceRange, TextPart } from '../shared/protocol.js';
 import { type ElementInfo, type FileAnalysis, type Literal, analyzeSource } from './analyze.js';
+import { parseStrict } from './ast.js';
 import { analyzeMarkdown, foldTypography } from './markdown.js';
 import { parseStamp } from './stamp.js';
+import { type Alias, type Files, type Tree, traceText, treeOf } from './trace.js';
 
 const IGNORED_DIRS = new Set([
   'node_modules', '.git', '.next', 'dist', 'build', 'out', 'coverage', 'public',
@@ -18,6 +20,8 @@ interface CachedFile {
   mtimeMs: number;
   size: number;
   analysis: FileAnalysis | null;
+  /** The parsed code, read the first time a text is traced through the file. */
+  tree?: Tree | null;
 }
 
 export type { ResolveQuery, Resolution, TextPart };
@@ -81,10 +85,11 @@ function installedAt(from: string, name: string): string | null {
 }
 
 /** Reads a project's source files and answers where a rendered text was written. */
-export class ProjectIndex {
+export class ProjectIndex implements Files {
   readonly root: string;
   private files = new Map<string, CachedFile>();
   private lastRefresh = 0;
+  private config: { file: string; mtimeMs: number; aliases: Alias[] } | null = null;
 
   /** @param skip files that are not read, by their path from the root */
   constructor(root: string, private readonly skip?: RegExp) {
@@ -147,6 +152,47 @@ export class ProjectIndex {
     return this.files.get(stamp.file)?.analysis?.elements.get(`${stamp.line}:${stamp.column}`) ?? null;
   }
 
+  tree(file: string): Tree | null {
+    const cached = this.files.get(file);
+    if (!cached?.analysis || MARKDOWN_FILE.test(file)) return null;
+    if (cached.tree === undefined) {
+      let program = null;
+      try {
+        program = parseStrict(readFileSync(join(this.root, file), 'utf8'), file);
+      } catch {
+        program = null;
+      }
+      cached.tree = program ? treeOf(program, file) : null;
+    }
+    return cached.tree;
+  }
+
+  has(file: string): boolean {
+    return this.files.has(file);
+  }
+
+  /** When a source file last changed, as of the last refresh, or undefined when it is no such file. */
+  modifiedAt(file: string): number | undefined {
+    return this.files.get(file)?.mtimeMs;
+  }
+
+  /** The `paths` of the project's tsconfig.json, or of its jsconfig.json when it has no tsconfig.json. */
+  aliases(): Alias[] {
+    for (const name of ['tsconfig.json', 'jsconfig.json']) {
+      let mtimeMs: number;
+      try {
+        mtimeMs = statSync(join(this.root, name)).mtimeMs;
+      } catch {
+        continue;
+      }
+      if (this.config?.file !== name || this.config.mtimeMs !== mtimeMs) {
+        this.config = { file: name, mtimeMs, aliases: readAliases(join(this.root, name)) };
+      }
+      return this.config.aliases;
+    }
+    return [];
+  }
+
   /** The current source text of a range, or null when the file is gone. */
   read(range: Pick<SourceRange, 'file' | 'start' | 'end'>): string | null {
     try {
@@ -194,7 +240,13 @@ export class ProjectIndex {
       }
     }
 
-    // 2. Search every source file for the same text.
+    // 2. Follow what the element shows back through the code to the one string it reads.
+    if (query.parent) {
+      const traced = traceText(this, stamps, wanted);
+      if (traced) return { kind: 'literal', confidence: 'traced', source: traced };
+    }
+
+    // 3. Search every source file for the same text.
     const stampFiles = new Set(stamps.map((value) => parseStamp(value)?.file));
     const matches: { source: SourceRange; attribute?: string }[] = [];
     for (const cached of this.files.values()) {
@@ -211,7 +263,7 @@ export class ProjectIndex {
       return { kind: 'ambiguous', candidates: matches.map((match) => match.source) };
     }
 
-    // 3. Try templates such as `${count} projects`.
+    // 4. Try templates such as `${count} projects`.
     for (const cached of this.files.values()) {
       if (!cached.analysis) continue;
       for (const template of cached.analysis.templates) {
@@ -222,6 +274,64 @@ export class ProjectIndex {
 
     return { kind: 'data' };
   }
+}
+
+/**
+ * The `paths` of a tsconfig.json, as paths from the project's root. Only what the file says
+ * itself: `paths` that come with `extends` are not read, and imports through them are not followed.
+ */
+function readAliases(path: string): Alias[] {
+  let config: { compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
+  try {
+    config = parseJsonc(readFileSync(path, 'utf8'));
+  } catch {
+    return [];
+  }
+  const options = config?.compilerOptions;
+  const paths = options?.paths;
+  if (!paths || typeof paths !== 'object') return [];
+  const base = typeof options.baseUrl === 'string' ? options.baseUrl : '.';
+  const aliases: Alias[] = [];
+  for (const [pattern, targets] of Object.entries(paths as Record<string, unknown>)) {
+    if ((pattern.match(/\*/g)?.length ?? 0) > 1 || !Array.isArray(targets)) continue;
+    const kept = targets.filter((target): target is string => typeof target === 'string').map((target) => posix.normalize(posix.join(base, target)));
+    if (kept.length) aliases.push({ pattern, targets: kept });
+  }
+  return aliases;
+}
+
+/** JSON with the comments and trailing commas that tsconfig.json allows. */
+function parseJsonc(text: string): never {
+  /** Copies the text, giving each character outside a string to `keep`, which says what to write for it. */
+  const outsideStrings = (input: string, keep: (at: number) => [string, number]): string => {
+    let out = '';
+    for (let i = 0; i < input.length; ) {
+      if (input[i] === '"') {
+        let end = i + 1;
+        while (end < input.length && input[end] !== '"') end += input[end] === '\\' ? 2 : 1;
+        out += input.slice(i, end + 1);
+        i = end + 1;
+      } else {
+        const [written, length] = keep(i);
+        out += written;
+        i += length;
+      }
+    }
+    return out;
+  };
+  const bare = outsideStrings(text, (i) => {
+    if (text.startsWith('//', i)) {
+      const end = text.indexOf('\n', i);
+      return ['', (end === -1 ? text.length : end) - i];
+    }
+    if (text.startsWith('/*', i)) {
+      const end = text.indexOf('*/', i + 2);
+      return [' ', (end === -1 ? text.length : end + 2) - i];
+    }
+    return [text[i], 1];
+  });
+  const strict = outsideStrings(bare, (i) => [bare[i] === ',' && /^\s*[}\]]/.test(bare.slice(i + 1)) ? '' : bare[i], 1]);
+  return JSON.parse(strict) as never;
 }
 
 /** Splits a rendered text into the fixed parts of a template and the data between them. */

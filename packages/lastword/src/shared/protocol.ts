@@ -18,9 +18,13 @@ export interface TextPart {
   fixed: boolean;
 }
 
-/** Where a rendered text comes from. See `core/project.ts`. */
+/**
+ * Where a rendered text comes from. See `core/project.ts`. A literal is found `exact`ly in the
+ * element that shows it or as a fixed prop of one that rendered it, `traced` by following the
+ * code the element shows it through (`core/trace.ts`), or by a `search` for its words.
+ */
 export type Resolution =
-  | { kind: 'literal'; confidence: 'exact' | 'search'; source: SourceRange; attribute?: string }
+  | { kind: 'literal'; confidence: 'exact' | 'traced' | 'search'; source: SourceRange; attribute?: string }
   | { kind: 'ambiguous'; candidates: SourceRange[] }
   | { kind: 'mixed'; source: SourceRange; parts: TextPart[] }
   | { kind: 'data' };

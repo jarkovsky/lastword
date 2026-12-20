@@ -54,7 +54,7 @@ export interface FileAnalysis {
 }
 
 /** Attributes whose values are never copy. */
-const NON_COPY_ATTRIBUTES = /^(class|className|id|href|src|srcSet|key|type|name|htmlFor|for|style|rel|target|role|method|action|lang|dir|viewBox|d|fill|stroke|xmlns|width|height|data-.*|on[A-Z].*)$/;
+export const NON_COPY_ATTRIBUTES = /^(class|className|id|href|src|srcSet|key|type|name|htmlFor|for|style|rel|target|role|method|action|lang|dir|viewBox|d|fill|stroke|xmlns|width|height|data-.*|on[A-Z].*)$/;
 
 function rangeOf(node: Node, file: string): SourceRange {
   return {

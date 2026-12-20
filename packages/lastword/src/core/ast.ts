@@ -39,6 +39,18 @@ export function parseSource(code: string, file: string): Node | null {
   }
 }
 
+/** Parses a file and gives up on the first thing that is wrong with it. */
+export function parseStrict(code: string, file: string): Node | null {
+  const plugins: string[] = [];
+  if (/\.[cm]?tsx?$/.test(file)) plugins.push('typescript');
+  if (!/\.[cm]?ts$/.test(file)) plugins.push('jsx');
+  try {
+    return parse(code, { sourceType: 'module', plugins: plugins as never }).program as unknown as Node;
+  } catch {
+    return null;
+  }
+}
+
 /** Visits every node depth-first, parents before children. */
 export function walk(root: Node, visit: (node: Node, parent: Node | null, key: string | null) => void): void {
   const step = (node: Node, parent: Node | null, key: string | null): void => {

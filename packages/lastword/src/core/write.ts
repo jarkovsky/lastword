@@ -1,5 +1,4 @@
-import { parse } from '@babel/parser';
-import { type Node, cleanJsxText, walk } from './ast.js';
+import { type Node, cleanJsxText, parseStrict, walk } from './ast.js';
 import { analyzeMarkdown } from './markdown.js';
 
 /**
@@ -48,18 +47,6 @@ export function rewriteText(code: string, file: string, place: Place, before: st
 }
 
 // ---- JavaScript and TypeScript ----
-
-/** Parses a file and gives up on the first thing that is wrong with it. */
-function parseStrict(code: string, file: string): Node | null {
-  const plugins: string[] = [];
-  if (/\.[cm]?tsx?$/.test(file)) plugins.push('typescript');
-  if (!/\.[cm]?ts$/.test(file)) plugins.push('jsx');
-  try {
-    return parse(code, { sourceType: 'module', plugins: plugins as never }).program as unknown as Node;
-  } catch {
-    return null;
-  }
-}
 
 /** Where a string may sit and still be taken for words a reader sees, when only a search found it. */
 function holdsCopy(parent: Node | null, key: string | null): boolean {

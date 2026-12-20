@@ -1,6 +1,8 @@
 import { lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
+import { parseStrict, walk } from '../core/ast.js';
 import type { ProjectIndex } from '../core/project.js';
+import { parseStamp } from '../core/stamp.js';
 import { rewriteText } from '../core/write.js';
 import type { Edit, SourceRange } from '../shared/protocol.js';
 
@@ -16,15 +18,36 @@ export const NOT_THE_SOURCE = /(^|\/)(__tests__|__mocks__|__snapshots__|tests?|e
 
 const skip = (why: string): Written => ({ written: false, why });
 
+/** Where each element of a file starts, as stamps name them, or null when the file does not parse. */
+function elementsAt(code: string, file: string): string | null {
+  const program = parseStrict(code, file);
+  if (!program) return null;
+  const starts: string[] = [];
+  walk(program, (node) => {
+    if (node.type === 'JSXOpeningElement') starts.push(`${node.loc.start.line}:${node.loc.start.column}`);
+  });
+  return starts.join(' ');
+}
+
+/** Where an edit goes. `traced` when it was found by following the code from the page's stamps. */
+export interface Place {
+  source: SourceRange;
+  guessed: boolean;
+  traced?: boolean;
+}
+
 /**
  * Where a text edit would be written, or why it is left to an agent.
  * @param around the local packages the project uses, read when a place is found by its words alone
+ * @param stampsFrom when the page's stamps were last known to name the code as it was: when the edit was
+ *   last saved, or, for an edit that puts another back, when that one landed
  */
 export function placeFor(
   index: ProjectIndex,
   edit: Edit,
   around?: () => ProjectIndex[],
-): { source: SourceRange; guessed: boolean } | { why: string } {
+  stampsFrom = edit.updatedAt,
+): Place | { why: string } {
   if (edit.kind !== 'text') return { why: 'only a retyped text is written directly' };
   if (!edit.after.trim()) return { why: 'the text was emptied' };
   const found = index.resolve({ text: edit.before, parent: edit.target.parent, callers: edit.target.callers });
@@ -35,7 +58,16 @@ export function placeFor(
   if (parent && /^[a-z][a-z0-9]*$/.test(parent.tag) && parent.tag !== edit.target.tag) {
     return { why: 'the code has moved on since the page was rendered' };
   }
+  // Followed from the places the page named when the edit was made: a file changed since may hold other code there.
+  if (found.confidence === 'traced') {
+    const stamps = [edit.target.parent, ...edit.target.callers].map((stamp) => (stamp ? parseStamp(stamp) : null));
+    if (stamps.some((stamp) => stamp && Math.floor(index.modifiedAt(stamp.file) ?? 0) > stampsFrom)) {
+      return { why: 'the code has moved on since the page was rendered' };
+    }
+  }
+  // Found through the element that shows it: what else holds the same words does not matter.
   if (found.confidence === 'exact') return { source: found.source, guessed: false };
+  if (found.confidence === 'traced') return { source: found.source, guessed: false, traced: true };
 
   // Found by its words alone: the one place in the project that holds them.
   if (NOT_THE_SOURCE.test(found.source.file)) return { why: 'the only match is in a test or a story' };
@@ -51,10 +83,13 @@ export function placeFor(
 /**
  * Writes one edit. The index must have been refreshed since the files last changed;
  * it is refreshed again here after a write, so that the next edit sees this one.
+ * @param placed where `placeFor` put the edit before other edits sent with it were written.
+ *   The page named its places before any of them, and a write that changes how many lines a
+ *   text takes moves what comes after it.
  */
-export function writeDirect(index: ProjectIndex, edit: Edit, around?: () => ProjectIndex[]): Written {
+export function writeDirect(index: ProjectIndex, edit: Edit, around?: () => ProjectIndex[], placed?: Place): Written {
   try {
-    const place = placeFor(index, edit, around);
+    const place = placed ?? placeFor(index, edit, around);
     if ('why' in place) return skip(place.why);
     const { source, guessed } = place;
 
@@ -71,6 +106,11 @@ export function writeDirect(index: ProjectIndex, edit: Edit, around?: () => Proj
 
     const result = rewriteText(code, source.file, source, edit.before, edit.after, guessed);
     if (!result.ok) return skip(result.why);
+    // An edit keeps the page's stamps to be put back with, and they name the line and column of
+    // elements: a place found by following the code from them must leave every element where it was.
+    if (place.traced && elementsAt(result.code, source.file) !== elementsAt(code, source.file)) {
+      return skip('the new text would move elements of the page in the code');
+    }
     writeFileSync(real, result.code);
     index.refresh(true);
     return { written: true, file: source.file, line: source.line };

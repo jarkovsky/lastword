@@ -30,6 +30,7 @@ const REASONS = [
   'the code would not read as typed',
   'the file would not read as typed',
   'the page shows the text differently than the file writes it',
+  'the new text would move elements of the page in the code',
   'the value needs care in front matter',
   'the text holds a mark that ends code',
   'the text would start a block of another kind',

@@ -80,6 +80,11 @@ export class Store extends EventEmitter {
   private wakers = new Set<string>();
   /** Where each edit was written that the store put into the code by itself. */
   private wrote = new Map<string, string>();
+  /**
+   * For an edit that puts another back, as it is sent: when the page's stamps it keeps were last known
+   * to name the code. They are the ones of the edit it puts back, not taken when it was made.
+   */
+  private stampsFrom = new Map<string, number>();
   /** Which agent has each edit or variation request in hand. */
   private taken = new Map<string, string>();
   /** What the hub's own agent replaced in the code for each note. Not part of what a page is told: it can be long. */
@@ -512,13 +517,15 @@ export class Store extends EventEmitter {
     let around: ProjectIndex[] | undefined;
     const outside = (): ProjectIndex[] => (around ??= this.packagesAround());
     const placed = edits.map((edit) => {
-      const place = placeFor(this.index, edit, outside);
-      if ('why' in place) return { edit, file: '', start: -1, why: place.why };
-      return { edit, file: place.source.file, start: place.source.start, why: '' };
+      const place = placeFor(this.index, edit, outside, this.stampsFrom.get(edit.id));
+      if ('why' in place) return { edit, place: null, file: '', start: -1, why: place.why };
+      return { edit, place, file: place.source.file, start: place.source.start, why: '' };
     });
     placed.sort((a, b) => (a.file === b.file ? b.start - a.start : a.file < b.file ? -1 : 1));
-    for (const { edit, start, why } of placed) {
-      const done = start === -1 ? null : writeDirect(this.index, edit, outside);
+    // Each is written where it was placed: placing it again after the others were written would
+    // read the page's stamps against code they no longer describe.
+    for (const { edit, place, why } of placed) {
+      const done = place ? writeDirect(this.index, edit, outside, place) : null;
       if (!done?.written) {
         this.handOver(edit, done?.why ?? why);
         continue;
@@ -587,7 +594,11 @@ export class Store extends EventEmitter {
     };
     this.edits.delete(id);
     this.edits.set(reverse.id, reverse);
+    // A text Last Word wrote itself into a place it followed the code to left every element where it was;
+    // what an agent did may have moved anything.
+    this.stampsFrom.set(reverse.id, edit.direct ? edit.updatedAt : edit.createdAt);
     this.send([reverse.id]);
+    this.stampsFrom.delete(reverse.id);
     return reverse;
   }
 

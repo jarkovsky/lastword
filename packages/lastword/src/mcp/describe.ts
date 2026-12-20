@@ -43,7 +43,7 @@ function whereOf(edit: Pick<Edit, 'target' | 'resolution'> & { kind?: Edit['kind
   const resolution = wholeElement ? undefined : edit.resolution;
   if (resolution?.kind === 'literal') {
     where.source = placeOf(base, hubRoot, resolution.source);
-    where.sourceFoundBy = resolution.confidence === 'exact' ? 'element' : 'search';
+    where.sourceFoundBy = resolution.confidence === 'search' ? 'search' : 'element';
     if (resolution.attribute) where.attribute = resolution.attribute;
   } else if (resolution?.kind === 'mixed') {
     where.source = placeOf(base, hubRoot, resolution.source);

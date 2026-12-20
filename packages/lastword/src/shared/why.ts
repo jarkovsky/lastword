@@ -32,6 +32,7 @@ const PLAIN: [RegExp, string][] = [
   [/^the page shows the text differently than the file writes it/, 'the file writes these words differently than the page shows them'],
   [/^(the value needs care|the text holds a mark that ends code|the text would start a block)/, 'the new words need care in the kind of file they are in'],
   [/^(the changed file would not parse|the change would alter more than the text|the new text did not end up|the (code|file) would not read as typed)/, 'putting the new words in would have changed more than the words'],
+  [/^the new text would move elements of the page in the code/, 'words of that length would move what stands after them on the same line of the code'],
   [/^(not a plain file|the file is outside the project|the file is not UTF-8|the file does not parse|the file could not be changed)/, 'the file they are in could not be changed safely'],
   [/^only a retyped text is written directly|^the change spans more than one text/, 'the words changed across more than one part of the element'],
   [/^the dev server writes nothing itself/, 'the dev server is set to write nothing itself'],

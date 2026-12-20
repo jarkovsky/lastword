@@ -369,6 +369,341 @@ test('words that a shared package of a monorepo holds as well are not a certain 
   }
 });
 
+/**
+ * A monorepo whose app shows rows that a page hands a component, and a shared package
+ * that holds the same sentences in an unrelated object. Returns a hub for the app.
+ */
+async function rowsApp() {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'lw-traced-')));
+  const put = (file, content) => {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
+    writeFileSync(join(repo, file), typeof content === 'string' ? content : JSON.stringify(content));
+  };
+  const link = (name, folder) => {
+    mkdirSync(dirname(join(repo, 'node_modules', name)), { recursive: true });
+    symlinkSync(join(repo, folder), join(repo, 'node_modules', name));
+  };
+  put('package.json', { private: true, workspaces: ['apps/*', 'packages/*'] });
+  put('apps/site/package.json', { name: 'site', dependencies: { '@acme/pricing': '*', '@acme/ui': '*' } });
+  put('apps/site/src/before-after.tsx', [
+    'export function BeforeAfter({ rows, afterLabel }) {',
+    '  return rows.map((row) => (',
+    '    <p key={row.after}>',
+    '      <span>',
+    '        <span className="sr-only">{afterLabel}: </span>',
+    '        {row.after}',
+    '      </span>',
+    '    </p>',
+    '  ));',
+    '}',
+    '',
+  ].join('\n'));
+  put('apps/site/src/home-page.tsx', [
+    "import { Panel } from '@acme/ui';",
+    "import { BeforeAfter } from './before-after';",
+    'const pains = [',
+    "  { before: 'Every month starts with the same manual exports.', after: 'Data that updates automatically.' },",
+    '];',
+    "const gains = [...more, { before: 'Nobody is sure the figures are right.', after: 'Numbers you can trust.' }];",
+    "const menu = [{ label: 'Settings' }];",
+    'function Shell({ menu, children }) {',
+    '  return <div><nav>{menu.map((item) => <a key={item.label}>{item.label}</a>)}</nav>{children}</div>;',
+    '}',
+    'export function HomePage() {',
+    '  return (',
+    '    <Shell menu={menu}>',
+    '      <BeforeAfter rows={pains} afterLabel="After" />',
+    '      <BeforeAfter rows={gains} afterLabel="After" />',
+    '      <Panel />',
+    '    </Shell>',
+    '  );',
+    '}',
+    '',
+  ].join('\n'));
+  put('packages/pricing/package.json', { name: '@acme/pricing' });
+  put('packages/pricing/src/plans.ts', "export const plans = { starter: { tagline: 'Data that updates automatically.', promise: 'Numbers you can trust.' } };\n");
+  // A shared panel with a heading of its own. Its package is not stamped, so the page names no element for it.
+  put('packages/ui/package.json', { name: '@acme/ui' });
+  put('packages/ui/src/Panel.tsx', 'export const Panel = () => <section><h2>Settings</h2></section>;\n');
+  link('@acme/pricing', 'packages/pricing');
+  link('@acme/ui', 'packages/ui');
+
+  const site = join(repo, 'apps/site');
+  const hub = await startHub(site, { direct: true });
+  const headers = { 'x-lastword-token': hub.token, 'content-type': 'application/json' };
+  const ask = (method, path, body) =>
+    fetch(`http://127.0.0.1:${hub.port}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }).then((response) => response.json());
+  const got = (file) => readFileSync(join(repo, file), 'utf8');
+  const at = (file, opening, nth = 0) => {
+    const code = got(`apps/site/${file}`);
+    let found = -1;
+    for (let i = 0; i <= nth; i++) found = code.indexOf(opening, found + 1);
+    const lines = code.slice(0, found).split('\n');
+    return `${file}:${lines.length}:${lines[lines.length - 1].length + 1}`;
+  };
+  /** What the page says of a row's text: the span that holds it, the row, the element that rendered the component, the layout. */
+  const row = (nth) => ({
+    parent: at('src/before-after.tsx', '<span>'),
+    callers: [at('src/before-after.tsx', '<p '), at('src/home-page.tsx', '<BeforeAfter', nth), at('src/home-page.tsx', '<div>'), at('src/home-page.tsx', '<Shell')],
+    tag: 'span',
+  });
+  return {
+    hub,
+    got,
+    at,
+    row,
+    send: async (...edits) => {
+      for (const one of edits) await ask('POST', '/api/edits', one);
+      return ask('POST', '/api/send', { ids: edits.map((one) => one.id) });
+    },
+    now: async (id) => (await ask('GET', '/api/state')).edits.find((one) => one.id === id),
+    observe: (id, shows) => ask('POST', '/api/observe', { id, shows }),
+    again: (id) => ask('POST', '/api/send', { ids: [id] }),
+  };
+}
+
+test('a text read from a list that a page handed the component is written there, though a shared package holds the same words', async () => {
+  const app = await rowsApp();
+  try {
+    const plans = app.got('packages/pricing/src/plans.ts');
+    // The span shows `row.after`; the row is one of `rows`; `rows` is what `<BeforeAfter rows={pains}>` gave;
+    // `pains` is written out above it. The words were followed there, not searched for.
+    const followed = edit('Data that updates automatically.', 'Reports that refresh themselves.', app.row(0), { id: 't1' });
+    // The same component, handed a list built with a spread: what it holds is not all written out, so the package counts.
+    const spread = edit('Numbers you can trust.', 'Figures you can rely on.', app.row(1), { id: 't2' });
+    // The shared panel's own heading. The layout around it was handed a menu with the same word,
+    // which says nothing about where the heading got it.
+    const panel = edit('Settings', 'Preferences', { callers: [app.at('src/home-page.tsx', '<Panel'), app.at('src/home-page.tsx', '<div>'), app.at('src/home-page.tsx', '<Shell')], tag: 'h2' }, { id: 't3' });
+    const answer = await app.send(followed, spread, panel);
+    assert.deepEqual([answer.sent, answer.handed], [3, 2]);
+    const home = app.got('apps/site/src/home-page.tsx');
+    assert.ok(home.includes("after: 'Reports that refresh themselves.' },"));
+    assert.ok(home.includes("after: 'Numbers you can trust.' }];"));
+    assert.ok(home.includes("const menu = [{ label: 'Settings' }];"));
+    assert.equal(app.got('packages/pricing/src/plans.ts'), plans);
+    assert.deepEqual([(await app.now('t1')).status, (await app.now('t1')).direct], ['landed', true]);
+    assert.deepEqual([(await app.now('t2')).status, (await app.now('t3')).status], ['sent', 'sent']);
+
+    // The menu's own link goes to the agent as well. The layout it is read through renders what it wraps,
+    // and what it wraps may hold another layout, made where no stamp shows it, such as in MDX.
+    const link = edit('Settings', 'Preferences', { parent: app.at('src/home-page.tsx', '<a '), callers: [app.at('src/home-page.tsx', '<nav>'), app.at('src/home-page.tsx', '<div>'), app.at('src/home-page.tsx', '<Shell')], tag: 'a' }, { id: 't4' });
+    assert.equal((await app.send(link)).handed, 1);
+    assert.ok(app.got('apps/site/src/home-page.tsx').includes("const menu = [{ label: 'Settings' }];"));
+  } finally {
+    await app.hub.close();
+  }
+});
+
+test('a text written where it was followed to is still proved by the page, and put back when the page does not show it', async () => {
+  const app = await rowsApp();
+  try {
+    const before = app.got('apps/site/src/home-page.tsx');
+    const change = edit('Data that updates automatically.', 'Reports that refresh themselves.', app.row(0), { id: 'p1' });
+    assert.equal((await app.send(change)).handed, 0);
+    assert.notEqual(app.got('apps/site/src/home-page.tsx'), before);
+
+    // The page went on showing the old words: they came from somewhere else after all.
+    await app.observe('p1', 'Data that updates automatically.');
+    const failed = await app.now('p1');
+    assert.equal(failed.status, 'mismatch');
+    assert.match(failed.result, /written into the code, but the page did not change/);
+
+    // Sent again, the file is put back first, and the change is for an agent.
+    assert.equal((await app.again('p1')).handed, 1);
+    assert.equal(app.got('apps/site/src/home-page.tsx'), before);
+    const handed = await app.now('p1');
+    assert.equal(handed.status, 'sent');
+    assert.match(handed.previous, /wrote this into src\/home-page\.tsx, line 4 .* put back/);
+  } finally {
+    await app.hub.close();
+  }
+});
+
+/** A hub of its own, writing directly, for a project of one page. */
+async function onePage(page) {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'lw-one-page-')));
+  mkdirSync(join(folder, 'src'));
+  writeFileSync(join(folder, 'src/page.tsx'), page);
+  const own = await startHub(folder, { direct: true });
+  const ask = (method, path, body) =>
+    fetch(`http://127.0.0.1:${own.port}${path}`, {
+      method,
+      headers: { 'x-lastword-token': own.token, 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }).then((response) => response.json());
+  const got = () => readFileSync(join(folder, 'src/page.tsx'), 'utf8');
+  return {
+    hub: own,
+    got,
+    put: (code) => writeFileSync(join(folder, 'src/page.tsx'), code),
+    /** The stamp of the `nth` element that opens with `opening`, as the page has it now. */
+    at: (opening, nth = 0) => {
+      let found = -1;
+      for (let i = 0; i <= nth; i++) found = got().indexOf(opening, found + 1);
+      const lines = got().slice(0, found).split('\n');
+      return `src/page.tsx:${lines.length}:${lines[lines.length - 1].length + 1}`;
+    },
+    save: (one) => ask('POST', '/api/edits', one),
+    send: (...ids) => ask('POST', '/api/send', { ids }),
+    revert: (id, newId) => ask('POST', '/api/revert', { id, newId }),
+    now: async (id) => (await ask('GET', '/api/state')).edits.find((one) => one.id === id),
+  };
+}
+
+test('texts sent together are written where the page saw them, though one of them shortens the file above another', async () => {
+  const page = [
+    "const PRIMARY = 'Keep';",
+    "const SECONDARY = 'Keep';",
+    'export function Page() {',
+    '  return (',
+    '    <main>',
+    '      <p>',
+    '        A paragraph that runs',
+    '        over three lines',
+    '        to the end.',
+    '      </p>',
+    '      <button>{PRIMARY}</button>',
+    '      <hr />',
+    '      <button>{SECONDARY}</button>',
+    '    </main>',
+    '  );',
+    '}',
+    '',
+  ].join('\n');
+  const app = await onePage(page);
+  try {
+    // The paragraph comes later in the file than the const the button shows, so it is written first,
+    // and its three lines become one. The button's stamp was taken before that.
+    const paragraph = edit('A paragraph that runs over three lines to the end.', 'Short now.', { parent: app.at('<p>'), callers: [app.at('<main>')], tag: 'p' });
+    const button = edit('Keep', 'Store', { parent: app.at('<button>'), callers: [app.at('<main>')], tag: 'button' });
+    await app.save(paragraph);
+    await app.save(button);
+    assert.equal((await app.send(paragraph.id, button.id)).handed, 0);
+    assert.equal(app.got(), page.replace("PRIMARY = 'Keep'", "PRIMARY = 'Store'").replace(/<p>\n[^]*?<\/p>/, '<p>\n        Short now.\n      </p>'));
+  } finally {
+    await app.hub.close();
+  }
+});
+
+test('a text followed through the code from a stamp the file has moved on from is left to the agent', async () => {
+  const page = [
+    "const NAV = [{ label: 'Company' }, { label: 'Blog' }];",
+    "const END = [{ label: 'Company' }, { label: 'Jobs' }];",
+    'export function Page() {',
+    '  return (',
+    '    <main>',
+    '      <h1>Welcome</h1>',
+    '      <nav>{NAV.map((link) => <a key={link.label}>{link.label}</a>)}</nav>',
+    '      <div>{END.map((link) => <a key={link.label}>{link.label}</a>)}</div>',
+    '    </main>',
+    '  );',
+    '}',
+    '',
+  ].join('\n');
+  const app = await onePage(page);
+  try {
+    const target = { parent: app.at('<a '), callers: [app.at('<nav>'), app.at('<main>')], tag: 'a' };
+    // Made on the page, and not sent yet.
+    const company = edit('Company', 'About us', target, { id: 'moved' });
+    await app.save(company);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Then the heading goes, and the links below move up to where the nav's stamp points.
+    app.put(page.replace('      <h1>Welcome</h1>\n', ''));
+    assert.equal((await app.send('moved')).handed, 1);
+    assert.equal(app.got(), page.replace('      <h1>Welcome</h1>\n', ''));
+
+    // Made again on the page as it is now, it is written into the nav.
+    const again = edit('Company', 'About us', { parent: app.at('<a '), callers: [app.at('<nav>'), app.at('<main>')], tag: 'a' }, { id: 'fresh' });
+    await app.save(again);
+    assert.equal((await app.send('fresh')).handed, 0);
+    assert.ok(app.got().startsWith("const NAV = [{ label: 'About us' }, { label: 'Blog' }];\nconst END = [{ label: 'Company' }"));
+  } finally {
+    await app.hub.close();
+  }
+});
+
+test('a text followed through the code is put back only where its stamps still name the same code', async () => {
+  const page = (label) =>
+    [
+      `const NAV = [{ label: ${label} }];`,
+      "const END = [{ label: 'About us' }];",
+      'export function Page() {',
+      '  return (',
+      '    <main>',
+      '      <p>',
+      '        A paragraph that runs',
+      '        over two lines.',
+      '      </p>',
+      '      <nav>{NAV.map((link) => <a key={link.label}>{link.label}</a>)}</nav>',
+      '      <nav>{END.map((link) => <a key={link.label}>{link.label}</a>)}</nav>',
+      '    </main>',
+      '  );',
+      '}',
+      '',
+    ].join('\n');
+  const nav = (app) => ({ parent: app.at('<a '), callers: [app.at('<nav>'), app.at('<main>')], tag: 'a' });
+
+  // Written on one line instead of two, the words would move both lists up a line. The edit keeps
+  // the page's stamps to put the words back with, and the first one would then name the second list.
+  const twoLines = await onePage(page('`Company\n  info`'));
+  try {
+    const company = edit('Company info', 'About us', nav(twoLines));
+    await twoLines.save(company);
+    assert.equal((await twoLines.send(company.id)).handed, 1);
+    assert.equal(twoLines.got(), page('`Company\n  info`'));
+  } finally {
+    await twoLines.hub.close();
+  }
+
+  // Longer words before an element on the same line move it along that line.
+  const oneLine = "const SAVE = 'Save'; export const Page = () => <main><button>{SAVE}</button></main>;\n";
+  const sameLine = await onePage(oneLine);
+  try {
+    const save = edit('Save', 'Store it', { parent: sameLine.at('<button>'), callers: [sameLine.at('<main>')], tag: 'button' });
+    await sameLine.save(save);
+    assert.equal((await sameLine.send(save.id)).handed, 1);
+    assert.equal(sameLine.got(), oneLine);
+  } finally {
+    await sameLine.hub.close();
+  }
+
+  // Below every element, the words may take fewer lines: nothing the page names moves.
+  const below = (intro) => ['export function Page() {', '  return <main><p>{INTRO}</p></main>;', '}', `const INTRO = ${intro};`, ''].join('\n');
+  const atEnd = await onePage(below('`Hello\n  there`'));
+  try {
+    const hello = edit('Hello there', 'Hi there', { parent: atEnd.at('<p>'), callers: [atEnd.at('<main>')], tag: 'p' });
+    await atEnd.save(hello);
+    assert.equal((await atEnd.send(hello.id)).handed, 0);
+    assert.equal(atEnd.got(), below('`Hi there`'));
+  } finally {
+    await atEnd.hub.close();
+  }
+
+  const app = await onePage(page("'Company info'"));
+  try {
+    // Written, and put back: the stamps still name the first list.
+    const company = edit('Company info', 'About us', nav(app), { id: 'first' });
+    await app.save(company);
+    assert.equal((await app.send('first')).handed, 0);
+    assert.equal(app.got(), page("'About us'"));
+    assert.equal((await app.revert('first', 'back')).status, 'landed');
+    assert.equal(app.got(), page("'Company info'"));
+
+    // Written again, then the paragraph above becomes one line: the stamps the edit was made with
+    // now name the second list, which holds the same words. Put back, it goes to the agent.
+    const again = edit('Company info', 'About us', nav(app), { id: 'second' });
+    await app.save(again);
+    assert.equal((await app.send('second')).handed, 0);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    app.put(app.got().replace('A paragraph that runs\n        over two lines.', 'A paragraph on one line.'));
+    const shifted = app.got();
+    assert.equal((await app.revert('second', 'back again')).status, 'sent');
+    assert.equal(app.got(), shifted);
+  } finally {
+    await app.hub.close();
+  }
+});
+
 test('other wordings are kept until they are picked from or turned down, across a restart of the hub', async () => {
   const kept = realpathSync(mkdtempSync(join(tmpdir(), 'lw-wordings-')));
   const ask = { id: 'v1', page: '/', target: { callers: [], tag: 'h1' }, text: 'Old heading', count: 3, instruction: 'shorter', surroundings: '' };
