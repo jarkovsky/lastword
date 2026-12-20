@@ -326,6 +326,33 @@ test('with more contrast asked for, the glass is solid and has no lit rim, on a 
   }
 });
 
+test('on a page that loads fast, the tools take their place half way above the agent\'s card at once, and keep it', { skip, timeout: TIMEOUT }, async () => {
+  // With nothing to follow on the page, the editor draws once and then waits: the tools must be in their place by then.
+  const page = await open('', 'off');
+  try {
+    /** The top of the tools, and where it belongs: half way between the top of the window and the agent's card. */
+    const where = () =>
+      page.evaluate(() => {
+        const root = document.querySelector('last-word-root').shadowRoot;
+        const rail = root.querySelector('.rail').getBoundingClientRect();
+        const card = root.querySelector('.dock').getBoundingClientRect();
+        return { top: Math.round(rail.top), belongs: Math.max(8, Math.round((card.top - 8 - rail.height) / 2)) };
+      });
+    // A page loaded again comes from the browser's cache, faster than the first time. A few tries, since how fast varies.
+    for (let load = 1; load <= 4; load++) {
+      await page.reload();
+      await ui(page, '.rail').waitFor();
+      await page.waitForTimeout(300);
+      const soon = await where();
+      assert.equal(soon.top, soon.belongs, `load ${load}, right after it`);
+      await page.waitForTimeout(1500);
+      assert.equal((await where()).top, soon.top, `load ${load}, a moment later`);
+    }
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('a retyped text is written into the code at once, with no agent, and its marker goes by itself', { skip, timeout: TIMEOUT }, async () => {
   const page = await open();
   const runsBefore = lines('claude.jsonl').length;

@@ -139,7 +139,12 @@ export class Pins {
   private rules: CSSStyleSheet | null = null;
   /** The editor's styles, shared by every shadow root. */
   private readonly sheet: CSSStyleSheet | null = null;
-  private scrolledAt = 0;
+  /**
+   * When something last scrolled. Never, to start with: `performance.now()` counts from the page's start, so a 0 here
+   * would hold everything still for the first moment of a page that loads fast, and the tools would stay where they
+   * start until something else drew the editor again.
+   */
+  private scrolledAt = -Infinity;
 
   /**
    * @param host The editor's own element. Pins are its children, so the page's styles and scripts leave them alone.
