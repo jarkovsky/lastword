@@ -619,8 +619,11 @@ test('what the agent made of a note is seen against how it was: while a button i
     assert.match((await markerOn(page, 'header')).title, /^A note\. Done, says the agent/);
     // Resolved, the note is done and gone, and the code keeps what the agent made.
     await clickMarker(page, hero, 'A note');
+    // The page lets the note go at once and tells the hub meanwhile: the hub has let it go once it has answered.
+    const told = page.waitForResponse((response) => response.url().includes('/api/dismiss'));
     await click(page, cardButton(page, 'Resolve'));
     await until(async () => (await markers(page)).length === 0, 'the marker to go');
+    assert.equal((await told).ok(), true);
     assert.equal((await edits()).length, 0);
     assert.match(read(source), /className="hero" style=/);
   } finally {
