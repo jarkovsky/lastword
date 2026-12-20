@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, markers, noteField, pinNote, retype, switchOn, tool, typed, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, markers, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until } from './support.js';
 
 /**
  * The editor as a person meets it in their own app, in a real browser with a real
@@ -253,6 +253,77 @@ test('hiding the editor keeps what was changed and takes every mark off the page
   await until(async () => (await markers(page)).length === 3, 'the markers to come back');
   assert.equal(await status(page), '3 to send');
   await tidy(page);
+});
+
+test("the editor takes the page's tone, dark on a dark page and light again on a light one, and what it sets on the page itself changes nothing", { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    const dark = () => page.locator('last-word-root').evaluate((root) => root.hasAttribute('data-lw-dark'));
+    /** How light the words of the agent's card are, 0 to 255. */
+    const words = () => ui(page, '.dock .changes').evaluate((element) => Math.min(...getComputedStyle(element).color.match(/\d+/g).slice(0, 3).map(Number)));
+    assert.equal(await dark(), false);
+    assert.ok((await words()) < 128, 'dark words on a light page');
+    // Every change of tone is counted from here on.
+    await page.evaluate(() => {
+      window.__tones = 0;
+      new MutationObserver((records) => (window.__tones += records.length)).observe(document.querySelector('last-word-root'), { attributes: true, attributeFilter: ['data-lw-dark'] });
+    });
+
+    // The app turns dark the way many do, on its body, at run time.
+    await page.evaluate(() => (document.body.style.background = '#0e0f11'));
+    await until(dark, 'the dark tone');
+    await until(async () => (await words()) > 128, 'light words on the dark page');
+
+    // A colour changed in a style sheet's rules changes no attribute, so the editor is not told of it: the page
+    // is light again, and the editor stays dark until something it listens to asks it to look again. Its own
+    // mark on the root element, which says what the pointer shows in each mode, is not such a thing.
+    await page.evaluate(() => {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync('body { background: #fafafa !important; }');
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    });
+    const mode = () => page.evaluate(() => document.documentElement.getAttribute('data-lw-mode'));
+    const at = await point(page.locator('main .lead'));
+    await page.mouse.move(at.x, at.y, { steps: 3 });
+    await until(async () => (await mode()) === 'text', "the editor's mark on the root element");
+    await page.keyboard.press('Escape');
+    await until(async () => (await mode()) === null, "the editor's mark to go");
+    await switchOn(page, 'note');
+    await until(async () => (await mode()) === 'note', "the editor's mark for the note tool");
+    await page.waitForTimeout(400);
+    assert.equal(await dark(), true, 'its own mark made it look at the page again');
+    assert.equal(await page.evaluate(() => window.__tones), 1);
+
+    // A change to the body's attributes is something it listens to: it looks again, and takes the light tone.
+    await page.evaluate(() => document.body.style.removeProperty('background'));
+    await until(async () => !(await dark()), 'the light tone again');
+    await until(async () => (await words()) < 128, 'dark words again');
+    await page.waitForTimeout(400);
+    // Once each way, with no flicker between.
+    assert.equal(await page.evaluate(() => window.__tones), 2);
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('with more contrast asked for, the glass is solid and has no lit rim, on a light page and on a dark one', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    await page.emulateMedia({ contrast: 'more' });
+    /** The glass behind the agent's card: its blur and its rim. */
+    const glass = () =>
+      ui(page, '.dock').evaluate((dock) => {
+        const behind = getComputedStyle(dock, '::before');
+        return { blur: behind.backdropFilter, rim: behind.boxShadow.includes('inset') };
+      });
+    assert.deepEqual(await glass(), { blur: 'none', rim: false }, 'on a light page');
+    await page.evaluate(() => (document.body.style.background = '#0e0f11'));
+    await page.locator('last-word-root[data-lw-dark]').waitFor({ state: 'attached' });
+    assert.deepEqual(await glass(), { blur: 'none', rim: false }, 'on a dark page');
+  } finally {
+    await page.evaluate(() => document.body.style.removeProperty('background'));
+    await tidy(page);
+  }
 });
 
 test('a retyped text is written into the code at once, with no agent, and its marker goes by itself', { skip, timeout: TIMEOUT }, async () => {

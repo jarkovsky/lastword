@@ -5,6 +5,7 @@ import { ALT, type Child, MOD, button, counter, glyph, grow, h, isMac, keepCaret
 import { DockPlace } from './dock-place.js';
 import {
   CLONE_ATTR,
+  DARK_ATTR,
   HOST_TAG,
   MODE_ATTR,
   STAMP_ATTR,
@@ -31,6 +32,7 @@ import { Session, UNREACHABLE, inHand } from './session.js';
 import { Spots } from './spots.js';
 import { css, pageCss } from './styles.js';
 import { EXPLAIN_ATTR, Tips } from './tip.js';
+import { watchTone } from './tone.js';
 import { beforeComposing, cutFrom, keepUnseen, oneLine, selectAllOf, typeInto } from './unseen.js';
 
 declare global {
@@ -218,10 +220,14 @@ interface Marker {
   pin: Pin;
   button: HTMLButtonElement;
   nodes: (HTMLElement | Text)[];
+  /** Whether what it marks holds blocks of its own, such as a card, rather than lines of text. */
+  boxed: boolean;
   ids: string[];
   /** Other wordings that wait to be picked from, each with the text it is for. */
   wordings: Wording[];
   sig: string;
+  /** How wide its button is, 0 until it is measured: once it is shown, and again whenever what it holds changes. */
+  wide: number;
 }
 
 interface Wording {
@@ -319,26 +325,101 @@ function covered(anchor: Element, x: number, y: number): boolean {
   return false;
 }
 
-/** The part of the screen a marker's edits take up. */
-function markerRect(marker: Marker): DOMRect | null {
+/** The part of the screen a marker's edits take up, with the marker itself when it is shown: what the card it opens keeps clear of. */
+function markedRect(marker: Marker): DOMRect | null {
   let left = Infinity;
   let top = Infinity;
   let right = -Infinity;
   let bottom = -Infinity;
-  for (const node of marker.nodes) {
-    const rect = rectOf(node);
-    if (!rect || (!rect.width && !rect.height)) continue;
+  const take = (rect: DOMRect): void => {
     left = Math.min(left, rect.left);
     top = Math.min(top, rect.top);
     right = Math.max(right, rect.right);
     bottom = Math.max(bottom, rect.bottom);
+  };
+  for (const node of marker.nodes) {
+    const rect = rectOf(node);
+    if (rect && (rect.width || rect.height)) take(rect);
   }
-  return left === Infinity ? null : new DOMRect(left, top, right - left, bottom - top);
+  if (left === Infinity) return null;
+  if (marker.pin.shown) {
+    const own = marker.button.getBoundingClientRect();
+    if (own.width) take(own);
+  }
+  return new DOMRect(left, top, right - left, bottom - top);
+}
+
+/** A marker's height, and its width with one glyph (`.marker` in `styles.ts`). */
+const MARKER_SIZE = 22;
+/** How wide a marker is with the spinner or the tick beside its glyph. */
+const WIDE_MARKER = 38;
+
+/** Whether an element holds blocks of its own, such as a card, rather than lines of text. */
+function holdsBlocks(element: HTMLElement): boolean {
+  for (const child of element.children) {
+    const display = getComputedStyle(child).display;
+    if (display !== 'none' && display !== 'contents' && !display.startsWith('inline')) return true;
+  }
+  return false;
+}
+
+/**
+ * Where a marker `wide` pixels wide goes, so that it hides none of the words it marks: past the end of their
+ * last line, a little apart, where their block or the one it is in leaves room for it; else over the end of
+ * their first line, above them.
+ * On something that holds blocks of its own, such as a card, it sits on the top edge near the right corner,
+ * over the padding. It stays inside the window from side to side. The place follows from the layout alone,
+ * never from where the pointer is; the pin holds it to the element while the page scrolls.
+ */
+function markerSpot(marker: Marker, wide: number): { left: number; top: number } | null {
+  const width = window.innerWidth;
+  const held = (left: number, top: number): { left: number; top: number } => ({
+    left: Math.round(Math.max(4, Math.min(left, width - wide - 4))),
+    top: Math.round(top),
+  });
+  const block = marker.key.isConnected ? marker.key.getBoundingClientRect() : null;
+  const onEdge = block?.width ? held(block.right - wide - 10, block.top - MARKER_SIZE / 2) : null;
+  if (marker.boxed && onEdge) return onEdge;
+  const rects: DOMRect[] = [];
+  const range = document.createRange();
+  for (const node of marker.nodes) {
+    if (!node.isConnected) continue;
+    range.selectNodeContents(node);
+    for (const rect of range.getClientRects()) if (rect.width && rect.height) rects.push(rect);
+  }
+  // Nothing of it is drawn as text, such as an image: it is marked like a box.
+  if (!rects.length) return onEdge;
+  /** The line a box of text is on: those whose middle lies within its height. */
+  const line = (of: DOMRect): { end: number; top: number; bottom: number } => {
+    const on = rects.filter((rect) => rect.top + rect.height / 2 > of.top && rect.top + rect.height / 2 < of.bottom);
+    return { end: Math.max(...on.map((rect) => rect.right)), top: Math.min(...on.map((rect) => rect.top)), bottom: Math.max(...on.map((rect) => rect.bottom)) };
+  };
+  const last = line(rects.reduce((low, rect) => (rect.bottom > low.bottom + 0.5 ? rect : low)));
+  // Beside its block there is room up to the edge of the block it is in: a card's padding, or a column's margin.
+  const around = block && marker.key.parentElement?.getBoundingClientRect();
+  const room = Math.min(width - 4, Math.max(block?.right ?? 0, around?.right ?? 0) || width);
+  const gap = 4;
+  // Room is kept for a marker with the spinner or the tick beside its glyph, so that it stays put when it widens.
+  if (last.end + gap + Math.max(wide, WIDE_MARKER) <= room) return held(last.end + gap, (last.top + last.bottom) / 2 - MARKER_SIZE / 2);
+  const first = line(rects.reduce((upper, rect) => (rect.top < upper.top - 0.5 ? rect : upper)));
+  return held(first.end - wide, first.top - MARKER_SIZE - 2);
 }
 
 /** Whether an element fills its line, so that what is beside it is not the rest of its sentence. */
 function fillsLine(element: Element): boolean {
   return !getComputedStyle(element).display.startsWith('inline');
+}
+
+/**
+ * Makes a card grow, as it comes in, from its own point nearest the middle of the part of the page it belongs to.
+ * `box` is the card's pin, measured before it was placed: the pin is as large as the card, and reading the card
+ * itself after the pin has moved would make the browser lay out the page again on every frame.
+ */
+function arriveFrom(card: HTMLElement, at: { left: number; top: number }, from: DOMRect, box: DOMRect): void {
+  const x = Math.round(Math.min(Math.max(from.left + from.width / 2 - at.left, 0), Math.round(box.width)));
+  const y = Math.round(Math.min(Math.max(from.top + from.height / 2 - at.top, 0), Math.round(box.height)));
+  const origin = `${x}px ${y}px`;
+  if (card.style.transformOrigin !== origin) card.style.transformOrigin = origin;
 }
 
 class Editor {
@@ -362,6 +443,8 @@ class Editor {
   private readonly peek: Peek;
   /** Explanations of the editor's own buttons. */
   private readonly tips: Tips;
+  /** Reads again whether the page is light or dark, which all the editor draws follows. */
+  private readonly readTone: () => void;
 
   /** The tools, down a side edge of the window: the right one, over the agent's card, until the person drags them. */
   private readonly rail = new Rail(
@@ -378,11 +461,11 @@ class Editor {
   private readonly agentPane = h('div', { class: 'pane' }, this.feed, this.help);
   private readonly thread = h('div', { class: 'thread' }, this.changesPane, this.agentPane);
   private readonly sendAll = h('div');
-  private readonly message = h('textarea', { placeholder: 'Ask for a change on this page…', rows: 1, 'aria-label': 'Message for the agent' });
+  private readonly message = h('textarea', { placeholder: 'Ask for a change on this page…', rows: 2, 'aria-label': 'Message for the agent' });
   private readonly controls = h('div', { class: 'controls' });
   private readonly plane = sendButton(() => this.sendMessage());
   private readonly composer = h('div', { class: 'composer' }, this.message, h('div', { class: 'under' }, this.controls, this.plane));
-  private readonly dock = h('div', { class: 'surface dock' }, this.head, this.thread, this.sendAll, this.composer);
+  private readonly dock = h('div', { class: 'dock' }, this.head, this.thread, this.sendAll, this.composer);
   /** Where the agent's card sits on the bottom edge, and moving it there by its head. */
   private readonly dockPlace = new DockPlace(
     this.dock,
@@ -491,6 +574,9 @@ class Editor {
     this.popPin.root.append(this.popover);
     document.head.append(h('style', { [STYLE_ATTR]: true }, pageCss));
     this.mount();
+    // One tone for all the editor draws, light or dark, read from the page. The attributes the editor itself
+    // puts on the page's root element change nothing of it.
+    this.readTone = watchTone(this.host, (name) => name.startsWith('data-lw'), (dark) => this.host.toggleAttribute(DARK_ATTR, dark));
 
     onEnter(this.message, () => this.sendMessage());
     this.message.addEventListener('input', () => this.fitMessage());
@@ -623,6 +709,9 @@ class Editor {
     if (this.open === open) return;
     this.open = open;
     remember('lastword:open', open ? '1' : '0');
+    // A page can change its colours in ways nothing tells of, such as a rule of its style sheets: called, the
+    // editor looks again.
+    if (open) this.readTone();
     if (!open) {
       // A note that was being written is kept, as when the person clicks on.
       this.pop?.leave?.();
@@ -1077,10 +1166,15 @@ class Editor {
     this.render();
   }
 
-  /** Lets the box for writing to the agent grow with what is written, and shows whether there is something to send. */
+  /**
+   * Lets the box for writing to the agent grow with what is written, from two lines to about eight, and shows
+   * whether there is something to send. While there is, its own button is the filled one, not the one that sends the changes.
+   */
   private fitMessage(): void {
-    grow(this.message, 38, 120);
-    this.plane.classList.toggle('ready', !!this.message.value.trim());
+    grow(this.message, 52, 170);
+    const written = !!this.message.value.trim();
+    this.plane.classList.toggle('ready', written);
+    this.dock.classList.toggle('writing', written);
   }
 
   private openInEditor(target: Text | Element | Edit): void {
@@ -2190,7 +2284,7 @@ class Editor {
     const marker = [...this.markers.values()].find((item) => item.ids.includes(edit.id));
     if (marker) {
       marker.key.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      this.openItems(marker.ids, marker.key, () => markerRect(marker));
+      this.openItems(marker.ids, marker.key, () => markedRect(marker));
     } else {
       this.openItems([edit.id], null, () => this.dock.getBoundingClientRect());
     }
@@ -2358,17 +2452,18 @@ class Editor {
       let marker = this.markers.get(key);
       if (!marker) {
         const pin = this.pins.create(4, true);
-        const made: Marker = { key, pin, button: h('button', { class: 'marker', type: 'button' }), nodes: [], ids: [], wordings: [], sig: '' };
+        const made: Marker = { key, pin, button: h('button', { class: 'marker', type: 'button' }), nodes: [], boxed: false, ids: [], wordings: [], sig: '', wide: 0 };
         made.button.addEventListener('click', () => {
           if (this.showsItems(key)) this.closePopover();
           else if (!made.ids.length && made.wordings.length) this.openWordings(made.wordings[0].node, made.wordings[0].request);
-          else this.openItems(made.ids, key, () => markerRect(made));
+          else this.openItems(made.ids, key, () => markedRect(made));
           this.render();
         });
         pin.root.append(made.button);
         this.markers.set(key, (marker = made));
       }
       marker.nodes = group.nodes;
+      marker.boxed = group.nodes.some((node) => node instanceof HTMLElement && holdsBlocks(node));
       marker.ids = group.edits.map((edit) => edit.id);
       marker.wordings = group.wordings;
       const asked = group.wordings.map((wording) => wording.request.status);
@@ -2381,6 +2476,7 @@ class Editor {
       const sig = `${tone}|${texts}|${notes}|${open}|${asked.join()}`;
       if (sig === marker.sig) continue;
       marker.sig = sig;
+      marker.wide = 0;
       marker.button.className = `marker ${open ? 'open' : ''}`;
       marker.button.dataset.tone = tone;
       const what = [
@@ -2439,29 +2535,29 @@ class Editor {
     }
     if (this.frames++ % 20 === 0) this.mount();
     this.showCursor(this.cursor);
-    const width = window.innerWidth;
     const active = this.session.active;
     const moving = !this.pins.settled;
     if (this.wasMoving && !moving) this.hoverAgain();
     this.wasMoving = moving;
 
+    // What a note that is being written is for: it is picked, like a text that is retyped.
+    const noting = this.on && this.pop?.kind === 'note' && this.pop.element instanceof HTMLElement ? this.pop.element : null;
     // What the pointer is over.
-    const hover = this.on && this.hover && this.hover.block.isConnected && this.hover.block !== this.selected ? this.hover : null;
+    const hover = this.on && this.hover && this.hover.block.isConnected && this.hover.block !== this.selected && this.hover.block !== noting ? this.hover : null;
     const hoverRect = hover ? hover.block.getBoundingClientRect() : null;
     if (hover && hoverRect && hoverRect.width > 0 && hoverRect.height > 0) {
-      size(this.hoverOutline, hoverRect.width + 6, hoverRect.height + 6);
+      // The same box as the outline of what is picked, so that picking it moves nothing.
+      size(this.hoverOutline, hoverRect.width + 8, hoverRect.height + 8);
       this.hoverOutline.classList.toggle('locked', !!this.hoverInfo?.locked);
-      this.pins.place(this.hoverPin, hover.block, hoverRect.left - 3, hoverRect.top - 3);
-      // The card for a note says what it is about; the label would only lie over it.
-      const noted = this.pop?.kind === 'note' && this.pop.element === hover.block;
-      if (this.hoverInfo && !active && !noted) {
+      this.pins.place(this.hoverPin, hover.block, hoverRect.left - 4, hoverRect.top - 4);
+      if (this.hoverInfo && !active) {
         if (this.tag.dataset.text !== this.hoverInfo.text) {
           this.tag.dataset.text = this.hoverInfo.text;
           this.tag.replaceChildren(...(this.hoverInfo.locked ? [glyph('lock')] : []), this.hoverInfo.text);
         }
         this.tag.classList.toggle('locked', this.hoverInfo.locked);
-        const above = this.spots.goesAbove('tag', hover.block, () => hoverRect.top - 26 > 4);
-        this.pins.place(this.tagPin, hover.block, Math.max(4, hoverRect.left - 3), above ? hoverRect.top - 26 : hoverRect.bottom + 6);
+        const above = this.spots.goesAbove('tag', hover.block, () => hoverRect.top - 27 > 4);
+        this.pins.place(this.tagPin, hover.block, Math.max(4, hoverRect.left - 4), above ? hoverRect.top - 27 : hoverRect.bottom + 7);
       } else {
         this.tagPin.show(false);
       }
@@ -2472,7 +2568,7 @@ class Editor {
 
     // What is being retyped or is picked.
     const reworded = this.pop?.kind === 'wordings' && this.pop.element instanceof HTMLElement ? this.pop.element : null;
-    const subject = active?.clone ?? reworded ?? (this.on ? this.selected : null);
+    const subject = active?.clone ?? reworded ?? (this.on ? (this.selected ?? noting) : null);
     const subjectRect = subject?.isConnected ? subject.getBoundingClientRect() : null;
     if (subject && subjectRect && subjectRect.width > 0 && subjectRect.height > 0) {
       size(this.activeOutline, subjectRect.width + 8, subjectRect.height + 8);
@@ -2480,8 +2576,10 @@ class Editor {
       // While another card is open for the same text, this one makes way for it.
       if (this.sheet.childNodes.length && !this.pop) {
         this.sheetPin.show(true);
-        const at = this.spots.beside('sheet', subject, subjectRect, this.sheet.getBoundingClientRect(), fillsLine(subject));
+        const box = this.sheetPin.el.getBoundingClientRect();
+        const at = this.spots.beside('sheet', subject, subjectRect, box, fillsLine(subject));
         this.pins.place(this.sheetPin, subject, Math.round(at.left), Math.round(at.top));
+        arriveFrom(this.sheet, at, subjectRect, box);
       } else {
         this.sheetPin.show(false);
       }
@@ -2490,19 +2588,23 @@ class Editor {
       this.sheetPin.show(false);
     }
 
-    // The markers, on the top right corner of what they are about.
+    // The markers, beside what they are about and clear of its words.
     for (const marker of this.markers.values()) {
-      const rect = markerRect(marker);
-      if (!rect) {
+      let spot = markerSpot(marker, marker.wide || MARKER_SIZE);
+      if (!spot) {
         marker.pin.show(false);
         continue;
       }
       marker.pin.show(true);
-      const wide = marker.button.offsetWidth || 22;
-      const left = Math.round(Math.min(rect.right - 8, width - wide - 4));
-      this.pins.place(marker.pin, marker.key.isConnected ? marker.key : null, left, Math.round(rect.top - 13));
+      if (!marker.wide) {
+        // Measured once it is shown, and placed again for the width it has.
+        marker.wide = marker.button.offsetWidth;
+        if (marker.wide) spot = markerSpot(marker, marker.wide) ?? spot;
+      }
+      const wide = marker.wide || MARKER_SIZE;
+      this.pins.place(marker.pin, marker.key.isConnected ? marker.key : null, spot.left, spot.top);
       // A marker would otherwise show through a header its element has scrolled under.
-      if (!moving || this.markers.size <= 30) marker.button.toggleAttribute('data-covered', covered(marker.key, left + wide / 2, rect.top - 2));
+      if (!moving || this.markers.size <= 30) marker.button.toggleAttribute('data-covered', covered(marker.key, spot.left + wide / 2, spot.top + MARKER_SIZE / 2));
     }
 
     this.peek.place();
@@ -2514,19 +2616,21 @@ class Editor {
         this.closePopover();
       } else {
         this.popPin.show(true);
-        // A marker's place is taken from what its element holds. Its card keeps clear of the whole element,
-        // and starts under the marker, which sits on the corner the card would cover.
+        // A marker's place is taken from what its element holds, and the marker itself. Its card keeps clear of the whole element.
         const own = pop.kind === 'items' && pop.element?.isConnected ? pop.element.getBoundingClientRect() : null;
         const left = own ? Math.min(own.left, rect.left) : rect.left;
         const around = own ? new DOMRect(left, rect.top, Math.max(own.right, rect.right) - left, rect.height) : rect;
-        const at = this.spots.beside('pop', pop, rect, this.popover.getBoundingClientRect(), !!pop.wide, own ? 18 : 0, around);
+        const box = this.popPin.el.getBoundingClientRect();
+        const at = this.spots.beside('pop', pop, rect, box, !!pop.wide, 0, around);
         this.pins.place(this.popPin, pop.element?.isConnected ? pop.element : null, Math.round(at.left), Math.round(at.top));
+        arriveFrom(this.popover, at, rect, box);
       }
     }
     // Not in the middle of a scroll: the tools would chase the text up and down the window.
     if (!moving) {
-      const shown = (pin: Pin, part: HTMLElement): DOMRect | null => (pin.shown ? part.getBoundingClientRect() : null);
-      this.rail.place([subjectRect, shown(this.sheetPin, this.sheet), shown(this.popPin, this.popover)]);
+      // Measured on the pins, not the cards: a card is scaled as it comes in, and the tools would move with it.
+      const shown = (pin: Pin): DOMRect | null => (pin.shown ? pin.el.getBoundingClientRect() : null);
+      this.rail.place([subjectRect, shown(this.sheetPin), shown(this.popPin)]);
     }
     this.pins.sweep();
   }

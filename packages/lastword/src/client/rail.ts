@@ -20,7 +20,7 @@ const STORED = 'lastword:tools';
  * is a press on a tool, as before.
  */
 export class Rail {
-  readonly el = h('div', { class: 'surface rail', role: 'toolbar', 'aria-label': 'Last Word' });
+  readonly el = h('div', { class: 'rail', role: 'toolbar', 'aria-label': 'Last Word' });
   /** The mode the buttons were last drawn for. */
   private drawn: Mode | null = null;
   /** Where the tools were last put, from the top of the window. */

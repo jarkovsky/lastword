@@ -25,6 +25,8 @@ export const PIN_ATTR = 'data-lw-pin';
 export const PEEK_ATTR = 'data-lw-peek';
 /** Marks a pin that stays in sight meanwhile: the card that is held, and the picture it shows. */
 export const STAYS_ATTR = 'data-lw-stays';
+/** Set on the editor's element while the page under it is dark: all it draws takes the dark tone (`tone.ts`). */
+export const DARK_ATTR = 'data-lw-dark';
 /** How data is marked in the markup handed to an agent. */
 export const DATA_TAG = 'lw-data';
 /** Set on the page's root element while a mode is on, to say which pointer the page shows. */

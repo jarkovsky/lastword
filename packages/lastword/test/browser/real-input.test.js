@@ -553,6 +553,50 @@ test('a message written in the page is answered there, and the agent can be stop
   }
 });
 
+test('the message box grows with what is typed, then stops and scrolls, and Send stays in view and takes the press', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  try {
+    const runs = lines('claude.jsonl').length;
+    const box = ui(page, '.dock .composer textarea[aria-label="Message for the agent"]');
+    await click(page, box);
+    /** The box's height and scrolling, and whether Send is in the window and is what a press at its middle reaches. */
+    const measure = () =>
+      page.evaluate(() => {
+        const root = document.querySelector('last-word-root').shadowRoot;
+        const field = root.querySelector('.dock .composer textarea');
+        const send = root.querySelector('.dock .composer .plane');
+        const at = send.getBoundingClientRect();
+        const reached = root.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)?.closest('.plane') === send;
+        return { height: field.offsetHeight, text: field.scrollHeight, scrolled: field.scrollTop, inWindow: at.top >= 0 && at.bottom <= innerHeight && at.left >= 0 && at.right <= innerWidth, reached };
+      });
+    const heights = [(await measure()).height];
+    for (let line = 1; line <= 12; line++) {
+      if (line > 1) await page.keyboard.press('Shift+Enter');
+      await page.keyboard.type(`Line ${line} of what should change on this page.`);
+      const now = await measure();
+      heights.push(now.height);
+      assert.ok(now.inWindow && now.reached, `Send is in view and takes the press with ${line} lines: ${JSON.stringify(now)}`);
+    }
+    // Two lines tall from the start, so that it is seen to be a box to write in.
+    assert.equal(heights[2], heights[0], `two lines fit as it is: ${heights}`);
+    assert.ok(heights.every((height, k) => k === 0 || height >= heights[k - 1]), `it never shrinks while lines are added: ${heights}`);
+    assert.ok(heights[6] > heights[2] + 40, `it grows with the lines: ${heights}`);
+    // Then it stops, and what does not fit scrolls, with the line being typed in view.
+    assert.equal(heights[12], heights[10], `it stops growing: ${heights}`);
+    const full = await measure();
+    assert.ok(full.text > full.height + 40 && full.scrolled > 0, `what does not fit scrolls: ${JSON.stringify(full)}`);
+
+    // A press on Send, with the real mouse, sends what was written.
+    await click(page, ui(page, '.dock .composer .plane'));
+    await until(async () => (await box.inputValue()) === '', 'the box to be emptied');
+    await until(() => lines('claude.jsonl').length > runs, 'the agent to be asked');
+    assert.equal((await measure()).height, heights[0]);
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('the keyboard stays on a button of the wordings card while the editor draws again', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply' });
   const page = await open();
@@ -1257,12 +1301,11 @@ test('a marker stays on its element while the page scrolls, inside a scrolling p
   assert.equal(moved.top, atTop.top - 60);
 
   // Under the header that sticks to the top, it does not show through.
-  const under = await page.evaluate(() => {
+  const under = await page.evaluate((top) => {
     const header = document.querySelector('.nav').getBoundingClientRect();
-    const heading = document.querySelector('main h1').getBoundingClientRect();
-    // As far as it takes to bring the top of the heading to the middle of the header.
-    return Math.round(heading.top - header.bottom / 2);
-  });
+    // As far as it takes to bring the middle of the marker, past the end of the heading's last line, to the middle of the header.
+    return Math.round(top + 11 - header.bottom / 2);
+  }, moved.top);
   await page.mouse.wheel(0, under);
   await until(async () => (await markerOn(page, 'h1'))?.covered, 'the marker to hide under the header');
   assert.equal(await ui(page, '.marker[data-covered]').evaluate((button) => getComputedStyle(button).visibility), 'hidden');
@@ -1290,6 +1333,62 @@ test('a marker stays on its element while the page scrolls, inside a scrolling p
   await until(async () => (await markerOn(page, 'li'))?.drawn, 'the marker to come back');
 
   await tidy(page);
+});
+
+test('nothing the editor draws moves or grows under the pointer, and picking what is under it moves no outline', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    await retype(page, page.locator('main .trial'), 'Free for 30 days, then $12 a month.');
+    await recorded();
+    /** Where a part of the editor is, and whether the pointer is over it. */
+    const box = (locator) =>
+      locator.evaluate((element) => {
+        const at = element.getBoundingClientRect();
+        return { box: [at.x, at.y, at.width, at.height], hovered: element.matches(':hover') };
+      });
+    // Under the pointer for longer than any of its transitions takes.
+    const still = async (locator, what) => {
+      await page.mouse.move(640, 880, { steps: 2 });
+      await page.waitForTimeout(300);
+      const before = await box(locator);
+      assert.equal(before.hovered, false, `${what}: the pointer is away from it`);
+      await page.mouse.move(before.box[0] + before.box[2] / 2, before.box[1] + before.box[3] / 2, { steps: 5 });
+      await page.waitForTimeout(400);
+      const during = await box(locator);
+      assert.equal(during.hovered, true, `${what}: the pointer is over it`);
+      assert.deepEqual(during.box, before.box, what);
+    };
+    await still(ui(page, '.marker[title^="A text change"]'), 'the marker');
+    for (const mode of ['off', 'edit', 'note']) await still(ui(page, `.rail .tool[data-mode="${mode}"]`), `the tool for ${mode}`);
+    await page.keyboard.press('Alt+L');
+    await ui(page, '.launcher').waitFor();
+    await still(ui(page, '.launcher'), 'the round button');
+    await page.keyboard.press('Alt+L');
+    await ui(page, '.rail').waitFor();
+
+    // The outline of what is under the pointer takes the box that the outline of what is picked takes.
+    const outline = (kind) =>
+      page.evaluate((kind) => {
+        const drawn = [...document.querySelectorAll('last-word-pin')].filter((pin) => pin.style.display !== 'none').map((pin) => pin.shadowRoot.querySelector(`.outline.${kind}`)).find(Boolean);
+        const at = drawn?.getBoundingClientRect();
+        return at?.width ? [at.x, at.y, at.width, at.height] : null;
+      }, kind);
+    for (const [mode, target, fy] of [['edit', page.locator('main .lead'), 0.5], ['note', page.locator('.card').nth(1), 0.04]]) {
+      await switchOn(page, mode);
+      const at = await point(target, 0.3, fy);
+      await page.mouse.move(at.x, at.y, { steps: 4 });
+      // Right after a scroll the browser still reports a pin where it was: measured once the page has come to rest.
+      await page.waitForTimeout(300);
+      const hovered = await until(() => outline('hover'), `the outline under the pointer with the ${mode} tool`);
+      await page.mouse.click(at.x, at.y);
+      const picked = await until(() => outline('active'), `the outline of what is picked with the ${mode} tool`);
+      assert.deepEqual(picked, hovered, `the ${mode} tool`);
+      await page.keyboard.press('Escape');
+      await until(async () => !(await outline('active')), `the ${mode} tool to let go`);
+    }
+  } finally {
+    await tidy(page);
+  }
 });
 
 test('text in a dialog is retyped with its marker held to it, and markers behind the dialog do not show through', { skip, timeout: TIMEOUT }, async () => {
@@ -1479,7 +1578,8 @@ test("a card low in the window keeps clear of the agent's card, in each of its t
   const dock = await still(ui(page, '.dock'), "the agent's card in the left corner");
   const heading = page.locator('.activity h2');
   await heading.evaluate((element) => element.scrollIntoView({ block: 'center' }));
-  await click(page, heading, 0.1, 0.5);
+  // Near its top: the agent's card, its message box two lines tall, reaches up to the middle of so low a window.
+  await click(page, heading, 0.1, 0.1);
   await typed(page).waitFor();
   await typed(page).evaluate((element) => window.scrollBy(0, element.getBoundingClientRect().top - 20));
   const text = await still(typed(page), 'the heading at the top of the window');

@@ -46,7 +46,7 @@ export class Tips {
     private readonly explain: (name: string) => Node | null,
   ) {
     this.el = document.createElement('div');
-    this.el.className = 'tip';
+    this.el.className = 'surface tip';
     this.el.id = 'lw-tip';
     this.el.setAttribute('role', 'tooltip');
     this.el.hidden = true;
