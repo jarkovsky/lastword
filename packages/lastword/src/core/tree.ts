@@ -28,6 +28,8 @@ export interface Tree {
   fragment: boolean;
   /** Whether the file has a namespace or a module block, whose names this does not keep apart from the file's own. */
   namespaces: boolean;
+  /** Whether the file uses `eval`, whose code can read and change any name in scope by its words alone. */
+  evaluates: boolean;
   /** Whether the file may read the props of an element it is handed: it names `Children`, `cloneElement` or `.props`. */
   readsElements: boolean;
 }
@@ -48,7 +50,7 @@ export interface Binding {
 
 export const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'ObjectMethod', 'ClassMethod', 'ClassPrivateMethod']);
 const SCOPES = new Set([...FUNCTIONS, 'Program', 'BlockStatement', 'StaticBlock', 'SwitchStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'CatchClause', 'ClassExpression']);
-const TYPE_KEYS = new Set(['typeAnnotation', 'typeParameters', 'typeArguments', 'returnType', 'superTypeParameters', 'implements']);
+const TYPE_KEYS = new Set(['typeAnnotation', 'typeParameters', 'typeArguments', 'returnType', 'superTypeArguments', 'implements']);
 const TYPE_NODES = new Set(['TSTypeAliasDeclaration', 'TSInterfaceDeclaration', 'TSDeclareFunction', 'TSDeclareMethod']);
 /** Expressions that only say what type their expression has: its value passes through them unchanged. */
 export const WRAPPERS = new Set(['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'TSTypeAssertion', 'ParenthesizedExpression']);
@@ -126,6 +128,15 @@ export function moduleName(node: Node): string | null {
   return null;
 }
 
+/** Whether an expression is called, made with `new` or tags a template: what it was read from is handed to it as `this`. */
+export function isCalled(tree: Tree, node: Node): boolean {
+  const link = tree.up.get(outside(tree, node));
+  if (!link) return false;
+  const { parent, key } = link;
+  if (parent.type === 'TaggedTemplateExpression') return key === 'tag';
+  return (parent.type === 'CallExpression' || parent.type === 'OptionalCallExpression' || parent.type === 'NewExpression') && key === 'callee';
+}
+
 export function isMapCall(node: Node): boolean {
   if (node.type !== 'CallExpression' && node.type !== 'OptionalCallExpression') return false;
   return memberName(node.callee as Node) === 'map';
@@ -170,6 +181,7 @@ export function treeOf(program: Node, file: string): Tree {
     types: new Set(),
     fragment: false,
     namespaces: false,
+    evaluates: false,
     readsElements: false,
   };
   const declared = new Set<Node>();
@@ -199,6 +211,7 @@ export function treeOf(program: Node, file: string): Tree {
     eachChild(node, (child, childKey) => step(child, node, childKey, typeOnly || TYPE_KEYS.has(childKey)));
   };
   step(program, null, '', false);
+  tree.evaluates = tree.uses.has('eval');
   return tree;
 }
 

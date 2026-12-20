@@ -199,8 +199,9 @@ function isCodeString(parent: Node, key: string | null): boolean {
     case 'OptionalMemberExpression':
       return key === 'property';
     case 'CallExpression': {
+      // `require('./x')`. A dynamic `import('./x')` is an `ImportExpression`, above.
       const callee = parent.callee as Node;
-      return callee.type === 'Import' || (callee.type === 'Identifier' && callee.name === 'require');
+      return callee.type === 'Identifier' && callee.name === 'require';
     }
     default:
       return false;

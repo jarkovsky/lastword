@@ -14,6 +14,7 @@ import {
   elementOfAttribute,
   fragmentElement,
   hostElement,
+  isCalled,
   isMapCall,
   isMember,
   keyName,
@@ -81,9 +82,14 @@ type Value =
   | { kind: 'text'; node: Node; tree: Tree; via?: Via[] }
   | { kind: 'object' | 'array'; node: Node; frame: Frame; via?: Via[] }
   | { kind: 'props'; element: Node; frame: Frame; via?: Via[] }
-  | { kind: 'none' }
+  | { kind: 'none'; via?: Via[]; missing?: true }
   | { kind: 'some'; options: Value[] };
 type Text = Extract<Value, { kind: 'text' }>;
+/**
+ * What a value can put in an element: a written string, or nothing. Nothing is kept only when it was read
+ * through a name (`B.subtitle`, not written): what holds it could be given these words, like a string.
+ */
+type Leaf = Text | Extract<Value, { kind: 'none' }>;
 
 /** Where code is read: in a file, while the element at this place of the chain was rendered. */
 interface Frame {
@@ -99,6 +105,8 @@ interface Located {
 
 /** A value that puts no text on the page: nothing, `null`, a boolean. */
 const NONE: Value = { kind: 'none' };
+/** A property that is not written: `undefined`, which shows nothing, but is not nothing to a prop (see `attribute`). */
+const MISSING: Value = { kind: 'none', missing: true };
 /** Enough for a long list; a loop in the code ends here too. */
 const MAX_STEPS = 10_000;
 /** Names that lead to names that lead to names: far deeper than copy is kept. */
@@ -132,7 +140,7 @@ function follow(tracer: Tracer, wanted: string): SourceRange | null {
   // props on to an element, and what is written between that component's tags is not what the element holds.
   if (!shown || !hostElement(shown.node)) return null;
   const frame: Frame = { tree: shown.tree, at: 0 };
-  const leaves: Text[] = [];
+  const leaves: Leaf[] = [];
   // Every text node the element holds comes from one of its children; each must be accounted for.
   for (const child of shown.node.children as Node[]) {
     // Words written between the tags are text nodes of their own, and `resolve` looks at them before this.
@@ -148,7 +156,7 @@ function follow(tracer: Tracer, wanted: string): SourceRange | null {
     if (!found) return null;
     for (const leaf of found) leaves.push(leaf);
   }
-  const holding = leaves.filter((leaf) => normalizeText(stringValue(leaf.node) ?? '') === wanted);
+  const holding = leaves.filter((leaf): leaf is Text => leaf.kind === 'text' && normalizeText(stringValue(leaf.node) ?? '') === wanted);
   // Two strings with these words: the page does not say which of them it shows.
   if (new Set(holding.map((leaf) => leaf.node)).size !== 1) return null;
   const { node, tree } = holding[0];
@@ -156,7 +164,13 @@ function follow(tracer: Tracer, wanted: string): SourceRange | null {
   // The words may reach the element along more than one way; each way's uses are followed ones.
   const vias = holding.flatMap((one) => one.via ?? []);
   const followed = new Set(vias.map((via) => via.use));
-  return vias.some((via) => usedOtherwise(via, followed)) ? null : rangeOf(node, tree.file);
+  if (vias.some((via) => usedOtherwise(via, followed))) return null;
+  // What holds any string the element may show, or a nothing it may show, must be only read: code that is handed
+  // it, or calls a method on it, may put these words into another of them (`Object.assign`, `unshift`), and the
+  // page would then show that one while the one found here was written.
+  const all = leaves.flatMap((one) => one.via ?? []);
+  const read = new Set(all.map((via) => via.use));
+  return all.some((via) => changedThrough(via, read)) ? null : rangeOf(node, tree.file);
 }
 
 class Tracer {
@@ -182,15 +196,17 @@ class Tracer {
     if (!this.located.has(at)) {
       const stamp = parseStamp(this.stamps[at] ?? '');
       // A name used in a namespace may be one declared there or one of the file: this does not tell them apart.
+      // And `eval` can reach any name of its file without that name being written where it does: it may change
+      // the words, or what holds them, out of sight.
       const tree = stamp ? this.files.tree(stamp.file) : null;
-      const node = stamp && tree && !tree.namespaces ? tree.elements.get(`${stamp.line}:${stamp.column}`) : undefined;
+      const node = stamp && tree && !tree.namespaces && !tree.evaluates ? tree.elements.get(`${stamp.line}:${stamp.column}`) : undefined;
       this.located.set(at, tree && node ? { tree, node } : null);
     }
     return this.located.get(at)!;
   }
 
   /** The text nodes an expression between an element's tags can put in that element, or null when that is not known. */
-  rendered(node: Node, frame: Frame): Text[] | null {
+  rendered(node: Node, frame: Frame): Leaf[] | null {
     const inner = unwrap(node);
     switch (inner.type) {
       case 'JSXElement':
@@ -294,11 +310,9 @@ class Tracer {
 
   /** The parameter of a `list.map(…)` callback: one of the list's items, or one property of it. */
   private item(binding: Binding, id: Node, fn: Node, call: Node, frame: Frame): Value | null {
-    const params = fn.params as Node[];
     // The callback is handed the list itself as well: through it any item can be changed.
-    if (params.length > 2 || params.some((param) => param.type === 'RestElement')) return null;
-    if (readsArguments(frame.tree, fn)) return null;
-    const first = params[0];
+    if (reachesList(frame.tree, fn)) return null;
+    const first = (fn.params as Node[])[0];
     let key: string | null = null;
     if (first.type === 'ObjectPattern') {
       const property = (first.properties as Node[]).find((one) => one.type === 'ObjectProperty' && one.value === binding.id);
@@ -368,7 +382,7 @@ class Tracer {
       match = property;
     }
     // Not written, the property is `undefined`, which shows nothing.
-    return match ? this.evaluate(match.value as Node, frame) : NONE;
+    return match ? this.evaluate(match.value as Node, frame) : MISSING;
   }
 
   /** What an element wrote for one prop of the component it renders. */
@@ -393,7 +407,10 @@ class Tracer {
     if (value.type === 'StringLiteral') return { kind: 'text', node: value, tree: frame.tree };
     // An element as the value, or `{}` with nothing in it: not words.
     if (value.type !== 'JSXExpressionContainer' || (value.expression as Node).type === 'JSXEmptyExpression') return null;
-    return this.evaluate(value.expression as Node, frame);
+    const given = this.evaluate(value.expression as Node, frame);
+    // Nor is `undefined`, a property that is not written: the component's `defaultProps` give the prop their own
+    // words in its place, and the page may be showing those rather than the string found here.
+    return given && mayBeMissing(given) ? null : given;
   }
 
   // ---- A prop, and the element that rendered the component ----
@@ -404,6 +421,9 @@ class Tracer {
     // A component takes one parameter, its props: a function that takes more is called by code as well.
     if ((fn.params as Node[]).length !== 1 || rendersItself(tree, fn)) return null;
     if (reassigned(tree, fn)) return null;
+    // Through `arguments` the props are read under no name: a comparison of these words, or code they are handed
+    // to, would not be seen, and would no longer match them once they were retyped.
+    if (readsArguments(tree, fn)) return null;
     const first = (fn.params as Node[])[0];
     if (first.type === 'ObjectPattern') {
       const properties = first.properties as Node[];
@@ -532,17 +552,17 @@ function some(options: (Value | null)[]): Value | null {
   return options.every((option) => option !== null) ? { kind: 'some', options: options as Value[] } : null;
 }
 
-function both(a: Text[] | null, b: Text[] | null): Text[] | null {
+function both(a: Leaf[] | null, b: Leaf[] | null): Leaf[] | null {
   return a && b ? [...a, ...b] : null;
 }
 
 /** The strings a value can put on the page as text, or null when it could put something else there. */
-function leavesOf(value: Value | null): Text[] | null {
+function leavesOf(value: Value | null): Leaf[] | null {
   if (!value) return null;
   if (value.kind === 'text') return [value];
-  if (value.kind === 'none') return [];
+  if (value.kind === 'none') return value.via ? [value] : [];
   if (value.kind !== 'some') return null;
-  const all: Text[] = [];
+  const all: Leaf[] = [];
   for (const option of value.options) {
     const found = leavesOf(option);
     if (!found) return null;
@@ -551,9 +571,13 @@ function leavesOf(value: Value | null): Text[] | null {
   return all;
 }
 
+/** Whether a value may be a property that is not written. */
+function mayBeMissing(value: Value): boolean {
+  return value.kind === 'some' ? value.options.some(mayBeMissing) : value.kind === 'none' && value.missing === true;
+}
+
 /** The value, read through these names as well. */
 function through(value: Value, vias: Via[]): Value {
-  if (value.kind === 'none') return value;
   if (value.kind === 'some') return { kind: 'some', options: value.options.map((option) => through(option, vias)) };
   return { ...value, via: [...(value.via ?? []), ...vias] } as Value;
 }
@@ -589,28 +613,146 @@ function isCopy(tree: Tree, node: Node): boolean {
 function usedOtherwise(via: Via, followed: Set<Node>): boolean {
   const { tree, binding, path } = via;
   if (tree.types.has(binding.id.name as string)) return true;
-  return usesOf(tree, binding).some((use) => !followed.has(use) && !onlyShows(tree, use, path));
+  return usesOf(tree, binding).some((use) => {
+    if (followed.has(use)) return false;
+    const reached = reach(tree, use, path);
+    // What holds the words is handed on, given a new value or has a method called on it (`includes`): the words go with it.
+    return reached.other || reached.words.some((words) => !shows(tree, words));
+  });
 }
 
-/** Whether a use of a name reads something else than the words at the end of the path, or only shows them. */
-function onlyShows(tree: Tree, use: Node, path: string[]): boolean {
-  let node = use;
-  for (const step of path) {
-    node = outside(tree, node);
+/**
+ * Whether a use of a name may change what holds a string, or a nothing, at the end of the path: then another of
+ * the strings the element may show could be made to hold the words. `unchanged` asks of a name as it is read that
+ * nothing gives it, or what it holds, a new value; this asks it of every way the code can reach what it holds.
+ */
+function changedThrough(via: Via, followed: Set<Node>): boolean {
+  const { tree, binding, path } = via;
+  return usesOf(tree, binding).some((use) => !followed.has(use) && reach(tree, use, path).changed);
+}
+
+/** What a use of a name does with the words at the end of a path, and with what holds them on the way. */
+interface Reached {
+  /** Each place the words themselves are used. */
+  words: Node[];
+  /** Whether something that holds them is used otherwise than read, toward them or for something else. */
+  other: boolean;
+  /** Whether that use may change it: anything but looking at it (`looksOnly`). */
+  changed: boolean;
+}
+
+/**
+ * Follows a use of a name toward the words at the end of the path: one property or item at a time, and into the
+ * callback of a `map` on a list that holds them, which is handed one item at a time. A property read under another
+ * name is of something else, such as another property or a list's `length`, and is left there.
+ */
+function reach(tree: Tree, use: Node, path: string[]): Reached {
+  const reached: Reached = { words: [], other: false, changed: false };
+  const otherwise = (changed: boolean): void => {
+    reached.other = true;
+    reached.changed ||= changed;
+  };
+  const walk = (start: Node, steps: string[]): void => {
+    let node = start;
+    for (let at = 0; at < steps.length; at++) {
+      const step = steps[at];
+      node = outside(tree, node);
+      const link = tree.up.get(node);
+      // Used whole: handed to code that may do anything with it, unless it is only looked at.
+      if (!link || link.key !== 'object' || !isMember(link.parent)) return otherwise(!looksOnly(tree, node));
+      const member = link.parent;
+      const name = readName(member);
+      const another = name !== null && (step === '*' ? !/^\d+$/.test(name) : name !== step);
+      // A list given another length, or another item, holds other words.
+      if (writes(tree, outside(tree, member)) && (step === '*' || !another)) return otherwise(true);
+      if (another || (name === null && isCalled(tree, member))) {
+        // Read under another name, the use is of something else.
+        if (!isCalled(tree, member)) return;
+        // A method is handed what it is called on, and may read the words or change them (`includes`, `push`),
+        // all but `map` with a callback written there that is handed one item and nothing else.
+        const item = step === '*' && name === 'map' ? mappedItem(tree, tree.up.get(outside(tree, member))!.parent) : null;
+        if (item === null) return otherwise(true);
+        if (item) for (const one of usesOf(tree, item)) walk(one, steps.slice(at + 1));
+        return;
+      }
+      node = member;
+    }
+    reached.words.push(node);
+  };
+  walk(use, path);
+  return reached;
+}
+
+/**
+ * The parameter for the item that a `list.map(…)` call hands the callback written there: null when that callback
+ * may reach other items, or takes its item apart, and undefined when it takes no item.
+ */
+function mappedItem(tree: Tree, call: Node): Binding | null | undefined {
+  const callback = (call.arguments as Node[])[0];
+  if (!callback || !FUNCTIONS.has(callback.type) || reachesList(tree, callback)) return null;
+  const first = (callback.params as Node[])[0];
+  if (!first) return undefined;
+  return first.type === 'Identifier' ? bindingOf(tree, first.name as string, first) : null;
+}
+
+/** Whether a `map` callback is handed the list itself as well (its third parameter), or reads it through `arguments`: through it any item can be changed. */
+function reachesList(tree: Tree, callback: Node): boolean {
+  const params = callback.params as Node[];
+  return params.length > 2 || params.some((param) => param.type === 'RestElement') || readsArguments(tree, callback);
+}
+
+/**
+ * Whether a value is only looked at where it stands, never handed on: shown by the page, tested, compared, or made
+ * into a string. A condition or `||` hands its value on to what holds it, and is climbed.
+ */
+function looksOnly(tree: Tree, start: Node): boolean {
+  for (let node = outside(tree, start); ; node = outside(tree, node)) {
     const link = tree.up.get(node);
-    // Handed on whole: what is done with it there is not known.
-    if (!link || link.key !== 'object' || !isMember(link.parent)) return false;
-    const name = readName(link.parent);
-    // Read under another name, the use is of something else: another property, or, of a list, not an item (`length`).
-    if (name !== null && (step === '*' ? !/^\d+$/.test(name) : name !== step)) return true;
-    node = link.parent;
+    if (!link) return false;
+    const { parent, key } = link;
+    switch (parent.type) {
+      case 'ConditionalExpression':
+        if (key === 'test') return true;
+        node = parent;
+        continue;
+      case 'LogicalExpression':
+        node = parent;
+        continue;
+      case 'IfStatement':
+      case 'WhileStatement':
+      case 'DoWhileStatement':
+      case 'ForStatement':
+      case 'SwitchCase':
+        return key === 'test';
+      case 'SwitchStatement':
+        return key === 'discriminant';
+      // Only the names of its properties are handed to the loop.
+      case 'ForInStatement':
+        return key === 'right';
+      case 'BinaryExpression':
+      case 'TemplateLiteral':
+        return true;
+      case 'UnaryExpression':
+        return parent.operator !== 'delete';
+      case 'JSXExpressionContainer': {
+        // Between the tags of an element of the page or a fragment, or in an attribute of an element of the page,
+        // it is read by React alone. A ref is given its element.
+        const holder = tree.up.get(parent);
+        if (holder?.parent.type === 'JSXFragment') return true;
+        if (holder?.parent.type === 'JSXElement') return hostElement(holder.parent) || fragmentElement(holder.parent);
+        if (holder?.parent.type !== 'JSXAttribute' || attributeName(holder.parent) === 'ref') return false;
+        const element = elementOfAttribute(tree, holder.parent);
+        return element?.type === 'JSXElement' && hostElement(element);
+      }
+      default:
+        return false;
+    }
   }
-  return shows(tree, node);
 }
 
 /**
  * Whether the words an expression stands for are only shown, or only tested for being there.
- * `rendersStraight` climbs the same way to ask the like of an element, and lets less through.
+ * `renderedInto` climbs the same way to ask the like of an element, and lets less through.
  */
 function shows(tree: Tree, start: Node): boolean {
   for (let node = outside(tree, start); ; node = outside(tree, node)) {
@@ -690,7 +832,10 @@ function harmlessRead(tree: Tree, use: Node): boolean {
 /** Whether a function declared by `function` is given another value under its name: then an element of that name renders that. */
 function reassigned(tree: Tree, fn: Node): boolean {
   if (fn.type !== 'FunctionDeclaration' || !fn.id) return false;
-  const self = bindingOf(tree, (fn.id as Node).name as string, fn.id as Node);
+  // The name as the code around the function sees it: elements are written with that one. Looked up from the
+  // function's own name, a `var` of that name in a block of the function would be found instead, and what is
+  // done outside to the function would not be seen.
+  const self = bindingOf(tree, (fn.id as Node).name as string, fn);
   return !self || usesOf(tree, self).some((use) => writes(tree, use));
 }
 
@@ -748,7 +893,7 @@ function aroundHere(tree: Tree, node: Node, fn: Node, here: Node): boolean {
  * Written straight into what a component returns, among elements of the page, fragments, conditions and
  * the callbacks of `list.map(…)`, it is read by React alone.
  */
-function handedOn(files: Files, tree: Tree, element: Node): boolean {
+function handedOn(files: Files, tree: Tree, element: Node, inside = new Set<Node>()): boolean {
   for (let node = element; ; ) {
     const link = tree.up.get(node);
     // Nothing above it is seen to render it.
@@ -757,12 +902,12 @@ function handedOn(files: Files, tree: Tree, element: Node): boolean {
     if (parent.type === 'JSXElement') {
       if (key !== 'children') return true;
       // Between the tags of a component: it is that component's to read, unless its code shows it only renders them.
-      if (!hostElement(parent) && !fragmentElement(parent) && !onlyRenders(files, tree, parent, 'children')) return true;
+      if (!hostElement(parent) && !fragmentElement(parent) && !onlyRenders(files, tree, parent, 'children', inside)) return true;
     } else if (parent.type === 'JSXAttribute') {
       // An element handed to another in an attribute: `node` is the attribute's value.
       const holder = elementOfAttribute(tree, parent);
       const name = attributeName(parent);
-      if (!holder || holder.type !== 'JSXElement' || hostElement(holder) || !name || !onlyRenders(files, tree, holder, name)) return true;
+      if (!holder || holder.type !== 'JSXElement' || hostElement(holder) || !name || !onlyRenders(files, tree, holder, name, inside)) return true;
       node = holder;
       continue;
     } else if (parent.type === 'ConditionalExpression') {
@@ -793,13 +938,16 @@ function handedOn(files: Files, tree: Tree, element: Node): boolean {
 /**
  * Whether a component that is handed an element in a prop can be seen to do nothing with it but render
  * it: its code is in the project, its file reads no element's props (`Children`, `cloneElement`, `.props`),
- * and wherever it uses that prop, it puts it straight between the tags of an element of the page or a fragment.
+ * and wherever it uses that prop, it puts it straight between the tags of an element of the page or a
+ * fragment, which is in turn read by React alone (`handedOn`), and so on out to what React renders.
+ * @param inside the components whose code is being looked at: one met again hands the element round in a circle
  */
-function onlyRenders(files: Files, tree: Tree, holder: Node, prop: string): boolean {
+function onlyRenders(files: Files, tree: Tree, holder: Node, prop: string, inside: Set<Node>): boolean {
   // A component whose one function in the project is not found, or that may be another one at run time.
   const found = componentOf(files, tree, nameOf(holder));
-  if (!found || found.tree.readsElements || found.tree.namespaces || reassigned(found.tree, found.fn)) return false;
+  if (!found || found.tree.readsElements || found.tree.namespaces || found.tree.evaluates || reassigned(found.tree, found.fn)) return false;
   const { tree: home, fn } = found;
+  if (inside.has(fn)) return false;
   // Through `arguments` the props can be read under no name.
   if (readsArguments(home, fn)) return false;
   const params = fn.params as Node[];
@@ -832,29 +980,40 @@ function onlyRenders(files: Files, tree: Tree, holder: Node, prop: string): bool
   } else {
     return false;
   }
-  return uses.every((use) => rendersStraight(home, use));
+  inside.add(fn);
+  try {
+    return uses.every((use) => {
+      const into = renderedInto(home, use);
+      // The element it is put in may be handed in turn to a component that reads that element's props, and so
+      // the element first handed (`cloneElement` one component further away).
+      return into === 'tested' || (into !== null && !handedOn(files, home, into, inside));
+    });
+  } finally {
+    inside.delete(fn);
+  }
 }
 
 /**
- * Whether an expression is put straight between the tags of an element of the page or a fragment, or only tested.
- * It climbs as `shows` does, but not through a template or `+`, which would make the element a string.
+ * The element of the page or the fragment an expression is put straight between the tags of, `tested` when it
+ * is only tested, or null when it goes anywhere else. It climbs as `shows` does, but not through a template or
+ * `+`, which would make the element a string.
  */
-function rendersStraight(tree: Tree, start: Node): boolean {
+function renderedInto(tree: Tree, start: Node): Node | 'tested' | null {
   for (let node = outside(tree, start); ; node = outside(tree, node)) {
     const link = tree.up.get(node);
-    if (!link) return false;
+    if (!link) return null;
     const { parent, key } = link;
     if (parent.type === 'ConditionalExpression' || parent.type === 'IfStatement') {
-      if (key === 'test') return true;
-      if (parent.type === 'IfStatement') return false;
+      if (key === 'test') return 'tested';
+      if (parent.type === 'IfStatement') return null;
     } else if (parent.type === 'UnaryExpression') {
-      return parent.operator === '!';
+      return parent.operator === '!' ? 'tested' : null;
     } else if (parent.type === 'JSXExpressionContainer') {
       const holder = tree.up.get(parent);
-      if (holder?.key !== 'children') return false;
-      return holder.parent.type === 'JSXFragment' || hostElement(holder.parent) || fragmentElement(holder.parent);
+      if (holder?.key !== 'children') return null;
+      return holder.parent.type === 'JSXFragment' || hostElement(holder.parent) || fragmentElement(holder.parent) ? holder.parent : null;
     } else if (parent.type !== 'LogicalExpression') {
-      return false;
+      return null;
     }
     node = parent;
   }
@@ -868,8 +1027,10 @@ function rendersStraight(tree: Tree, start: Node): boolean {
 function rendersOnly(tree: Tree, fn: Node): boolean {
   const link = tree.up.get(fn)!;
   if (link.parent.type === 'ExportDefaultDeclaration') return true;
-  const id = fn.type === 'FunctionDeclaration' ? (fn.id as Node | null) : link.parent.type === 'VariableDeclarator' && link.key === 'init' ? (link.parent.id as Node) : null;
-  const binding = id?.type === 'Identifier' ? bindingOf(tree, id.name as string, id) : null;
+  const declaration = fn.type === 'FunctionDeclaration';
+  const id = declaration ? (fn.id as Node | null) : link.parent.type === 'VariableDeclarator' && link.key === 'init' ? (link.parent.id as Node) : null;
+  // The name as the code around the function sees it (see `reassigned`).
+  const binding = id?.type === 'Identifier' ? bindingOf(tree, id.name as string, declaration ? fn : id) : null;
   if (!binding || !declares(binding, fn)) return false;
   return usesOf(tree, binding).every((use) => /^Export(Specifier|DefaultDeclaration)$/.test(tree.up.get(use)?.parent.type ?? ''));
 }

@@ -116,7 +116,7 @@ export function stampSource(code: string, options: StampOptions): StampResult | 
 
     const { line, column } = node.loc.start;
     // With type arguments (`<Select<Option> ...>`) the attribute has to follow them.
-    const typeArguments = (node.typeArguments ?? node.typeParameters) as Node | undefined;
+    const typeArguments = node.typeArguments as Node | undefined;
     const insertAt = typeArguments?.end ?? name.end;
     out.appendLeft(insertAt, ` ${STAMP_ATTR}="${options.file}:${line}:${column + 1}"`);
     count++;

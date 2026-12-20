@@ -624,6 +624,183 @@ test('does not follow a prop when other code than React may read the element tha
   }
 });
 
+test('does not follow words when a method is called on what holds them, other than a map that shows them', () => {
+  const nav = (extra) =>
+    ["const NAV = { tabs: ['Overview', 'Settings'] };", 'export function Nav({ active }) {', `  ${extra}`, '  return <nav>{NAV.tabs.map((tab) => <button key={tab}>{tab}</button>)}</nav>;', '}', ''].join('\n');
+  const query = (source) => ({ text: 'Overview', parent: stampIn(source, 'src/nav.tsx', '<button'), callers: [stampIn(source, 'src/nav.tsx', '<nav>')] });
+  const cases = [
+    // The label is also what the active tab is compared with, one level down: retyped, no tab is active.
+    ['const on = NAV.tabs.includes(active);', 'compared by a method of the list that holds it'],
+    ["NAV.tabs.push('Overview');", 'the list given another item with these words'],
+    ["NAV?.tabs?.unshift?.('Overview');", 'a method called through optional chaining'],
+    ["(NAV.tabs as string[]).push('Overview');", 'a method called through a type'],
+    ["NAV.tabs['includes'](active);", 'a method read by its name written as a string'],
+    ['const slugs = NAV.tabs.map((tab) => tab.toLowerCase());', 'a second map that makes something of them'],
+    ['const n = NAV.tabs.map((tab, at, all) => all.length);', 'a second map whose callback is handed the list'],
+    ['NAV.tabs.forEach((tab) => track(tab));', 'a method that hands them to a callback'],
+  ];
+  for (const [extra, why] of cases) {
+    const source = { 'src/nav.tsx': nav(extra) };
+    notTraced(project(source), query(source), why);
+  }
+  // Read for its length, or mapped again to show them, the list is followed.
+  for (const extra of ['const many = NAV.tabs.length > 1;', 'const menu = <ul>{NAV.tabs.map((tab) => <li key={tab}>{tab}</li>)}</ul>;']) {
+    const source = { 'src/nav.tsx': nav(extra) };
+    const found = project(source).resolve(query(source));
+    assert.deepEqual([found.confidence, found.source.line], ['traced', 1], extra);
+  }
+});
+
+test('does not follow a text when what holds another string the element may show is handed on', () => {
+  const hero = (extra, inner = "{ title: 'Goodbye' }") =>
+    ["const A = { title: 'Welcome' };", `const B = { inner: ${inner} };`, extra, 'export function Hero({ flag }) {', '  return <h1>{flag ? A.title : B.inner.title}</h1>;', '}', ''].join('\n');
+  const query = (source) => ({ text: 'Welcome', parent: stampIn(source, 'src/hero.tsx', '<h1>'), callers: [] });
+  const cases = [
+    // Without `flag` the page shows B's words, which this code can make 'Welcome': then A's are not what it shows.
+    ["Object.assign(B.inner, { title: 'Welcome' });", undefined, 'what holds the other string handed to Object.assign'],
+    ['rename(B.inner);', undefined, 'what holds it handed to a function'],
+    ["const inner = B.inner;\ninner.title = 'Welcome';", undefined, 'what holds it kept in another name'],
+    ["function reset(to = B.inner) { to.title = 'Welcome'; }", undefined, 'what holds it the default of a parameter'],
+    ['export const Edit = () => <Form value={B.inner} />;', undefined, 'what holds it handed to a component'],
+    ["Object.assign(B.inner, { title: 'Welcome' });", '{}', 'a property that is not written, given the words'],
+  ];
+  for (const [extra, inner, why] of cases) {
+    const source = { 'src/hero.tsx': hero(extra, inner) };
+    notTraced(project(source), query(source), why);
+  }
+  // Read, tested, compared or shown elsewhere, the other string stays as it is written, and so does nothing: followed.
+  const followed = [
+    ['const has = B.inner ? B.inner === saved : B.inner.title.length > 0;', undefined],
+    ['export const line = () => `${B.inner.title}!`;', undefined],
+    ['for (const key in B.inner) track(key);', undefined],
+    ['', '{}'],
+  ];
+  for (const [extra, inner] of followed) {
+    const source = { 'src/hero.tsx': hero(extra, inner) };
+    const found = project(source).resolve(query(source));
+    assert.deepEqual([found.confidence, found.source.line], ['traced', 1], extra || inner);
+  }
+});
+
+test('does not follow a prop of a component that reads its arguments', () => {
+  const tab = (extra) => ['export function Tab({ label }) {', `  ${extra}`, '  return <button>{label}</button>;', '}', ''].join('\n');
+  const page = ["import { Tab } from './tab';", "const OVERVIEW = 'Overview';", 'export function Page() {', '  return <main><Tab label={OVERVIEW} /></main>;', '}', ''].join('\n');
+  const query = (source) => ({ text: 'Overview', parent: stampIn(source, 'src/tab.tsx', '<button>'), callers: [stampIn(source, 'src/page.tsx', '<Tab '), stampIn(source, 'src/page.tsx', '<main>')] });
+  // Through `arguments` the label is compared with the active tab under no name of its own.
+  for (const [extra, why] of [
+    ['const on = useActive() === arguments[0].label;', 'the props read through arguments'],
+    ['const props = () => arguments[0];', 'arguments read in an arrow function inside it'],
+  ]) {
+    const source = { 'src/tab.tsx': tab(extra), 'src/page.tsx': page };
+    notTraced(project(source), query(source), why);
+  }
+  const plain = { 'src/tab.tsx': tab('const on = useActive();'), 'src/page.tsx': page };
+  const found = project(plain).resolve(query(plain));
+  assert.deepEqual([found.confidence, found.source.file, found.source.line], ['traced', 'src/page.tsx', 2]);
+});
+
+test('does not follow a prop when the element is put in another that is handed one component further', () => {
+  const shared = {
+    'src/card.tsx': 'export function Card({ title }) {\n  return <div><h2>{title}</h2></div>;\n}\n',
+    // Clones the element inside the one it is handed, with words of its own.
+    'src/slot.tsx': "import { Children, cloneElement } from 'react';\nexport function Slot({ children }) {\n  return cloneElement(Children.only(children).props.children, { title: 'Welcome' });\n}\n",
+    'src/box.tsx': 'export function Box({ children }) {\n  return <section>{children}</section>;\n}\n',
+  };
+  const frame = (prop, body) => ["import { Slot } from './slot';", "import { Box } from './box';", `export function Frame({ ${prop} }) {`, `  return ${body};`, '}', ''].join('\n');
+  const page = (body) => ["import { Frame } from './frame';", "import { Card } from './card';", "const TITLE = 'Welcome';", 'export function Page() {', `  return <main>${body}</main>;`, '}', ''].join('\n');
+  const check = (files, why) => {
+    const source = { ...shared, ...files };
+    const query = { text: 'Welcome', parent: stampIn(source, 'src/card.tsx', '<h2>'), callers: [stampIn(source, 'src/card.tsx', '<div>'), stampIn(source, 'src/page.tsx', '<Card '), stampIn(source, 'src/page.tsx', '<main>')] };
+    const found = project(source).resolve(query);
+    if (why) assert.notEqual(found.confidence, 'traced', why);
+    return found;
+  };
+  const framed = page('<Frame><Card title={TITLE} /></Frame>');
+  check({ 'src/frame.tsx': frame('children', '<Slot><div>{children}</div></Slot>'), 'src/page.tsx': framed }, 'put in an element that is handed to a component that clones it');
+  check({ 'src/frame.tsx': frame('children', '<Slot><>{children}</></Slot>'), 'src/page.tsx': framed }, 'put in a fragment that is handed on');
+  check({ 'src/frame.tsx': frame('header', '<Slot><div>{header}</div></Slot>'), 'src/page.tsx': page('<Frame header={<Card title={TITLE} />} />') }, 'handed in an attribute, then on');
+  // Two components that hand it to each other: there is no end to follow.
+  const circle = (name, other, tag) => [`import { ${other} } from './${other.toLowerCase()}';`, `export function ${name}({ children }) {`, `  return <${other}><${tag}>{children}</${tag}></${other}>;`, '}', ''].join('\n');
+  const circled = page('<Frame><Card title={TITLE} /></Frame>').replace("from './frame'", "from './one'").replaceAll('Frame', 'One');
+  check({ 'src/one.tsx': circle('One', 'Two', 'div'), 'src/two.tsx': circle('Two', 'One', 'span'), 'src/page.tsx': circled }, 'handed round in a circle');
+  // Put in an element that is handed to a component that only puts it on the page: followed.
+  const found = check({ 'src/frame.tsx': frame('children', '<Box><div>{children}</div></Box>'), 'src/page.tsx': framed });
+  assert.deepEqual([found.confidence, found.source.file, found.source.line], ['traced', 'src/page.tsx', 3]);
+});
+
+test('sees a component given another value when a var inside it has the same name', () => {
+  const frame = (after) =>
+    ["import { Slot } from './slot';", 'export function Frame({ children }) {', '  if (!children) { var Frame; }', '  return <section>{children}</section>;', '}', after, ''].join('\n');
+  const source = (after) => ({
+    'src/card.tsx': 'export function Card({ title }) {\n  return <div><h2>{title}</h2></div>;\n}\n',
+    'src/slot.tsx': "import { Children, cloneElement } from 'react';\nexport function Slot({ children }) {\n  return <section>{cloneElement(Children.only(children), { title: 'Welcome' })}</section>;\n}\n",
+    'src/frame.tsx': frame(after),
+    'src/page.tsx': ["import { Frame } from './frame';", "import { Card } from './card';", "const TITLE = 'Welcome';", 'export function Page() {', '  return <main><Frame><Card title={TITLE} /></Frame></main>;', '}', ''].join('\n'),
+  });
+  const query = (files) => ({ text: 'Welcome', parent: stampIn(files, 'src/card.tsx', '<h2>'), callers: [stampIn(files, 'src/card.tsx', '<div>'), stampIn(files, 'src/page.tsx', '<Card '), stampIn(files, 'src/page.tsx', '<main>')] });
+  // The element named Frame renders Slot, which gives the card words of its own; the `var` inside Frame is another name.
+  const given = source('Frame = Slot;');
+  notTraced(project(given), query(given), 'the component is given another value outside it');
+  const kept = source('');
+  assert.deepEqual(project(kept).resolve(query(kept)).source.file, 'src/page.tsx');
+});
+
+test('does not follow code from a file that changed since the project was last looked at', () => {
+  const before = { 'src/p.tsx': ["const A = 'Hello';", "const B = 'Hello';", 'export function P() {', '  return <div><p>{A}</p></div>;', '}', ''].join('\n') };
+  const after = before['src/p.tsx'].replace('<p>{A}</p>', '<p>{B}</p>') + '// Changed.\n';
+  const query = { text: 'Hello', parent: stampIn(before, 'src/p.tsx', '<p>'), callers: [stampIn(before, 'src/p.tsx', '<div>')] };
+  const index = project(before);
+  // The index looks at the files, and reads no code to follow yet.
+  index.count('Hello');
+  const seen = index.modifiedAt('src/p.tsx');
+  writeFiles(index.root, { 'src/p.tsx': after });
+  // For a moment after it looks, the index does not look again; held off longer here, so the test does not race it.
+  index.lastRefresh = Date.now() + 60_000;
+  // The page's stamps are checked against when the index saw the file change: code read now is code it has not seen.
+  notTraced(index, query, 'the file changed after the index looked at it');
+  assert.equal(index.modifiedAt('src/p.tsx'), seen);
+  // Looked at again, the file is followed as it is now, and the index knows when it changed.
+  index.refresh(true);
+  const found = index.resolve(query);
+  assert.deepEqual([found.confidence, found.source.line], ['traced', 2]);
+  assert.notEqual(index.modifiedAt('src/p.tsx'), seen);
+});
+
+test('does not follow names in a file that uses eval', () => {
+  const nav = (extra) => ["const NAV = ['Overview', 'Settings'];", 'export function Nav() {', `  ${extra}`, '  return <nav>{NAV.map((tab) => <b key={tab}>{tab}</b>)}</nav>;', '}', ''].join('\n');
+  const query = (source) => ({ text: 'Overview', parent: stampIn(source, 'src/nav.tsx', '<b '), callers: [stampIn(source, 'src/nav.tsx', '<nav>')] });
+  // The code eval runs reaches the list by its name, written in a string.
+  const evaluated = { 'src/nav.tsx': nav("eval('NAV.push(\"Overview\")');") };
+  notTraced(project(evaluated), query(evaluated), 'a file that uses eval');
+  const plain = { 'src/nav.tsx': nav("track('NAV.push(\"Overview\")');") };
+  assert.deepEqual(project(plain).resolve(query(plain)).confidence, 'traced');
+});
+
+test('does not follow a prop that may be given undefined, which defaultProps replace', () => {
+  const card = 'export function Card({ title }) {\n  return <div><h2>{title}</h2></div>;\n}\nCard.defaultProps = { title: \'Welcome\' };\n';
+  const page = (other) => ["import { Card } from './card';", "const COPY = { title: 'Welcome' };", 'export function Page({ flag }) {', `  return <main><Card title={flag ? COPY.title : ${other}} /></main>;`, '}', ''].join('\n');
+  const query = (source) => ({ text: 'Welcome', parent: stampIn(source, 'src/card.tsx', '<h2>'), callers: [stampIn(source, 'src/card.tsx', '<div>'), stampIn(source, 'src/page.tsx', '<Card '), stampIn(source, 'src/page.tsx', '<main>')] });
+  // COPY has no subtitle: without `flag` the card is given undefined, and shows the words of its defaultProps.
+  const missing = { 'src/card.tsx': card, 'src/page.tsx': page('COPY.subtitle') };
+  notTraced(project(missing), query(missing), 'a property that is not written, which defaultProps replace');
+  // Given null, the card shows nothing.
+  const none = { 'src/card.tsx': card, 'src/page.tsx': page('null') };
+  const found = project(none).resolve(query(none));
+  assert.deepEqual([found.confidence, found.source.file, found.source.line], ['traced', 'src/page.tsx', 2]);
+});
+
+test('takes the type arguments of a superclass for types, not for uses of a name', () => {
+  const hero = (types) =>
+    ["import { Component } from 'react';", 'type Copy = { title: string };', "const Copy: Copy = { title: 'Welcome' };", `class Banner extends Component<${types}> {}`, 'export function Hero() {', '  return <h2>{Copy.title}</h2>;', '}', ''].join('\n');
+  const query = (source) => ({ text: 'Welcome', parent: stampIn(source, 'src/hero.tsx', '<h2>'), callers: [] });
+  // `Copy` there is the type: the object is only read.
+  const typed = { 'src/hero.tsx': hero('Copy') };
+  assert.deepEqual([project(typed).resolve(query(typed)).confidence, project(typed).resolve(query(typed)).source.line], ['traced', 3]);
+  // A type made of the object's own words is checked against them.
+  const made = { 'src/hero.tsx': hero('typeof Copy') };
+  notTraced(project(made), query(made), 'a type made of the object');
+});
+
 test('matchTemplate needs some written words to hold on to', () => {
   assert.equal(matchTemplate(['', ''], 'anything'), null);
   assert.deepEqual(matchTemplate(['Hello ', '!'], 'Hello Sam!'), [

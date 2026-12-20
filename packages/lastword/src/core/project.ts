@@ -162,7 +162,15 @@ export class ProjectIndex implements Files {
     if (cached.tree === undefined) {
       let program = null;
       try {
-        program = parseStrict(readFileSync(join(this.root, file), 'utf8'), file);
+        // The code as the index last looked at it, and no later: the page's stamps, and when the file last
+        // changed (`modifiedAt`), are checked against that, and a file changed since may have other code there.
+        const path = join(this.root, file);
+        const same = (): boolean => {
+          const stat = statSync(path);
+          return stat.mtimeMs === cached.mtimeMs && stat.size === cached.size;
+        };
+        const code = same() ? readFileSync(path, 'utf8') : null;
+        program = code !== null && same() ? parseStrict(code, file) : null;
       } catch {
         program = null;
       }
