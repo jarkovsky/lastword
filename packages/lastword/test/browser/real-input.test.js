@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -803,7 +804,9 @@ test('the note box keeps a note for later with Live off, and with Live on has on
     await page.keyboard.type('Say it in fewer words');
     await page.keyboard.press('Enter');
     await noteField(page).waitFor({ state: 'detached' });
-    await until(async () => ['sent', 'working'].includes(await statusOf('Say it in fewer words')), 'the note to be sent');
+    // Sent, and taken by the agent, which hangs: the hub's agent takes what is sent a moment later, and a stop
+    // before that stops nothing and leaves it running for every test after this one.
+    await until(async () => (await statusOf('Say it in fewer words')) === 'working', 'the note to be sent and taken');
 
     // The card beside a text that is being retyped says the same: what is done is sent.
     await api('/api/agent/stop', { method: 'POST' });
@@ -1386,6 +1389,53 @@ test('a marker stays on its element while the page scrolls, inside a scrolling p
   await until(async () => (await markerOn(page, 'li'))?.drawn, 'the marker to come back');
 
   await tidy(page);
+});
+
+/**
+ * The process of the browser this test file started that draws its frames, its GPU process, or null where there is
+ * none to be found. Stopped for a moment, it holds the frames back as a busy machine does, while the page itself
+ * still answers every question a test asks.
+ */
+function framesProcess() {
+  try {
+    const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' })
+      .split('\n')
+      .map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
+      .filter(Boolean);
+    const started = new Set(rows.filter((row) => Number(row[2]) === process.pid).map((row) => Number(row[1])));
+    const gpu = rows.find((row) => started.has(Number(row[2])) && row[3].includes('--type=gpu-process'));
+    return gpu ? Number(gpu[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+test('a marker is clicked where it is drawn right after the page scrolled, when the browser draws its next frame late', { skip, timeout: TIMEOUT }, async (t) => {
+  const page = await open();
+  try {
+    await pinNote(page, page.locator('main h1'), 'Say what it does');
+    await recorded();
+    await page.keyboard.press('Escape');
+    await ui(page, '.rail .tool.on[data-mode="note"]').waitFor({ state: 'detached' });
+    const frames = framesProcess();
+    if (!frames) return t.skip('No process of the browser that draws its frames was found');
+    await page.getByRole('button', { name: 'Send reminders' }).evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await page.waitForTimeout(500);
+    // Up to the heading, and no frame for a while: until the next one, the browser still says the marker is where
+    // it was before the scroll, out of the window.
+    await page.locator('main h1').evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    process.kill(frames, 'SIGSTOP');
+    const resume = setTimeout(() => process.kill(frames, 'SIGCONT'), 600);
+    try {
+      await clickMarker(page, page.locator('main h1'), 'A note');
+    } finally {
+      clearTimeout(resume);
+      process.kill(frames, 'SIGCONT');
+    }
+    await ui(page, '.popover .item').waitFor();
+  } finally {
+    await tidy(page);
+  }
 });
 
 test('nothing the editor draws moves or grows under the pointer, and picking what is under it moves no outline', { skip, timeout: TIMEOUT }, async () => {

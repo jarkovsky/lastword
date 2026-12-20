@@ -78,7 +78,15 @@ export async function point(locator, fx = 0.5, fy = 0.5) {
   const box = await until(async () => {
     // To the middle of the window: the editor's own cards lie over its edges.
     // The editor's own buttons are in a shadow root and hold their place in the window.
-    await locator.evaluate((element) => element.getRootNode() === document && !element.closest('last-word-root') && element.scrollIntoView({ block: 'center' })).catch(() => {});
+    // Measured once the browser has drawn a frame since: right after a scroll, a pin that CSS anchor positioning holds
+    // to an element is still reported where it was before, until the next frame is drawn. A busy machine can draw it
+    // later than the next reading, and then two readings agree on the old place and the click lands there.
+    await locator
+      .evaluate(async (element) => {
+        if (element.getRootNode() === document && !element.closest('last-word-root')) element.scrollIntoView({ block: 'center' });
+        await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+      })
+      .catch(() => {});
     const now = await locator.boundingBox().catch(() => null);
     // Twice in the same place: it is not on its way somewhere.
     const still = !!now && JSON.stringify(now) === last;
@@ -451,6 +459,25 @@ export const markers = (page) =>
   );
 /** The marker on the element with that tag, if there is one. */
 export const markerOn = async (page, tag) => (await markers(page)).find((marker) => marker.on === tag);
+
+/**
+ * How wide each picture of the strip of a clip in a box or card is, once every one has loaded. An image that is there
+ * and shows nothing, as one whose address did not load, is not a picture: it is waited for, and named if it stays so.
+ */
+export async function pictures(page, within) {
+  const images = ui(page, `${within} .clip img`);
+  let seen = [];
+  try {
+    await until(async () => {
+      seen = await images.evaluateAll((all) => all.map((image) => ({ src: image.getAttribute('src'), complete: image.complete, width: image.naturalWidth })));
+      return (seen.length && seen.every((image) => image.complete && image.width > 0)) || null;
+    }, `the pictures in ${within} to load`, 30_000);
+  } catch (error) {
+    error.message += `, and they are ${JSON.stringify(seen)}`;
+    throw error;
+  }
+  return seen.map((image) => image.width);
+}
 
 /** Clicks the marker of an element, once the element is in view and the marker is there to click. */
 export async function clickMarker(page, locator, title) {
