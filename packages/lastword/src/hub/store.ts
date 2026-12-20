@@ -880,8 +880,9 @@ export class Store extends EventEmitter {
 
   /**
    * Puts version `number` of a note in the code for the person to try, from what the hub keeps of it, taking out the
-   * one that is in it first; 0 only takes that out. `tab` and `page` say which page tries it: the trial ends when
-   * that page is gone. Returns the note, which says what came of it, or null when its versions are not to compare.
+   * one that is in it first; 0 only takes that out, or forgets why the last one asked for was not put in. `tab` and
+   * `page` say which page tries it: the trial ends when that page is gone. Returns the note, which says what came of
+   * it, or null when its versions are not to compare.
    */
   tryVersion(id: string, number: number, tab = '', page = ''): Edit | null {
     const edit = this.edits.get(id);
@@ -896,7 +897,14 @@ export class Store extends EventEmitter {
     // ago and has not heard yet: it changes nothing. A version it asks for is put in, in place of the one there.
     if (!number && tab && versions.liveIn && versions.liveIn !== tab) return edit;
     if (versions.live && !this.takeOutLive(edit)) return edit;
-    if (!number) return edit;
+    if (!number) {
+      // The page has moved on from a version that was not put in: why it was not goes from the card.
+      if (versions.refused && !versions.dirty) {
+        versions.refused = undefined;
+        this.changed();
+      }
+      return edit;
+    }
     if (versions.dirty || versions.list[number - 1]?.seen !== 'shown') return null;
     const kept = this.swappable(this.records.version(id, number));
     if (typeof kept === 'string' || this.agentAtWork()) {

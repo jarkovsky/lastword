@@ -263,6 +263,51 @@ test('versions can be stopped while they are made, and keeping the original ends
   }
 });
 
+test('a picture of a version that did not come is asked for again when its tab is flipped to or the card is opened again, once each time', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
+  const page = await open();
+  try {
+    const features = page.locator('section.features');
+    await features.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+    await askForVersions(page, 'Show the features in another way', 2);
+    await until(async () => (await note()).status === 'landed', 'the versions to be ready', 60_000);
+    // The first request for the picture of each version fails, as one does when the dev server is away for a moment.
+    const asked = { 1: 0, 2: 0 };
+    await page.route(/\/api\/edits\/[^/?]+\/versions\/\d$/, (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const number = route.request().url().slice(-1);
+      return asked[number]++ ? route.fallback() : route.abort('connectionrefused');
+    });
+    await clickMarker(page, features, 'A note');
+    await until(async () => !(await tab(page, '2').isDisabled()), 'the versions to be there to look at');
+    await until(() => asked[1] === 1 && asked[2] === 1, 'the pictures to be asked for');
+    await page.waitForTimeout(500);
+
+    // Flipped to, the first is asked for again, and shown.
+    await click(page, tab(page, '1'));
+    await until(async () => {
+      const now = await look(page);
+      return now.on === '1' && now.picture ? now : null;
+    }, 'the first version on show');
+    // Opened again, the card asks again for the second, which is there when its tab is flipped to.
+    await page.keyboard.press('Escape');
+    await ui(page, '.popover .item').waitFor({ state: 'detached' });
+    await clickMarker(page, features, 'A note');
+    await until(() => asked[2] === 2, 'the second picture to be asked for again');
+    await page.waitForTimeout(500);
+    await click(page, tab(page, '2'));
+    await until(async () => (await look(page)).band === 'rgb(254, 243, 199)', 'the second version on show');
+    // Never asked for again once it came, and never in a loop.
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(1000);
+    assert.deepEqual(asked, { 1: 2, 2: 2 });
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await tidy(page);
+  }
+});
+
 test('the card of versions keeps clear of the element, of the largest version and of the agent\'s card, and holds its place while they are flipped through', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply', delay: 100, versions: VERSIONS });
   const page = await open();

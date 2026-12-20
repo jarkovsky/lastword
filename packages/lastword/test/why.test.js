@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ACROSS_TEXTS, NOT_SHOWN, WRITES_NOTHING, agentWhy, handedLine, plainBack, plainWhy } from '../dist/shared/why.js';
+import { ACROSS_TEXTS, NOT_SHOWN, WRITES_NOTHING, agentWhy, handedLine, plainBack, plainTry, plainWhy, tryWhy } from '../dist/shared/why.js';
 
 const GENERAL = 'Last Word was not sure where these words are written';
 
@@ -118,4 +118,40 @@ test('the card of a note that was turned down says why the agent puts it back an
     handedLine({ ...note, thread: [{ by: 'person', text: 'Make the card lighter', at: 0 }, { by: 'agent', text: 'Done', at: 0 }] }),
     'Putting back “Make the card lighter” goes to the agent: src/Card.tsx has changed since the agent wrote it.',
   );
+});
+
+/** Every reason the dev server gives for not putting a version in the code to try, as it gives them now. */
+const TRY = [
+  ['an agent is at work in the code', 'the agent is at work in the code; try it once it has finished'],
+  ['a file changed since the agent wrote it: src/App.tsx', 'src/App.tsx has changed since this version was built'],
+  ['a file is in the way: src/new.tsx', 'something is already at src/new.tsx'],
+  ['a file is not one Last Word may write: ../a.ts', '../a.ts is not a file Last Word may write'],
+  ['a file could not be written: src/a.tsx: ENOSPC', 'src/a.tsx could not be written'],
+  ['a file did not read back as written: src/a.tsx', 'src/a.tsx did not read back as written'],
+  [
+    'an earlier write was cut short and could not be undone',
+    'an earlier change of the code was cut short, and a file has changed since: Last Word writes nothing until .lastword/writing.json is deleted',
+  ],
+  ['there is no record of what was changed for the note', 'Last Word has no record of what was changed for this note'],
+  ['the record is not complete: more was changed than is kept', 'more was changed for this note than Last Word keeps'],
+  [WRITES_NOTHING, 'the dev server is set to write nothing itself'],
+  [
+    'a file changed since the agent wrote it: src/b.tsx; and could not put back as it was: src/a.tsx (EACCES)',
+    'src/b.tsx has changed since this version was built, and these files could not be put back as they were before it tried: src/a.tsx',
+  ],
+];
+
+test('each reason for not putting a version in to try is told in plain words, with the file it is about', () => {
+  for (const [why, plain] of TRY) assert.equal(plainTry(why), plain, why);
+  assert.equal(plainTry('some reason added later'), 'Last Word was not sure it could put it in exactly');
+});
+
+test('the card of a note whose version was not put in to try says why, and says nothing once one is in the code', () => {
+  const note = { kind: 'note', before: '', after: '', note: 'Other layouts', status: 'landed', versions: { count: 2, list: [], refused: 'a file changed since the agent wrote it: src/App.tsx' } };
+  assert.equal(tryWhy(note), 'Last Word did not put it in the code: src/App.tsx has changed since this version was built.');
+  assert.equal(tryWhy({ ...note, versions: { ...note.versions, refused: 'some reason added later' } }), 'Last Word did not put it in the code: Last Word was not sure it could put it in exactly.');
+  // Tried, or not refused: nothing to say. A version left in the code says why in a line of its own.
+  assert.equal(tryWhy({ ...note, versions: { ...note.versions, refused: undefined } }), null);
+  assert.equal(tryWhy({ ...note, status: 'failed', versions: { ...note.versions, live: 1, dirty: true } }), null);
+  assert.equal(tryWhy({ ...note, versions: { ...note.versions, live: 1, dirty: true } }), null);
 });

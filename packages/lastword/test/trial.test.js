@@ -640,3 +640,24 @@ test('a message about the page with a clip, sent while a version is tried, waits
   assert.deepEqual(keptFor('m17'), []);
   await clear();
 });
+
+test('a version that is not put in leaves the code as it is, and why it was not lasts until the page tries again or looks at another', async () => {
+  await built('n18', 2);
+  // The person saves the file in their editor after the versions were built.
+  writeFileSync(join(root, 'src/App.tsx'), ORIGINAL.replace('<h2>Plans</h2>', '<h2>Plans!</h2>'));
+  const changed = source();
+  const refused = await tryIt('n18', 2);
+  assert.deepEqual([refused.status, refused.versions.live, refused.versions.dirty], ['landed', undefined, undefined]);
+  assert.equal(refused.versions.refused, 'a file changed since the agent wrote it: src/App.tsx');
+  assert.equal(source(), changed);
+  assert.equal(styles(), STYLES);
+  // Another version looked at: the page says so with 0, and the reason goes.
+  assert.equal((await tryIt('n18', 0)).versions.refused, undefined);
+  assert.equal((await tryIt('n18', 2)).versions.refused, 'a file changed since the agent wrote it: src/App.tsx');
+  // Tried again once the file is as it was, the version goes in, and the reason goes with that too.
+  writeFileSync(join(root, 'src/App.tsx'), ORIGINAL);
+  const tried = await tryIt('n18', 2);
+  assert.deepEqual([tried.versions.live, tried.versions.refused], [2, undefined]);
+  assert.match(source(), /cards row/);
+  await clear();
+});

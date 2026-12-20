@@ -3,7 +3,7 @@ import { statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, noteField, point, switchOn, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, noteField, pictures, point, switchOn, ui, until } from './support.js';
 
 /**
  * Versions of an element that are tried in the code itself, on the Vite demo with a real mouse and keyboard. The dev
@@ -60,8 +60,34 @@ const real = (page) =>
     heading: element.querySelector('h2').textContent,
     veiled: !!element.closest('[data-lw-veiled]') || element.hasAttribute('data-lw-veiled'),
   }));
+/**
+ * The dot on the tab of the version in the code and the one before the line that says so, and the ink and the ink's
+ * text of the tone the editor is in, all as the browser paints them.
+ */
+const liveMark = (page) =>
+  ui(page, '.popover .versions .tab.live').evaluate((tab) => {
+    const root = tab.getRootNode();
+    const paint = (value) => {
+      const probe = document.createElement('i');
+      probe.style.color = value;
+      root.append(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    };
+    return {
+      number: tab.textContent,
+      on: tab.classList.contains('on'),
+      dot: getComputedStyle(tab, '::after').backgroundColor,
+      line: getComputedStyle(root.querySelector('.item .meta .live'), '::before').backgroundColor,
+      ink: paint('var(--ink)'),
+      inkText: paint('var(--ink-text)'),
+    };
+  });
 const head = (page) => ui(page, '.popover .item .head').textContent();
 const meta = (page) => ui(page, '.popover .item .meta').textContent();
+/** The lines under the note on its card, or nothing when it has none: the card draws them only when there are some. */
+const metaNow = (page) => ui(page, '.popover .item .meta').evaluateAll((all) => all.map((one) => one.textContent).join(''));
 const runsSince = (from) => demo.lines('claude.jsonl').slice(from).map((run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1)).edits[0]);
 
 /** Has `count` versions built and pictured, and opens the note's card with all of them ready to look at. */
@@ -272,6 +298,46 @@ test('a file changed underneath a version being tried is left as it is, and the 
   }
 });
 
+test('a version whose file was saved since it was built is not put in: the card says which file, until another version is looked at or one is put in', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
+  const page = await open();
+  try {
+    await ready(page, 2);
+    // The person saves the file in their editor once the versions are built.
+    const changed = demo.original[source].replace(`<h2>${HEADING}</h2>`, '<h2>Everything you need, and more</h2>');
+    writeFileSync(join(demo.root, source), changed);
+    await until(async () => (await features(page).locator('h2').textContent()) === 'Everything you need, and more', 'the page to show the saved file');
+    const written = statSync(join(demo.root, source)).mtimeMs;
+    await click(page, tab(page, '2'));
+    await click(page, cardButton(page, 'Try it'));
+    const said = /Last Word did not put it in the code: src\/App\.tsx has changed since this version was built\./;
+    await until(async () => said.test(await metaNow(page)), 'the card to say why');
+    assert.equal(read(source), changed);
+    assert.equal(statSync(join(demo.root, source)).mtimeMs, written);
+    assert.equal((await note()).versions.live, undefined);
+    assert.equal(await ui(page, '.popover .versions .tab.live').count(), 0);
+    assert.ok(await cardButton(page, 'Try it').isVisible());
+
+    // Another version looked at, the line goes, and it does not come back with the one that was not put in.
+    await click(page, tab(page, '1'));
+    await until(async () => !(await metaNow(page)).includes('did not put it in'), 'the line to go');
+    await click(page, tab(page, '2'));
+    await page.waitForTimeout(500);
+    assert.doesNotMatch(await metaNow(page), said);
+
+    // Pressed again, it is not put in again; once the file is as it was, it is, and the line goes.
+    await click(page, cardButton(page, 'Try it'));
+    await until(async () => said.test(await metaNow(page)), 'the card to say why again');
+    writeFileSync(join(demo.root, source), demo.original[source]);
+    await click(page, cardButton(page, 'Try it'));
+    await until(() => holds[2](read(source)), 'the second version to be in the code');
+    await until(async () => (await head(page)).includes('Version 2 is in the code now'), 'the card to say so');
+    assert.doesNotMatch(await metaNow(page), /did not put it in/);
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('a version being tried stays in the code while a clip is recorded, its card comes back on it after, and a message with that clip waits until the trial is over', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply', delay: 100, versions: VERSIONS });
   const page = await open();
@@ -304,7 +370,7 @@ test('a version being tried stays in the code while a clip is recorded, its card
     assert.equal(await ui(page, '.popover .versions .tab.on').textContent(), '2');
     assert.ok(holds[2](read(source)));
     assert.equal(await composer.inputValue(), words);
-    await ui(page, '.composer .clip img').first().waitFor();
+    await pictures(page, '.composer');
 
     // Sent while the version is in the code, the message waits: nothing is handed out during a trial.
     const runs = demo.lines('claude.jsonl').length;
@@ -346,6 +412,21 @@ test('two tabs that try versions of one note: the one that pressed last has its 
     assert.equal((await note()).versions.live, 2);
     await until(async () => (await meta(second)).includes('Version 2 is in your code now: use the page to try it'), 'the second tab to say it tries it');
     await until(async () => (await meta(first)).includes('Version 2 is in your code now: another tab tries it.'), 'the first tab to say another tab tries it');
+    // The version in the code is marked in ink, the one accent, in both tones: on its tab where it is on show, and
+    // where another is. It has not landed, and green is for what landed and for the agent that is there.
+    for (const dark of [false, true]) {
+      for (const [page, on] of [[second, true], [first, false]]) {
+        if (dark) {
+          await page.evaluate(() => (document.body.style.background = '#0e0f11'));
+          await until(() => page.locator('last-word-root').evaluate((root) => root.hasAttribute('data-lw-dark')), 'the dark tone');
+        }
+        const mark = await liveMark(page);
+        assert.deepEqual([mark.number, mark.on], ['2', on]);
+        assert.equal(mark.dot, on ? mark.inkText : mark.ink, `the dot on a tab ${on ? '' : 'not '}on show, ${dark ? 'dark' : 'light'}`);
+        assert.equal(mark.line, mark.ink);
+        assert.notEqual(mark.ink, mark.inkText);
+      }
+    }
     // The tab that lost flips and leaves the card: the version of the other stays in.
     await click(first, tab(first, 'Original'));
     await first.keyboard.press('Escape');

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, click, clickMarker, noteField, point, switchOn, ui, until } from './support.js';
+import { Demo, click, clickMarker, noteField, pictures, point, switchOn, ui, until } from './support.js';
 
 /**
  * A clip of the page for the agent, recorded in a real browser with the real mouse and keyboard. The browser
@@ -34,13 +34,6 @@ const watchStreams = (page) =>
     };
   });
 const tracks = (page) => page.evaluate(() => window.__streams.flatMap((stream) => stream.getTracks().map((track) => track.readyState)));
-/** The pictures of the strip in the box or card, once each has loaded. */
-const pictures = async (page, within) => {
-  const images = ui(page, `${within} .clip img`);
-  await images.first().waitFor();
-  await until(async () => (await images.evaluateAll((all) => all.every((image) => image.complete && image.naturalWidth > 0))) || null, 'the pictures to load');
-  return images.evaluateAll((all) => all.map((image) => image.naturalWidth));
-};
 /** Writes a note on the heading and leaves its box open. */
 const startNote = async (page, words) => {
   const heading = page.locator('h1');
@@ -361,6 +354,44 @@ test('the pictures of a kept clip are got with the token in a header, shown from
   }
 });
 
+test('a picture of a kept clip that did not come is asked for once more when the dev server is back, and then shows on the card that is open', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  // Each picture fails the first time the page asks for it, as when the dev server is away.
+  const asked = new Map();
+  await page.route(/\/api\/clips\/.*\.(jpg|png)$/, (route) => {
+    const file = new URL(route.request().url()).pathname;
+    asked.set(file, (asked.get(file) ?? 0) + 1);
+    return asked.get(file) === 1 ? route.abort() : route.continue();
+  });
+  try {
+    await startNote(page, 'The heading moves');
+    await click(page, ui(page, '.sheet.note .rec'));
+    await stop(page).waitFor();
+    await page.waitForTimeout(400);
+    await page.keyboard.press('Escape');
+    await stop(page).waitFor({ state: 'hidden' });
+    await pictures(page, '.sheet.note');
+    await click(page, ui(page, '.sheet.note .btn:has-text("Add note")'));
+    const clip = await until(async () => (await edits())[0]?.clip, 'the clip to be kept');
+    await page.keyboard.press('Escape');
+    await ui(page, '.rail .tool.on[data-mode="note"]').waitFor({ state: 'detached' });
+
+    await clickMarker(page, page.locator('h1'), 'A note');
+    await until(() => (asked.size === clip.frames.length && [...asked.values()].every((count) => count === 1)) || null, 'every picture to be asked for');
+    await until(async () => (await ui(page, '.popover .item .clip img').evaluateAll((images) => images.every((image) => image.complete && !image.naturalWidth))) || null, 'the card to show that none came');
+
+    // The dev server is back: each picture is asked for once more, and the card that stayed open shows it.
+    await demo.stopHub();
+    await demo.startHub();
+    assert.equal((await pictures(page, '.popover .item')).length, clip.frames.length);
+    assert.deepEqual([...asked.values()], clip.frames.map(() => 2));
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await tidy(page);
+  }
+});
+
 test('a message about the page and an answer to a note record a clip too, and a recording stops at its limit', { skip, timeout: TIMEOUT * 2 }, async () => {
   plan({ mode: 'apply' });
   const page = await open();
@@ -476,7 +507,7 @@ test('the note box holds every one of its buttons, with a clip and without, with
       await stop(page).waitFor();
       await page.waitForTimeout(500);
       await page.keyboard.press('Escape');
-      await ui(page, '.sheet.note .clip img').first().waitFor();
+      await pictures(page, '.sheet.note');
       // With one: the strip offers to record again, and the row is what it was before.
       assert.equal(await control.isVisible(), false);
       const shown = await outside();
@@ -544,7 +575,7 @@ test('the note box that asks for versions and holds a clip keeps every button in
       await stop(page).waitFor();
       await page.waitForTimeout(500);
       await page.keyboard.press('Escape');
-      await ui(page, '.sheet.note .clip img').first().waitFor();
+      await pictures(page, '.sheet.note');
       // Back from the recording, the box asks for what it asked before, and holds the clip as well.
       assert.equal(await ui(page, '.sheet.note .ask .toggle').getAttribute('aria-pressed'), 'true', shown);
       assert.equal(await ui(page, '.sheet.note .ask .stepper > span').textContent(), '4', shown);
@@ -565,7 +596,7 @@ test('the note box that asks for versions and holds a clip keeps every button in
       const out = before.filter(({ at }) => at.x < box.x || at.y < box.y || at.x + at.width > box.x + box.width + 0.5 || at.y + at.height > box.y + box.height + 0.5);
       assert.deepEqual(out.map((button) => button.name), [], `buttons outside the box at ${shown}`);
       // A picture of a phone's window is shown no taller than one of a wide window, so that a strip of them stays low.
-      await until(() => ui(page, '.sheet.note .clip img').evaluateAll((images) => images.every((image) => image.complete && image.naturalWidth > 0)), `the pictures to load at ${shown}`);
+      await pictures(page, '.sheet.note');
       const heights = await heightsOf();
       if (width === 1280) wide = Math.max(wide, ...heights);
       else assert.ok(Math.max(...heights) <= wide + 0.5, `the pictures at ${shown} are ${heights.join(', ')} px high, a wide window's ${wide}`);

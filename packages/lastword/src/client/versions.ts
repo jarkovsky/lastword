@@ -149,11 +149,10 @@ export class Flip {
     this.draw(edit);
   }
 
-  /** Puts the next or the previous version there is to look at on show, if there is one that way. */
-  step(edit: Edit, by: 1 | -1): void {
+  /** The next or the previous version there is to look at, if there is one that way. */
+  next(edit: Edit, by: 1 | -1): number | undefined {
     const numbers = [0, ...pictured(edit)];
-    const next = numbers[numbers.indexOf(this.of(edit.id)) + by];
-    if (next !== undefined) this.show(edit, next);
+    return numbers[numbers.indexOf(this.of(edit.id)) + by];
   }
 
   /**

@@ -1,7 +1,7 @@
 /**
  * Why a retyped text went to the agent instead of being written into the code by the dev server, why the
- * code of a note that was turned down went to the agent to put back, and why a chosen version went to it to
- * build again, in words a person reads. The dev
+ * code of a note that was turned down went to the agent to put back, why a chosen version went to it to
+ * build again, and why a version was not put in to try, in words a person reads. The dev
  * server's own reasons are written for developers, and a person is never shown them as they are: each is
  * turned into a plain line here, and one this file does not know gets a general line. This is the only
  * place that does it, for the card of the change and for the activity alike.
@@ -77,14 +77,49 @@ const PLAIN_BACK: [RegExp, (file: string) => string][] = [
 
 /** Why the code of a note that was turned down went to the agent to put back, as a plain clause without a full stop. */
 export function plainBack(why: string): string {
+  return plainOf(why, PLAIN_BACK, GENERAL_BACK);
+}
+
+/** Said when a reason for not putting a version in the code to try is not one of those of a trial or of a put-back. */
+const GENERAL_TRY = 'Last Word was not sure it could put it in exactly';
+
+/**
+ * Why the dev server did not put a version of a note in the code for the person to try, where it is not said as for
+ * a put-back: the versions were built from the code as it was, and are checked against that.
+ */
+const PLAIN_TRY: [RegExp, (file: string) => string][] = [
+  [/^a file changed since the agent wrote it: ([^;]+)/, (file) => `${file} has changed since this version was built`],
+  [
+    /^an earlier write was cut short/,
+    () => 'an earlier change of the code was cut short, and a file has changed since: Last Word writes nothing until .lastword/writing.json is deleted',
+  ],
+];
+
+/** Why a version was not put in the code to try, as a plain clause without a full stop. */
+export function plainTry(why: string): string {
+  return plainOf(why, [...PLAIN_TRY, ...PLAIN_BACK], GENERAL_TRY);
+}
+
+function plainOf(why: string, lines: [RegExp, (file: string) => string][], general: string): string {
   // A write that failed half way and could not go all the way back says which files are left as they were not.
   const left = /; and could not put back as it was: (.+)$/.exec(why)?.[1];
   const also = left ? `, and these files could not be put back as they were before it tried: ${left.replace(/ \([^)]*\)/g, '')}` : '';
-  for (const [pattern, line] of PLAIN_BACK) {
+  for (const [pattern, line] of lines) {
     const found = pattern.exec(why);
     if (found) return line(found[1] ?? '') + also;
   }
-  return GENERAL_BACK + also;
+  return general + also;
+}
+
+/**
+ * The line on the card of a note whose version Last Word did not put in the code when the person pressed "Try it",
+ * or nothing. It lasts until the next press, or until another version is looked at. A version left in the code says
+ * why in a line of its own.
+ */
+export function tryWhy(edit: Edit): string | null {
+  const versions = edit.versions;
+  if (edit.status !== 'landed' || !versions?.refused || versions.dirty) return null;
+  return `Last Word did not put it in the code: ${plainTry(versions.refused)}.`;
 }
 
 /**

@@ -342,12 +342,15 @@ button.field:hover { border-color: var(--edge-on); }
 .versions .tab.busy { animation: pulse 1.2s ease-in-out infinite; }
 .versions .hint { margin-left: auto; padding-right: 4px; font-size: 11.5px; color: var(--muted); }
 .versions .says { margin-top: 6px; padding: 0 4px; height: 18px; font-size: 12.5px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* The tab of the version that is in the code now, to try: a dot of the colour that says something is live. */
+/* The tab of the version that is in the code now, to try: a dot of ink, the one accent. A tried version has not
+   landed, and green is for what landed and for the agent that is there. On the tab on show, which is ink, the dot
+   takes the ink's text. */
 .versions .tab.live { position: relative; }
-.versions .tab.live::after { content: ''; position: absolute; top: 4px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--live); }
-/* What a version in the code means for the person, said once under the tabs. */
+.versions .tab.live::after { content: ''; position: absolute; top: 4px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--ink); }
+.versions .tab.live.on::after { background: var(--ink-text); }
+/* What a version in the code means for the person, said once under the tabs, by the same dot. */
 .item .meta .live { color: var(--text); padding-left: 12px; position: relative; }
-.item .meta .live::before { content: ''; position: absolute; left: 1px; top: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--live); box-shadow: 0 0 0 3px color-mix(in srgb, var(--live) 22%, transparent); }
+.item .meta .live::before { content: ''; position: absolute; left: 1px; top: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 18%, transparent); }
 .item .head .btn { height: 22px; margin: -2px -4px -2px auto; padding: 0 5px; }
 /* Held, the tabs are what is left of the card over the page: a strip of glass of their own, so that they read on anything. */
 .popover.peeking .tabs.held {

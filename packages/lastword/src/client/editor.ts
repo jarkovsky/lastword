@@ -1,5 +1,5 @@
 import { type AgentActivity, CLIP_SECONDS, type ClientConfig, type Clip, type Edit, type HubState, type VariationRequest, aboutPage, inRound } from '../shared/protocol.js';
-import { agentWhy, plainBack } from '../shared/why.js';
+import { agentWhy, plainBack, tryWhy } from '../shared/why.js';
 import { HubClient } from './api.js';
 import { ALT, type Child, MOD, button, counter, glyph, grow, h, isMac, keepCaret, line, onEnter, sendButton, solid, tool } from './build.js';
 import { type ClipHost, ClipRecorder, ClipSlot } from './clip.js';
@@ -704,7 +704,12 @@ class Editor {
     window.addEventListener('cut', (event) => cutFrom(this.typedIn(event), event), capture);
 
     api.subscribe(
-      (state) => this.session.setState(state),
+      (state) => {
+        const back = !this.session.online;
+        this.session.setState(state);
+        // A hub that is back may have the pictures it could not give while it was away.
+        if (back) this.pictures.again();
+      },
       () => this.session.setOffline(),
       this.session.tab,
       location.pathname,
@@ -1339,6 +1344,8 @@ class Editor {
     this.pop = pop;
     this.popover.className = `surface ${extra}`;
     this.popover.replaceChildren(...solid(content));
+    // A picture of a clip that did not come when it was last shown is asked for again.
+    this.pictures.again();
     this.loop();
   }
 
@@ -1506,6 +1513,8 @@ class Editor {
       if (toEnd) requestAnimationFrame(() => (next.scrollTop = next.scrollHeight));
     };
 
+    // A picture of a version that did not come when the card was last open is asked for again.
+    for (const id of ids) this.session.lookAgain(id);
     const first = build();
     if (!first) return;
     this.openPopover(
@@ -1615,7 +1624,7 @@ class Editor {
         version.seen === 'same' ? [`Version ${index + 1} looked as before, so it is not offered.`] : version.seen === 'unseen' ? [`Version ${index + 1} has no picture.`] : [],
       );
       if (round.versions.stopped || left.length) meta.append(h('span', null, [round.versions.stopped, ...left].filter(Boolean).join(' ')));
-      const why = triesWhy(round);
+      const why = triesWhy(round) ?? tryWhy(round);
       if (why) meta.append(h('span', { class: 'why' }, why));
     }
     if (round?.versions.live && round.status === 'landed') {
@@ -1833,8 +1842,11 @@ class Editor {
   private flipTo(id: string, number: number): void {
     const edit = this.session.edit(id);
     if (edit) {
-      // The version in the code comes out as soon as another is looked at: only one is tried at a time.
-      if (this.session.triesHere(edit) && edit.versions?.live !== number) void this.session.tryVersion(id, 0);
+      // The version in the code comes out as soon as another is looked at: only one is tried at a time. So does the line
+      // that says why the one looked at was not put in.
+      const leaves = this.flip.of(id) !== number;
+      if ((this.session.triesHere(edit) && edit.versions?.live !== number) || (leaves && tryWhy(edit))) void this.session.tryVersion(id, 0);
+      this.session.lookAgain(id, number);
       this.flip.show(edit, number);
     }
     this.pop?.update?.();
@@ -1849,9 +1861,8 @@ class Editor {
     if (!by || !edit || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
     // At either end, and while the card makes way, the key is still taken: the page would scroll sideways under the picture.
     if (event.repeat || this.peek.held) return true;
-    this.flip.step(edit, by);
-    if (this.session.triesHere(edit) && edit.versions?.live !== this.flip.of(edit.id)) void this.session.tryVersion(edit.id, 0);
-    this.pop?.update?.();
+    const next = this.flip.next(edit, by);
+    if (next !== undefined) this.flipTo(edit.id, next);
     if (this.covers()) this.makeWay(event.key);
     return true;
   }

@@ -188,8 +188,12 @@ export class Session {
    * done on every redraw: `wait` is how long until it is done again, longer for an element that is slow to compare.
    */
   private likeness = new Map<string, { at: number; like: boolean; wait: number }>();
-  /** The pictures of notes' versions, by note and number, with when each was taken. Null while it is on its way. */
-  private versionLooks = new Map<string, { at: number | undefined; look: Look | null }>();
+  /**
+   * The pictures of notes' versions, by note and number, with when each was taken. Null while it is on its way
+   * (`asking`), and when the hub could not be asked or had none: then it is asked for again when it is looked for
+   * again (`lookAgain`).
+   */
+  private versionLooks = new Map<string, { at: number | undefined; look: Look | null; asking: boolean }>();
   /** The element each note with versions was last found on. A version may give it other words and move it in the code. */
   private noteBlocks = new Map<string, HTMLElement>();
   /** Takes the picture of each version of a note while the code holds it. */
@@ -259,6 +263,8 @@ export class Session {
       }
     }
     this.state = { ...remote, edits };
+    // A hub that is back may have the pictures it could not give while it was away.
+    if (!this.online) this.lookAgain();
     this.online = true;
     this.refresh();
   }
@@ -1181,22 +1187,33 @@ export class Session {
   }
 
   /**
-   * The picture of a version of a note. The hub is asked for it once, and again for the same number in a new round;
-   * the editor is told when it is there. Null until then, and when the page did not take one.
+   * The picture of a version of a note. The hub is asked for it once, and again for the same number in a new round,
+   * or after it did not come; the editor is told when it is there. Null until then, and when the page did not take one.
    */
   versionLook(edit: Edit, number: number): Look | null {
     const version = edit.versions?.list[number - 1];
     if (version?.seen !== 'shown' || edit.page !== this.page) return null;
     const key = `${edit.id}:${number}`;
     if (this.versionLooks.get(key)?.at !== version.at) {
-      this.versionLooks.set(key, { at: version.at, look: null });
+      this.versionLooks.set(key, { at: version.at, look: null, asking: true });
       void this.api.look(edit.id, number).then((look) => {
-        if (!look || this.versionLooks.get(key)?.at !== version.at) return;
-        this.versionLooks.set(key, { at: version.at, look });
-        this.hooks.changed();
+        if (this.versionLooks.get(key)?.at !== version.at) return;
+        this.versionLooks.set(key, { at: version.at, look, asking: false });
+        if (look) this.hooks.changed();
       });
     }
     return this.versionLooks.get(key)?.look ?? null;
+  }
+
+  /**
+   * Has the pictures of a note's versions that did not come asked for again the next time they are looked for, or
+   * only that of version `number`; with no note, those of every note. Never one that is still on its way.
+   */
+  lookAgain(id?: string, number?: number): void {
+    for (const [key, known] of this.versionLooks) {
+      const asked = !id || (number === undefined ? key.startsWith(`${id}:`) : key === `${id}:${number}`);
+      if (asked && !known.look && !known.asking) this.versionLooks.delete(key);
+    }
   }
 
   /** Keeps the version the person chose: the hub leaves it in the code or puts it in, or else the agent builds it again. */
