@@ -153,6 +153,14 @@ test('what is sent is made in the code by the agent, and the page shows it happe
     await until(async () => (await edits())[0].status === 'working', 'the agent to take the edit');
     await ui(page, '.marker .spinner').waitFor();
     await ui(page, '.dock .agent.busy').waitFor();
+    // On the agent's card it turns once, on the agent: the line about the changes does not turn a second time.
+    await until(
+      async () =>
+        (await ui(page, '.dock .changes[data-tone="working"]').count()) === 1 &&
+        (await ui(page, '.dock .agent.busy .spinner').count()) === 1 &&
+        (await ui(page, '.dock > .head .spinner').count()) === 1,
+      'one spinner on the card while the agent works',
+    );
     const landed = await until(async () => {
       const [now] = await edits();
       return now.status === 'landed' ? now : null;
@@ -1104,7 +1112,8 @@ test('changes are kept from page to page, listed by page, and sent together', { 
     assert.equal((await count.textContent()).trim(), '2 to send');
     await click(page, count);
     await ui(page, '.dock .list .row').first().waitFor();
-    assert.equal((await ui(page, '.dock .top').textContent()).replace(/Discard unsent.*/, '').trim(), '2 to send on 2 pages');
+    // How many, and from which pages, is said once: by the card's first line and by the list itself.
+    assert.deepEqual(await ui(page, '.dock .top button').allTextContents(), ['Discard unsent']);
     assert.deepEqual(await ui(page, '.dock .list .group').evaluateAll((groups) => groups.map((group) => group.textContent.replace(/Go to page/, '').replace(/\s+/g, ' ').trim())), [
       'This page· 1',
       '/pricing· 1',

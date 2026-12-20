@@ -301,6 +301,14 @@ interface RailSpot {
   side: 'left' | 'right';
   at: number;
 }
+/** Where the agent's card sits on the bottom edge of the window. */
+type DockSpot = 'left' | 'middle' | 'right';
+/**
+ * How wide a window has to be for the agent's card to have three places on its bottom edge: room for the card
+ * in both corners at once, with a margin at each side and between them. The card is 372 pixels wide (`.dock` in
+ * the styles). A narrower window, such as a phone's, has one place for it, the right corner, and nothing to drag.
+ */
+const ROOM_FOR_THREE = 2 * 372 + 3 * 12;
 /** How long a change that has landed says so on the page before its marker goes. */
 const LANDED_MARK_MS = 2600;
 
@@ -358,7 +366,7 @@ class Editor {
 
   /** The tools, down a side edge of the window: the right one, over the agent's card, until the person drags them. */
   private readonly rail = h('div', { class: 'surface rail', role: 'toolbar', 'aria-label': 'Last Word' });
-  /** The agent's card, bottom right: its state, what waits to be sent, the conversation and a place to write. */
+  /** The agent's card, on the bottom edge (the right corner until the person drags it): its state, what waits to be sent, the conversation and a place to write. */
   private readonly head = h('div', { class: 'head' });
   private readonly changesTop = h('div', { class: 'top' });
   private readonly changesList = h('div', { class: 'list' });
@@ -422,13 +430,19 @@ class Editor {
   private railDragged = false;
   /** What the tools last kept clear of. */
   private railParts: (DOMRect | null)[] = [];
+  /** Where the person put the agent's card. In a window too narrow for three places it is in the right corner all the same. */
+  private dockSpot: DockSpot = 'right';
+  /** A press on the head of the agent's card, which is a drag once it has moved. */
+  private dockDrag: { moved: boolean } | null = null;
+  /** Whether the press that just ended was a drag of the card, so that its click is not one on a button of the card. */
+  private dockDragged = false;
   /** Whether the menu for the model and the effort is open, and which of its lines has the keyboard. */
   private pickerOpen = false;
   private pickerFocus: string | null = null;
   /** Whether the menu was already there the last time it was drawn: only a menu that opens comes in with a movement. */
   private pickerDrawn = false;
-  /** How far from the right edge the button sits: further when something else is in that corner. */
-  private launcherRight = NaN;
+  /** Where the button was last put: the card's place, and how far from its edge, further when something else is there. */
+  private launcherAt = '';
   private toastTimer = 0;
   private looping = false;
   private pressed = false;
@@ -494,6 +508,18 @@ class Editor {
       },
       true,
     );
+    // The agent's card is moved by its head. The click that ends a drag is no press on a button there.
+    this.head.addEventListener('pointerdown', (event) => this.onDockDown(event));
+    this.dock.addEventListener(
+      'click',
+      (event) => {
+        if (!this.dockDragged) return;
+        this.dockDragged = false;
+        event.stopPropagation();
+        event.preventDefault();
+      },
+      true,
+    );
 
     // The page must not react to what happens inside the editor's own interface.
     const own = ['keydown', 'keyup', 'keypress', 'input', 'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'wheel', 'focusin', ...HOVER_EVENTS];
@@ -545,6 +571,8 @@ class Editor {
     // What else is in the button's corner is looked at again when the window changes, and now and then:
     // the button of another tool is put there whenever that tool is ready.
     window.addEventListener('resize', () => {
+      // A window that became too narrow for three places has the card in its right corner, and one that widened has it back where it was put.
+      this.placeDock();
       this.stepAside();
       // The tools keep their share of the way down a window that changed its size.
       this.loop();
@@ -568,6 +596,8 @@ class Editor {
       if (spot && (spot.side === 'left' || spot.side === 'right') && typeof spot.at === 'number' && spot.at >= 0 && spot.at <= 1) {
         this.railSpot = { side: spot.side, at: spot.at };
       }
+      const card = localStorage.getItem('lastword:card');
+      if (card === 'left' || card === 'middle') this.dockSpot = card;
       const mode = sessionStorage.getItem('lastword:mode');
       if (this.open && (mode === 'edit' || mode === 'note')) this.setMode(mode);
     } catch {
@@ -1785,6 +1815,9 @@ class Editor {
 
   private toast(message: string): void {
     this.toastBox.textContent = message;
+    // It is shown in the middle of the bottom edge: over the agent's card, or its button, when they are there.
+    const card = this.dockAt() === 'middle' ? (this.open ? this.dock : this.launcher).getBoundingClientRect() : null;
+    this.toastBox.style.bottom = card?.height ? `${Math.round(window.innerHeight - card.top + 8)}px` : '';
     this.toastBox.classList.add('on');
     window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => this.toastBox.classList.remove('on'), 4200);
@@ -1864,27 +1897,35 @@ class Editor {
     return { state: 'off', label: 'No agent' };
   }
 
-  /** The button that is left while the editor is hidden. It says when something waits, is being done, or went wrong. */
   /**
-   * Moves the button to the left of whatever else floats in that corner, such as the button of another
-   * tool, so that neither covers the other. Such things come and go when they like: this is asked again
-   * every so often while the button is all there is to see.
+   * Puts the button where the agent's card is, so that calling the editor does not move it across the window:
+   * in the card's corner, or in the middle of the bottom edge. There it moves aside from whatever else floats
+   * in that place, such as the button of another tool, so that neither covers the other: away from the corner,
+   * and from the middle to the right. Such things come and go when they like: this is asked again every so
+   * often while the button is all there is to see.
    */
   private stepAside(): void {
     if (this.open) return;
     const size = 34;
     const margin = 14;
-    let right = margin;
+    const spot = this.dockAt();
+    // In the right corner the button keeps to the right edge, elsewhere to the left one.
+    const fromRight = spot === 'right';
+    let at = spot === 'middle' ? Math.round((document.documentElement.clientWidth - size) / 2) : margin;
     for (let tries = 0; tries < 3; tries++) {
-      const other = floatingAt(window.innerWidth - right - size / 2, window.innerHeight - margin - size / 2, this.host);
+      const x = fromRight ? window.innerWidth - at - size / 2 : at + size / 2;
+      const other = floatingAt(x, window.innerHeight - margin - size / 2, this.host);
       if (!other) break;
-      right = Math.round(window.innerWidth - other.left + 8);
+      at = Math.round(fromRight ? window.innerWidth - other.left + 8 : other.right + 8);
     }
-    if (right === this.launcherRight) return;
-    this.launcherRight = right;
-    this.launcher.style.right = `${right}px`;
+    const place = `${spot} ${at}`;
+    if (place === this.launcherAt) return;
+    this.launcherAt = place;
+    this.launcher.style.right = fromRight ? `${at}px` : 'auto';
+    this.launcher.style.left = fromRight ? '' : `${at}px`;
   }
 
+  /** The button that is left while the editor is hidden. It says when something waits, is being done, or went wrong. */
   private renderLauncher(): void {
     const edits = this.changes();
     const count = (...statuses: Edit['status'][]): number => edits.filter((edit) => statuses.includes(edit.status)).length;
@@ -2105,6 +2146,102 @@ class Editor {
     });
   }
 
+  // ---- Moving the agent's card ----
+
+  /** Whether this window is wide enough for the agent's card to have three places, and so to be moved. */
+  private roomForThree(): boolean {
+    return document.documentElement.clientWidth >= ROOM_FOR_THREE;
+  }
+
+  /** Where the agent's card is in this window: where the person put it, or the right corner when there is no other place. */
+  private dockAt(): DockSpot {
+    return this.roomForThree() ? this.dockSpot : 'right';
+  }
+
+  /** Puts the agent's card at its place on the bottom edge, and says whether it can be moved from there. */
+  private placeDock(): void {
+    const at = this.dockAt();
+    if (this.dock.dataset.at !== at) this.dock.dataset.at = at;
+    const moves = this.roomForThree();
+    this.dock.toggleAttribute('data-moves', moves);
+    this.head.title = moves ? 'Drag to move the card along the bottom of the window' : '';
+  }
+
+  /**
+   * A press on the head of the agent's card that moves is a drag: the card follows the pointer along the bottom
+   * edge, and when it is let go it settles at the nearest of its three places there, the left corner, the middle
+   * or the right corner. A press that stays put is the click it was. Nothing is cancelled, so the click still comes.
+   */
+  private onDockDown(event: PointerEvent): void {
+    if (event.button !== 0 || this.dockDrag || !this.roomForThree()) return;
+    for (const running of this.dock.getAnimations()) running.cancel();
+    const box = this.dock.getBoundingClientRect();
+    const start = { x: event.clientX, y: event.clientY };
+    const drag = { moved: false };
+    this.dockDrag = drag;
+    const capture = true;
+    const move = (now: PointerEvent): void => {
+      const dx = now.clientX - start.x;
+      if (!drag.moved) {
+        if (Math.hypot(dx, now.clientY - start.y) < 5) return;
+        drag.moved = true;
+        this.dock.classList.add('dragging');
+      }
+      // Along the bottom edge, never out of the window.
+      const left = Math.min(Math.max(box.left + dx, 4), Math.max(4, document.documentElement.clientWidth - box.width - 4));
+      this.dock.style.transform = `translateX(${Math.round(left - box.left)}px)`;
+    };
+    const end = (): void => {
+      window.removeEventListener('pointermove', move, capture);
+      window.removeEventListener('pointerup', end, capture);
+      window.removeEventListener('pointercancel', end, capture);
+      this.dockDrag = null;
+      if (!drag.moved) return;
+      // The click comes right after the release, in the same turn.
+      this.dockDragged = true;
+      window.setTimeout(() => (this.dockDragged = false), 0);
+      this.dock.classList.remove('dragging');
+      const dropped = this.dock.getBoundingClientRect();
+      this.dock.style.transform = '';
+      // Hidden in the middle of the drag: it stays where it was.
+      if (!this.open || !dropped.width) return;
+      // Each place is measured as the styles put it, and the one whose middle is nearest wins.
+      const middle = dropped.left + dropped.width / 2;
+      const away = (spot: DockSpot): number => {
+        this.dock.dataset.at = spot;
+        const rect = this.dock.getBoundingClientRect();
+        return Math.abs(rect.left + rect.width / 2 - middle);
+      };
+      const spots: DockSpot[] = ['left', 'middle', 'right'];
+      const distances = spots.map(away);
+      this.moveDock(spots[distances.indexOf(Math.min(...distances))] as DockSpot, dropped);
+    };
+    window.addEventListener('pointermove', move, capture);
+    window.addEventListener('pointerup', end, capture);
+    window.addEventListener('pointercancel', end, capture);
+  }
+
+  /** Puts the agent's card at one of its places, gliding there from where it was let go, and remembers it in this browser. */
+  private moveDock(spot: DockSpot, from: DOMRect): void {
+    this.dockSpot = spot;
+    try {
+      if (spot === 'right') localStorage.removeItem('lastword:card');
+      else localStorage.setItem('lastword:card', spot);
+    } catch {
+      // Not remembered across reloads, nothing else is lost.
+    }
+    this.placeDock();
+    // The tools take the room the card left, or make room for it.
+    this.loop();
+    const to = this.dock.getBoundingClientRect();
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (calm || from.left === to.left) return;
+    this.dock.animate([{ transform: `translateX(${from.left - to.left}px)` }, { transform: 'none' }], {
+      duration: 220,
+      easing: 'cubic-bezier(.2, .9, .3, 1)',
+    });
+  }
+
   private togglePanel(tab: 'changes' | 'agent'): void {
     this.panelOpen = !(this.panelOpen && this.tab === tab);
     this.tab = tab;
@@ -2127,6 +2264,9 @@ class Editor {
     const toPick = this.session.state.variations.filter((request) => request.status === 'done').length;
     // What an agent made of a note waits for the person like a wording that is there to pick.
     const decide = edits.filter(toDecide).length;
+    // When all that is left is what has landed, the card's first line has the one button that clears it.
+    const clears = !!edits.length && !(bad || pending || waiting || moving || toPick || decide);
+    this.placeDock();
     this.dock.classList.toggle('on', this.open);
     this.dock.classList.toggle('open', this.panelOpen);
 
@@ -2145,32 +2285,49 @@ class Editor {
       // Asked at the press, not when the button was drawn: the list may have changed under the same count.
       const clear = (): void => this.session.dismiss(this.changes().filter(done).map((edit) => edit.id));
       const tone = bad ? 'failed' : moving || waiting ? 'working' : pending || toPick || decide ? 'pending' : landed ? 'landed' : 'none';
-      const open = (tab: 'changes' | 'agent'): string => (this.panelOpen && this.tab === tab ? 'on' : '');
+      // Each of the two opens its own part of the card and closes it again: the one that is open looks pressed.
+      const open = (tab: 'changes' | 'agent'): boolean => this.panelOpen && this.tab === tab;
       // A note that was rejected did not land: its change was put back.
       const back = edits.filter((edit) => done(edit) && edit.undo).length;
       const finished = [landed - back ? `${landed - back} landed` : '', back ? `${back} put back` : ''].filter(Boolean).join(' · ');
       const summary = parts.join(' · ') || finished || 'No changes yet';
       // The line is for where the changes stand. When that takes room, a working agent is its spinner alone.
       const bare = status.state === 'busy' && parts.length > 1;
+      const agentSays = `${status.label}. ${open('agent') ? 'Close the conversation (Esc)' : 'Open the conversation'}`;
       this.head.replaceChildren(
         ...solid([
           h(
             'button',
-            { class: `changes ${open('changes')}`, type: 'button', 'data-tone': tone, title: `${summary}. Every change, on every page`, onclick: () => this.togglePanel('changes') },
-            tone === 'working' ? h('span', { class: 'spinner' }) : tone === 'landed' ? glyph('check') : tone === 'failed' ? glyph('alert') : h('span', { class: 'dot' }),
+            {
+              class: `changes ${open('changes') ? 'on' : ''}`,
+              type: 'button',
+              'data-tone': tone,
+              'aria-expanded': String(open('changes')),
+              title: `${summary}. ${open('changes') ? 'Close the list (Esc)' : 'Every change, on every page'}`,
+              onclick: () => this.togglePanel('changes'),
+            },
+            // A working agent turns on its own button. The changes it has are not shown turning a second time.
+            tone === 'working' && status.state !== 'busy'
+              ? h('span', { class: 'spinner' })
+              : tone === 'landed'
+                ? glyph('check')
+                : tone === 'failed'
+                  ? glyph('alert')
+                  : h('span', { class: 'dot' }),
             h('span', { class: 'count' }, summary),
           ),
           // Nothing is left to do about changes that landed. One press takes them off the list.
-          landed && !parts.length ? button('Clear', clear, 'quiet clear') : null,
+          clears ? button('Clear', clear, 'quiet clear') : null,
           h('span', { class: 'grow' }),
           own?.running ? button('Stop', () => this.session.stopAgent(), 'quiet', [glyph('stop')]) : null,
           h(
             'button',
             {
-              class: `agent ${status.state} ${open('agent')}`,
+              class: `agent ${status.state} ${open('agent') ? 'on' : ''}`,
               type: 'button',
-              title: `${status.label}. Open the conversation`,
-              'aria-label': `${status.label}. Open the conversation`,
+              'aria-expanded': String(open('agent')),
+              title: agentSays,
+              'aria-label': agentSays,
               onclick: () => this.togglePanel('agent'),
             },
             status.state === 'busy' ? h('span', { class: 'spinner' }) : h('span', { class: 'dot' }),
@@ -2178,18 +2335,13 @@ class Editor {
             bare ? null : h('span', { class: 'text' }, status.state === 'ready' ? 'Agent' : clip(status.label, 26)),
           ),
           tool(`Hide Last Word (${ALT}L)`, [glyph('hide')], () => this.setOpen(false), 'hide'),
-          tool(this.panelOpen ? 'Close (Esc)' : 'Open', [glyph(this.panelOpen ? 'down' : 'up')], () => {
-            // With nothing changed yet, there is only the conversation to open.
-            if (!this.panelOpen && !edits.length && !this.session.state.variations.length) this.tab = 'agent';
-            this.panelOpen = !this.panelOpen;
-            this.render();
-          }),
         ]),
       );
     }
 
     const writes = this.session.state.writes !== false;
-    if (this.changed('send', pending, writes)) {
+    // How many there are to send is said once, on the line above.
+    if (this.changed('send', !!pending, writes)) {
       this.sendAll.replaceChildren(
         ...solid([
           pending
@@ -2204,7 +2356,7 @@ class Editor {
                   onclick: () => void this.send(),
                 },
                 glyph('send'),
-                h('span', { class: 'label' }, `Send ${pending} ${pending === 1 ? 'change' : 'changes'}`),
+                h('span', { class: 'label' }, 'Send'),
                 h('kbd', null, `${MOD}↵`),
               )
             : null,
@@ -2256,33 +2408,30 @@ class Editor {
     if (this.changed('pane', this.tab)) delete this.sigs.feed;
     this.changesPane.style.display = this.tab === 'changes' ? '' : 'none';
     this.agentPane.style.display = this.tab === 'agent' ? '' : 'none';
-    if (this.tab === 'changes') this.renderChanges(edits);
+    if (this.tab === 'changes') this.renderChanges(edits, clears);
     else this.renderAgent();
   }
 
-  private renderChanges(edits: Edit[]): void {
+  /** The list of every change, and of the wordings that wait. `clears` says that the card's first line has a button to clear it. */
+  private renderChanges(edits: Edit[], clears: boolean): void {
     const agent = this.session.state.agent;
     const page = this.session.page;
     const rows = edits.map((edit) => [edit.id, edit.status, edit.updatedAt, edit.page === page ? this.session.places(edit) : 1]);
     const wordings = this.session.state.variations;
     const asked = wordings.map((request) => [request.id, request.status, request.options.length]);
-    if (!this.changed('changes', rows, asked, page, agent.waiting, agent.connected, agent.own)) return;
+    if (!this.changed('changes', rows, asked, page, agent.waiting, agent.connected, agent.own, clears)) return;
 
     const pending = edits.filter((edit) => edit.status === 'pending').map((edit) => edit.id);
     // A note that waits for a yes or a no is not cleared away with what is done.
     const finished = edits.filter((edit) => edit.status === 'landed' && !toDecide(edit)).map((edit) => edit.id);
     const pages = [...new Set(edits.map((edit) => edit.page))].sort((a, b) => Number(b === page) - Number(a === page));
-    const toSend = new Set(edits.filter((edit) => edit.status === 'pending').map((edit) => edit.page)).size;
-    this.changesTop.replaceChildren(
-      ...solid([
-        pending.length
-          ? h('span', null, h('b', null, `${pending.length} to send`), toSend > 1 ? ` on ${toSend} pages` : '')
-          : h('span', null, edits.length ? 'Nothing waiting to be sent' : 'Kept across every page of this app'),
-        h('span', { class: 'grow' }),
-        pending.length ? button('Discard unsent', () => pending.forEach((id) => this.session.discard(id)), 'quiet danger') : null,
-        finished.length ? button('Clear landed', () => this.session.dismiss(finished), 'quiet') : null,
-      ]),
-    );
+    // Over the list, only what is done with all of it. How many there are, and on which pages, the card says already.
+    const actions = solid([
+      pending.length ? button('Discard unsent', () => pending.forEach((id) => this.session.discard(id)), 'quiet danger') : null,
+      finished.length && !clears ? button('Clear landed', () => this.session.dismiss(finished), 'quiet') : null,
+    ]);
+    this.changesTop.replaceChildren(...solid([actions.length ? h('span', { class: 'grow' }) : null, ...actions]));
+    this.changesTop.style.display = actions.length ? '' : 'none';
 
     const list: Child[] = [];
     for (const path of pages) {
@@ -2339,7 +2488,8 @@ class Editor {
       }
     }
     if (!edits.length && !wordings.length) {
-      list.push(h('div', { class: 'empty' }, 'No changes yet. Switch on “Edit text” and click any text, or “Note” and click anything. Go from page to page: everything is kept here until you send it.'));
+      // That there are none, the line that opened the list says.
+      list.push(h('div', { class: 'empty' }, 'Switch on “Edit text” and click any text, or “Note” and click anything. Go from page to page: everything is kept here until you send it.'));
     }
     this.changesList.replaceChildren(...solid(list));
   }
@@ -2348,7 +2498,8 @@ class Editor {
     const { agent, activity } = this.session.state;
     const own = agent.own;
     const reopened = this.sigs.feed === undefined;
-    if (this.changed('feed', activity[activity.length - 1]?.id, activity.length, own?.running)) {
+    const writes = this.session.state.writes !== false;
+    if (this.changed('feed', activity[activity.length - 1]?.id, activity.length, own?.running, writes)) {
       const atEnd = reopened || this.feed.scrollHeight - this.feed.scrollTop - this.feed.clientHeight < 48;
       const last = activity[activity.length - 1];
       const lines = activity.map((line) => this.feedLine(line, !!own?.running && line === last));
@@ -2358,7 +2509,7 @@ class Editor {
             'div',
             { class: 'empty' },
             own?.enabled && own.available !== false
-              ? 'What you send is carried out by Claude Code, which the dev server starts for you. What it does shows up here as it happens, and the page updates by itself. You can also write to it below.'
+              ? `${writes ? 'A plain change of words is written into the code by the dev server itself. Anything else' : 'What you send'} is carried out by Claude Code, which the dev server starts for you. What it does shows up here as it happens, and the page updates by itself. You can also write to it below.`
               : 'What the agent does with your changes shows up here.',
           ),
         );
@@ -2373,7 +2524,8 @@ class Editor {
       if (own?.enabled && own.available === false && !agent.connected) {
         text = [`${own.reason ?? 'Claude Code was not found.'} Install Claude Code, or connect an agent of your own: run `, setup, ' and tell it “Watch for Last Word edits.”'];
       } else if (!own?.enabled && !agent.connected) {
-        text = ['No agent is connected. Run ', setup, ' once, restart your agent, and tell it “Watch for Last Word edits.”'];
+        // That there is none, the agent's button says above this.
+        text = ['To connect one, run ', setup, ' once, restart your agent, and tell it “Watch for Last Word edits.”'];
       } else if (!own?.enabled && !agent.waiting) {
         text = ['Your agent is connected but not listening right now. It may be waiting for you to approve a step in its terminal. Otherwise tell it “Apply my Last Word edits.”'];
       } else if (agent.waiting) {
@@ -2745,8 +2897,10 @@ class Editor {
     const spot = this.railSpot;
     const left = spot?.side === 'left';
     this.rail.classList.toggle('left', left);
-    // The agent's card is in the bottom right corner, and grows upwards when it is opened.
-    const floor = (!left && this.dock.offsetHeight ? this.dock.getBoundingClientRect().top : window.innerHeight) - 8;
+    // The agent's card is on the bottom edge, and grows upwards when it is opened. In the corner of the tools'
+    // side they stay above it; anywhere else it leaves them the whole edge.
+    const under = !!this.dock.offsetHeight && this.dockAt() === (left ? 'left' : 'right');
+    const floor = (under ? this.dock.getBoundingClientRect().top : window.innerHeight) - 8;
     const lowest = Math.max(8, floor - size);
     const home = spot ? Math.min(lowest, Math.max(8, Math.round(spot.at * window.innerHeight - size / 2))) : Math.max(8, Math.round((floor - size) / 2));
     const from = this.rail.offsetLeft - 8;

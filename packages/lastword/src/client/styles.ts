@@ -219,8 +219,12 @@ button.field:hover { border-color: var(--faint); }
 .btn[disabled] { opacity: .4; pointer-events: none; }
 .btn svg { width: 14px; height: 14px; }
 
-/* The agent, bottom right: what it is doing, what waits to be sent, and a place to write to it. */
+/* The agent, bottom right: what it is doing, what waits to be sent, and a place to write to it. Dragged by its head, it goes to the left corner or the middle of the bottom edge. */
 .dock { position: fixed; right: 12px; bottom: 12px; width: 372px; max-width: calc(100vw - 76px); padding: 4px; border-radius: 16px; background: var(--bg-soft); display: none; flex-direction: column; gap: 4px; z-index: 100; }
+.dock[data-at="left"] { right: auto; left: 12px; }
+.dock[data-at="middle"] { left: 0; right: 0; margin: 0 auto; }
+.dock[data-moves] > .head { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.dock.dragging, .dock.dragging * { cursor: grabbing !important; }
 .dock.on { display: flex; }
 .rail.off { display: none; }
 .launcher { position: fixed; right: 14px; bottom: 14px; width: 34px; height: 34px; border-radius: 50%; display: none; align-items: center; justify-content: center; pointer-events: auto; background: var(--ink); color: var(--ink-text); box-shadow: 0 0 0 1px rgba(255,255,255,.14), 0 4px 14px rgba(24,24,27,.28); z-index: 100; opacity: .9; transition: transform .12s ease-out, opacity .12s ease-out; }
@@ -243,6 +247,7 @@ button.field:hover { border-color: var(--faint); }
 .changes[data-tone="pending"] .dot { background: var(--pending); }
 .changes[data-tone="working"] { color: var(--text); }
 .changes[data-tone="working"] .spinner { color: var(--sent); }
+.changes[data-tone="working"] .dot { background: var(--sent); }
 .changes[data-tone="landed"] svg { color: var(--done); }
 .changes[data-tone="failed"] { color: var(--bad); }
 .dock > .head .btn.clear { height: 24px; padding: 0 7px; font-size: 12px; color: var(--muted); }
