@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDown, keepsData, markerOn, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until, wentRound } from './support.js';
+import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDown, keepsData, markerOn, noteField, pinNote, point, problemsOf, retype, switchOn, tool, typed, ui, until, wentRound } from './support.js';
 
 /**
  * Drives the Next.js demo in a real browser, with a real mouse and keyboard.
@@ -38,9 +38,7 @@ test('the page as the server sent it is left alone until React has it', { skip, 
   await until(async () => markerOn(page, 'h1'), 'the marker on the heading');
 
   // Loaded again with the editor on and a change to show: the hardest start there is.
-  const problems = [];
-  page.on('console', (message) => message.type() === 'error' && problems.push(message.text()));
-  page.on('pageerror', (error) => problems.push(error.message));
+  const problems = problemsOf(page);
   await page.addInitScript(() => {
     // Writes down every mark the editor puts on an element before React has claimed that element.
     window.__early = [];

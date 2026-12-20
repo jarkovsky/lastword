@@ -1,6 +1,6 @@
 /**
- * Which pictures of a recording tell its story. A recording is sampled a few times a second, and most samples
- * say nothing new: a page that stood still for seven seconds needs one picture of it, and the moment it jumped
+ * Which pictures of a recording tell its story. The recorder keeps more samples than an agent is handed, and most
+ * of them say little: a page that stood still for seven seconds needs one picture of it, and the moment it jumped
  * needs the picture right after the jump, however short the jump was.
  *
  * The pictures kept stand for the samples after them, each until the next one kept, as a person reads a row of
@@ -87,11 +87,13 @@ export function pickFrames(signatures: ArrayLike<number>[], most: number, flashe
   return kept.sort((a, b) => a - b);
 }
 
-/** The starts of the runs that leave the least unlike, at most `most`, with the first sample and the last, past the runs. */
+/**
+ * The starts of the runs that leave the least unlike, at most `most`, with the first sample and the last, past the
+ * runs. `pickFrames` leaves at least three places, so there is always room for a cut.
+ */
 function runStarts(unlike: number[][], most: number): number[] {
   const runs = unlike.length;
   const count = runs + 1;
-  if (most <= 2) return [0, count - 1];
   // best[level][end]: the least unlike for the samples up to `end` in `level + 1` runs, and where the last of those runs starts.
   const best: { cost: number; from: number }[][] = [unlike[0].map((cost) => ({ cost, from: 0 }))];
   const mostRuns = Math.min(most - 1, runs);

@@ -517,8 +517,11 @@ test('a browser that does not let the page be recorded leaves the note as it was
   }
 });
 
-test('the note box that asks for versions and holds a clip keeps every button inside it, wide and at 375 px, light and dark, and nothing in it moves under the pointer', { skip, timeout: TIMEOUT * 2 }, async () => {
+test('the note box that asks for versions and holds a clip keeps every button inside it, wide and at 375 px, light and dark, its pictures no taller than a wide window\'s, and nothing in it moves under the pointer', { skip, timeout: TIMEOUT * 2 }, async () => {
   const page = await open();
+  /** The height of each picture of the strip. */
+  const heightsOf = () => ui(page, '.sheet.note .clip .shots figure').evaluateAll((figures) => figures.map((figure) => figure.getBoundingClientRect().height));
+  let wide = 0;
   /** Where each button of the note box that is shown lies, by what it says or is named. */
   const buttons = async () => {
     const found = [];
@@ -561,6 +564,11 @@ test('the note box that asks for versions and holds a clip keeps every button in
       for (const one of ['Versions to compare', 'Record again', 'Remove the clip', 'Cancel']) assert.ok(before.some((button) => button.name.includes(one)), `${one} at ${shown}: ${before.map((button) => button.name)}`);
       const out = before.filter(({ at }) => at.x < box.x || at.y < box.y || at.x + at.width > box.x + box.width + 0.5 || at.y + at.height > box.y + box.height + 0.5);
       assert.deepEqual(out.map((button) => button.name), [], `buttons outside the box at ${shown}`);
+      // A picture of a phone's window is shown no taller than one of a wide window, so that a strip of them stays low.
+      await until(() => ui(page, '.sheet.note .clip img').evaluateAll((images) => images.every((image) => image.complete && image.naturalWidth > 0)), `the pictures to load at ${shown}`);
+      const heights = await heightsOf();
+      if (width === 1280) wide = Math.max(wide, ...heights);
+      else assert.ok(Math.max(...heights) <= wide + 0.5, `the pictures at ${shown} are ${heights.join(', ')} px high, a wide window's ${wide}`);
       // The pointer on each button in turn moves none of them.
       for (const { at } of before) {
         await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2, { steps: 2 });

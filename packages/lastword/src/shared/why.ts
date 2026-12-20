@@ -1,6 +1,7 @@
 /**
- * Why a retyped text went to the agent instead of being written into the code by the dev server, and why
- * the code of a note that was turned down went to the agent to put back, in words a person reads. The dev
+ * Why a retyped text went to the agent instead of being written into the code by the dev server, why the
+ * code of a note that was turned down went to the agent to put back, and why a chosen version went to it to
+ * build again, in words a person reads. The dev
  * server's own reasons are written for developers, and a person is never shown them as they are: each is
  * turned into a plain line here, and one this file does not know gets a general line. This is the only
  * place that does it, for the card of the change and for the activity alike.
@@ -87,8 +88,9 @@ export function plainBack(why: string): string {
 }
 
 /**
- * The line that says why a retyped text is the agent's to do, for the card of the change, or
- * nothing when it is not: a note is always the agent's, and a text that waits has not gone yet.
+ * The line that says why a change is the agent's to do, for the card of the change, or nothing when it is
+ * not: a text that waits has not gone yet, and a note says so only when the dev server did not put its code
+ * back, or a chosen version in, itself.
  */
 export function agentWhy(edit: Edit): string | null {
   if (!edit.notWritten) return null;

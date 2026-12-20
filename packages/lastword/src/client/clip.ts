@@ -1,7 +1,7 @@
 import { CLIP_SECONDS, type Clip } from '../shared/protocol.js';
 import { button, glyph, h, keepCaret } from './build.js';
 import { Recording, type Taken, askToCapture, canRecord, forget } from './record.js';
-import { strip } from './strip.js';
+import { keptPictures, strip } from './strip.js';
 import { EXPLAIN_ATTR } from './tip.js';
 
 /**
@@ -173,7 +173,7 @@ export class ClipSlot {
   }
 
   /** Shows one quiet line in the box. */
-  say(line: string): void {
+  private say(line: string): void {
     this.notice = line;
     this.draw();
   }
@@ -188,7 +188,7 @@ export class ClipSlot {
   }
 
   /** Records a clip for this box, in place of the one it holds. The box keeps its clip if the browser says no. */
-  record(): void {
+  private record(): void {
     this.say('');
     void this.recorder
       .start(
@@ -214,7 +214,7 @@ export class ClipSlot {
     const shown = taken
       ? { pictures: taken.shots.map((shot) => ({ src: shot.url, at: shot.at, element: shot.element })), seconds: taken.seconds, motion: taken.motion }
       : kept
-        ? { pictures: kept.frames.map((frame) => ({ src: (image: HTMLImageElement) => this.host.show(image, frame.file), at: frame.at, element: frame.element })), seconds: kept.seconds, motion: kept.motion }
+        ? { pictures: keptPictures(kept, (image, file) => this.host.show(image, file)), seconds: kept.seconds, motion: kept.motion }
         : null;
     const actions = [canRecord() ? button('Record again', () => this.record(), 'quiet') : null, button('Remove the clip', () => this.clear(), 'quiet danger')];
     const said = [taken?.limit ? `Stopped at the ${CLIP_SECONDS}-second limit.` : '', taken?.filmTooLarge ? 'The recording was too large to keep: the pictures go without it.' : ''].filter(Boolean).join(' ');

@@ -18,7 +18,6 @@ export interface RunnerOptions {
   effort?: string;
 }
 
-const AGENT = OWN_AGENT;
 /** Edits sent a moment apart go in one run, and an agent of the person's own gets the first go. */
 const SETTLE_MS = 400;
 const MAX_RUN_MS = 10 * 60_000;
@@ -56,7 +55,10 @@ interface Outcome {
   /** The last `result` line Claude Code printed. */
   result: Record<string, unknown> | null;
   errors: string;
-  /** Whether the agent got as far as answering or using a tool. */
+  /**
+   * Whether the conversation got under way: the agent said something, used a tool, or answered. An agent that has
+   * nothing to do may print its answer and nothing before it; a conversation that cannot be picked up prints no answer.
+   */
   began: boolean;
   missing: boolean;
   /** What the run replaced in files, in order, as its tool calls say. */
@@ -76,8 +78,6 @@ interface Outcome {
  * It is given the tools to read, search and change files, and nothing that runs a command.
  */
 export class Runner {
-  /** The name it takes work under. */
-  readonly name = AGENT;
   private readonly command: string;
   private readonly settingsFile: string;
   private model: string;
@@ -185,11 +185,11 @@ export class Runner {
     if (!this.ready() || this.store.externalTakes()) return;
     // Only what nobody has in hand yet: what this agent took before, it is still running.
     if (!this.child) {
-      const { edits } = this.store.takeWork(AGENT, 'edits', Infinity, false);
+      const { edits } = this.store.takeWork(OWN_AGENT, 'edits', Infinity, false);
       if (edits.length) void this.runEdits(edits);
     }
     while (this.wordings.size < MAX_WORDINGS_AT_ONCE) {
-      const [request] = this.store.takeWork(AGENT, 'variations', 1, false).variations;
+      const [request] = this.store.takeWork(OWN_AGENT, 'variations', 1, false).variations;
       if (!request) break;
       void this.runWording(request);
     }
@@ -237,7 +237,7 @@ export class Runner {
     const seconds = Math.max(1, Math.round((Date.now() - started) / 1000));
 
     if (outcome.missing) {
-      store.giveBack(AGENT);
+      store.giveBack(OWN_AGENT);
       store.setOwn({ running: false, available: false, reason: this.notFound() });
       return;
     }
@@ -245,7 +245,7 @@ export class Runner {
     const given = Array.isArray(answer?.results) ? (answer.results as Record<string, unknown>[]) : null;
 
     if (stopped && !given) {
-      const back = store.recallTaken(AGENT);
+      const back = store.recallTaken(OWN_AGENT);
       store.log('stopped', back ? 'Stopped. What it had not finished is waiting on the page again.' : 'Stopped.');
     } else if (given && outcome.result?.is_error !== true) {
       const results: EditResult[] = edits.map((edit) => {
@@ -295,8 +295,7 @@ export class Runner {
         outcome.errors += '\nIt took too long and was stopped.';
         child.kill('SIGTERM');
       }, MAX_RUN_MS);
-      /** The tool calls that change a file, by id, with what each replaces, so their results can be told apart. */
-      const changing = new Map<string, Made[]>();
+      /** The tool calls that change a file, by id, so that their results can be told apart. */
       const called = new Map<string, Call>();
       let buffer = '';
 
@@ -317,26 +316,26 @@ export class Runner {
             const step = this.stepOf(String(part.name), (part.input ?? {}) as Record<string, unknown>);
             if (step) this.store.log('step', step);
             if (/^(Edit|Write|MultiEdit)$/.test(String(part.name)) && typeof part.id === 'string') {
-              const input = (part.input ?? {}) as Record<string, unknown>;
-              changing.set(part.id, this.madeBy(String(part.name), input));
-              const call: Call = { tool: String(part.name), input };
+              const call: Call = { tool: String(part.name), input: (part.input ?? {}) as Record<string, unknown> };
               called.set(part.id, call);
               outcome.calls.push(call);
             }
           }
         } else if (event.type === 'user') {
           // A file was changed: an edit whose words are now in the code has landed, before the run is over.
+          let changed = false;
           for (const part of contentOf(event)) {
             const call = part.type === 'tool_result' ? called.get(String(part.tool_use_id)) : undefined;
-            if (call) call.done = part.is_error !== true;
+            if (!call) continue;
+            call.done = part.is_error !== true;
+            if (!call.done) continue;
+            outcome.made.push(...this.madeBy(call.tool, call.input));
+            changed = true;
           }
-          const done = contentOf(event).filter(
-            (part) => part.type === 'tool_result' && changing.has(String(part.tool_use_id)) && part.is_error !== true,
-          );
-          for (const part of done) outcome.made.push(...(changing.get(String(part.tool_use_id)) ?? []));
-          if (done.length) this.store.confirmTaken(AGENT);
+          if (changed) this.store.confirmTaken(OWN_AGENT);
         } else if (event.type === 'result') {
           outcome.result = event;
+          if (event.is_error !== true) outcome.began = true;
         }
       };
 

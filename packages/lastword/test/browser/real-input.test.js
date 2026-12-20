@@ -1281,6 +1281,55 @@ test('a note is a conversation: the person answers what the agent made in its ca
   }
 });
 
+test('a card opened again on an answer of three lines kept in its box has Resolve and Reject in sight', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', delay: 100 });
+  const page = await open();
+  try {
+    // A low window, where the card scrolls.
+    await page.setViewportSize({ width: 1280, height: 400 });
+    const heading = page.locator('header.hero h1');
+    await pinNote(page, heading, 'Make this stand out more against the rest of the page, in a warmer colour and with more room around it');
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the note to be answered');
+    const field = ui(page, '.popover textarea[aria-label="Answer to the agent"]');
+    await clickMarker(page, heading, 'A note');
+    await click(page, field);
+    for (const [index, line] of ['Lighter,', 'and warmer,', 'and a little smaller'].entries()) {
+      if (index) await page.keyboard.press('Shift+Enter');
+      await page.keyboard.type(line);
+    }
+    // Closed with a click elsewhere, the answer is kept in its box, unsent.
+    await page.mouse.click(20, 400);
+    await ui(page, '.popover .item').waitFor({ state: 'detached' });
+    await clickMarker(page, heading, 'A note');
+    await field.waitFor();
+    assert.equal(await field.inputValue(), 'Lighter,\nand warmer,\nand a little smaller');
+    let last = '';
+    const seen = await until(async () => {
+      const now = await page.evaluate(() => {
+        const card = [...document.querySelectorAll('last-word-pin')].map((pin) => pin.shadowRoot?.querySelector('.popover')).find(Boolean);
+        const list = card.querySelector('.items');
+        const top = list.getBoundingClientRect().top + list.clientTop;
+        const bottom = top + list.clientHeight;
+        const box = card.querySelector('.answer textarea');
+        const inSight = (words) => {
+          const rect = [...card.querySelectorAll('.btn')].find((button) => button.textContent.trim() === words).getBoundingClientRect();
+          return rect.top >= top && rect.bottom <= bottom;
+        };
+        return { scrolls: list.scrollHeight > list.clientHeight, tall: box.clientHeight > 50, Resolve: inSight('Resolve'), Reject: inSight('Reject') };
+      });
+      // Twice the same: the card has settled.
+      const still = JSON.stringify(now) === last;
+      last = JSON.stringify(now);
+      return still && now;
+    }, 'the card to settle');
+    assert.deepEqual(seen, { scrolls: true, tall: true, Resolve: true, Reject: true });
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('a marker stays on its element while the page scrolls, inside a scrolling panel, and hides under a header that sticks', { skip, timeout: TIMEOUT }, async () => {
   const page = await open();
   await retype(page, page.locator('main h1'), 'Invoices that send themselves');

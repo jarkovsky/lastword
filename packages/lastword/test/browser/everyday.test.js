@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, markers, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, markers, noteField, pinNote, point, problemsOf, retype, switchOn, tool, typed, ui, until } from './support.js';
 
 /**
  * The editor as a person meets it in their own app, in a real browser with a real
@@ -1022,9 +1022,7 @@ test('on a page the server rendered, the hidden editor adds its button and nothi
   assert.doesNotMatch(sent, /data-lw-pin|data-lw-clone|last-word-pin|data-lw-mode/);
 
   const page = await next.open('', 'off', { hidden: true });
-  const problems = [];
-  page.on('console', (message) => message.type() === 'error' && problems.push(message.text()));
-  page.on('pageerror', (error) => problems.push(error.message));
+  const problems = problemsOf(page);
   await page.reload();
   await ui(page, '.launcher').waitFor();
   await untilShown(page, false);

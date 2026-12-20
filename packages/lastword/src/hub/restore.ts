@@ -99,7 +99,7 @@ const notKept = (file: string): string => `a file is not kept whole: ${file}`;
 const outside = (file: string): string => `a file is outside the project: ${file}`;
 const besides = (file: string): string => `something besides the agent changed a file while it worked: ${file}`;
 const between = (file: string): string => `a file changed between the agent's turns: ${file}`;
-const since = (file: string): string => `a file changed since the agent wrote it: ${file}`;
+export const since = (file: string): string => `a file changed since the agent wrote it: ${file}`;
 const inTheWay = (file: string): string => `a file is in the way: ${file}`;
 const notToWrite = (file: string): string => `a file is not one Last Word may write: ${file}`;
 const notWritten = (file: string, error: unknown): string => `a file could not be written: ${file}: ${messageOf(error)}`;
@@ -107,6 +107,12 @@ const notBack = (file: string): string => `a file did not read back as written: 
 
 /** A record of one turn that cannot be written from, and why. */
 export const incomplete = (why: string): Wrote => ({ files: [], incomplete: why });
+
+/** Why a record cannot be written from, in the dev server's words, or nothing when it can. */
+export function notComplete(turn: Wrote): string | undefined {
+  const why = turn.incomplete;
+  return why === undefined || why.startsWith(NOT_COMPLETE) ? why : `${NOT_COMPLETE}: ${why}`;
+}
 
 /** What the project's files held when a run began, kept until it ends. */
 export class Census {
@@ -248,7 +254,7 @@ export function recordTurn(census: Census, calls: Call[], root = census.root, en
 export function planBack(turns: Wrote[]): Plan | { why: string } {
   if (!turns.length) return { why: NO_RECORD };
   const missing = turns.find((turn) => turn.incomplete !== undefined);
-  if (missing) return { why: missing.incomplete!.startsWith(NOT_COMPLETE) ? missing.incomplete! : `${NOT_COMPLETE}: ${missing.incomplete}` };
+  if (missing) return { why: notComplete(missing)! };
   const first = new Map<string, string | null>();
   const last = new Map<string, string | null>();
   for (const turn of turns) {
@@ -268,7 +274,8 @@ export function planBack(turns: Wrote[]): Plan | { why: string } {
 
 /** What takes the files from how a turn found them to how it left them. */
 export function planAgain(turn: Wrote): Plan | { why: string } {
-  if (turn.incomplete !== undefined) return { why: turn.incomplete.startsWith(NOT_COMPLETE) ? turn.incomplete : `${NOT_COMPLETE}: ${turn.incomplete}` };
+  const why = notComplete(turn);
+  if (why !== undefined) return { why };
   return { changes: turn.files.map((one) => ({ file: one.file, from: one.before, to: one.after })), make: [...(turn.dirs ?? [])], clear: [] };
 }
 

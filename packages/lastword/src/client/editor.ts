@@ -65,7 +65,7 @@ const SHUT_OUT = ['aria-hidden', 'data-aria-hidden', 'inert'];
 const comparing = (edit: Edit): boolean => inRound(edit) && edit.status !== 'pending';
 
 /**
- * Why the versions of a note can only be looked at and not tried, once, for the card: the dev server keeps none of
+ * Why the versions of a note can be looked at and not tried, said once on the card: the dev server keeps none of
  * them whole. Null when one of them can be tried, or none has a picture.
  */
 function triesWhy(edit: Edit & { versions: NonNullable<Edit['versions']> }): string | null {
@@ -1497,9 +1497,13 @@ class Editor {
       }
       // Taken out and put back, a box loses the keyboard.
       if (typing instanceof HTMLTextAreaElement && typing.isConnected) typing.focus({ preventScroll: true });
-      const next = this.popover.querySelector('.items');
-      // A conversation is read from its end, and stays there while it grows.
-      if (next) next.scrollTop = (first && ids.length === 1) || atEnd ? next.scrollHeight : top;
+      const next = this.popover.querySelector<HTMLElement>('.items');
+      if (!next) return;
+      // A conversation is read from its end, and stays there while it grows. A box to answer in that was just made
+      // takes its height a frame later, once it is measured, and pushes the end down: the card goes to the end again then.
+      const toEnd = (first && ids.length === 1) || atEnd;
+      next.scrollTop = toEnd ? next.scrollHeight : top;
+      if (toEnd) requestAnimationFrame(() => (next.scrollTop = next.scrollHeight));
     };
 
     const first = build();

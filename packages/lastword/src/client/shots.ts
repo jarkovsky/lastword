@@ -1,6 +1,6 @@
 import type { Edit, Look } from '../shared/protocol.js';
 import type { HubClient } from './api.js';
-import { VEILED_ATTR, cloneOf, inUi } from './dom.js';
+import { VEILED_ATTR, pagesOwn } from './dom.js';
 import { takeLook } from './look.js';
 
 /**
@@ -19,14 +19,6 @@ const SAME_MS = 6000;
 /** How long the page looks for the note's element. */
 const MISSING_MS = 8000;
 const TICK_MS = 150;
-
-/** Whether a change of the page is the page's own: not of the editor, its copies, or an attribute it sets. */
-function pagesOwn(record: MutationRecord): boolean {
-  if (inUi(record.target) || cloneOf(record.target)) return false;
-  if (record.type === 'attributes') return !record.attributeName?.startsWith('data-lw');
-  // The editor's own element being put in place is not a change of the page.
-  return !(record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].every((node) => inUi(node)));
-}
 
 /** A picture of an element as the page draws it, without the veil the editor lays on it while it shows another picture there. */
 function pictureOf(element: HTMLElement): Look | null {

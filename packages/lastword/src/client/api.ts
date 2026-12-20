@@ -1,4 +1,4 @@
-import { type Clip, type ClientConfig, type ClipUpload, type Edit, type HubState, type Look, type OpenResult, type ResolveQuery, type Resolution, TOKEN_HEADER, type VariationRequest } from '../shared/protocol.js';
+import { CLIPS_DIR, type Clip, type ClientConfig, type ClipUpload, type Edit, type HubState, type Look, type OpenResult, type ResolveQuery, type Resolution, TOKEN_HEADER, type VariationRequest } from '../shared/protocol.js';
 
 const editPath = (id: string): string => `/api/edits/${encodeURIComponent(id)}`;
 
@@ -6,7 +6,8 @@ const editPath = (id: string): string => `/api/edits/${encodeURIComponent(id)}`;
 export class HubClient {
   constructor(private readonly config: ClientConfig) {}
 
-  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  /** Asks the hub, with the token in a header. */
+  private async ask(method: string, path: string, body?: unknown): Promise<Response> {
     const response = await fetch(this.config.hub + path, {
       method,
       headers: {
@@ -16,7 +17,11 @@ export class HubClient {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (!response.ok) throw new Error(`Last Word: the hub answered ${response.status} for ${path}.`);
-    return (await response.json()) as T;
+    return response;
+  }
+
+  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    return (await (await this.ask(method, path, body)).json()) as T;
   }
 
   async resolve(items: ResolveQuery[]): Promise<Resolution[]> {
@@ -76,10 +81,7 @@ export class HubClient {
 
   /** A picture of a clip the hub keeps, got with the token in a header: an image's own address would have to hold it. */
   async clipPicture(file: string): Promise<Blob> {
-    const path = `/api/clips/${file.replace(/^\.lastword\/clips\//, '')}`;
-    const response = await fetch(this.config.hub + path, { headers: { [TOKEN_HEADER]: this.config.token } });
-    if (!response.ok) throw new Error(`Last Word: the hub answered ${response.status} for ${path}.`);
-    return response.blob();
+    return (await this.ask('GET', `/api/clips/${file.startsWith(CLIPS_DIR) ? file.slice(CLIPS_DIR.length) : file}`)).blob();
   }
 
   /**
@@ -116,7 +118,7 @@ export class HubClient {
     return this.call('POST', '/api/follow', { id, note, shows, clip });
   }
 
-  /** Turns down what an agent made of a note: an agent is asked to put the code back. */
+  /** Turns down what an agent made of a note: the code is put back, by the hub when its record leaves no doubt, otherwise by an agent. */
   reject(id: string): Promise<Edit> {
     return this.call('POST', '/api/reject', { id });
   }
@@ -146,10 +148,10 @@ export class HubClient {
     return this.call('POST', '/api/agent/settings', choice);
   }
 
-  /** Calls `onState` now and on every change. `onDown` fires while the hub cannot be reached. */
   /**
-   * Follows the hub's state. `tab` names the tab the page is in, which a reload keeps, and `page` its path: the hub
-   * knows from them when the page that tries a version is gone.
+   * Calls `onState` now and on every change of the hub's state; `onDown` fires while the hub cannot be reached.
+   * `tab` names the tab the page is in, which a reload keeps, and `page` its path: the hub knows from them when
+   * the page that tries a version is gone.
    */
   subscribe(onState: (state: HubState) => void, onDown: () => void, tab = '', page = ''): () => void {
     const query = `token=${encodeURIComponent(this.config.token)}&tab=${encodeURIComponent(tab)}&page=${encodeURIComponent(page)}`;

@@ -112,6 +112,9 @@ export interface ElementAt {
   transform: string;
 }
 
+/** The folder, from the project's, that the hub keeps clips in: every file of a clip a note holds is named from there. */
+export const CLIPS_DIR = '.lastword/clips/';
+
 /** One picture of a clip: an image file the hub wrote in the project, and when it was taken, in seconds from the start. */
 export interface ClipFrame {
   /** From the project folder: `.lastword/clips/<note>/<number>/<n>-<seconds>s.jpg`. */
@@ -308,13 +311,13 @@ export interface Edit {
    */
   confirmedBy?: 'source' | 'page' | 'agent';
   /**
-   * True when Last Word wrote the new text into the file itself, and no agent was asked. For a note that was
-   * turned down: Last Word put the code back itself.
+   * True when Last Word wrote the new text into the file itself, and no agent was asked. For a note: Last Word
+   * put the code back itself, or put a chosen version in.
    */
   direct?: boolean;
   /**
    * For a retyped text that went to the agent: why the dev server did not write it into the code itself.
-   * For a note that was turned down and went to the agent: why the dev server did not put the code back itself.
+   * For a note that went to the agent: why the dev server did not put its code back, or a chosen version in, itself.
    * In the dev server's own words: a person is told it only in plain words (`shared/why.ts`).
    */
   notWritten?: string;

@@ -272,11 +272,6 @@ test('a file changed underneath a version being tried is left as it is, and the 
   }
 });
 
-/** Keeps the original of every note's versions, so that a test that stops half way leaves no version in the code. */
-const keepOriginals = async () => {
-  for (const edit of await edits()) if (edit.versions) await api('/api/versions/keep', { method: 'POST', body: JSON.stringify({ id: edit.id }) });
-};
-
 test('a version being tried stays in the code while a clip is recorded, its card comes back on it after, and a message with that clip waits until the trial is over', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply', delay: 100, versions: VERSIONS });
   const page = await open();
@@ -330,7 +325,6 @@ test('a version being tried stays in the code while a clip is recorded, its card
     await click(page, cardButton(page, 'Keep the original'));
     await until(async () => !(await edits()).some((edit) => edit.id !== message.id && edit.versions), 'the note to be done');
   } finally {
-    await keepOriginals();
     await tidy(page);
   }
 });
@@ -364,7 +358,6 @@ test('two tabs that try versions of one note: the one that pressed last has its 
     await click(second, cardButton(second, 'Keep the original'));
     await until(async () => (await edits()).length === 0, 'the note to be done');
   } finally {
-    await keepOriginals();
     await second.context().close();
     await tidy(first);
   }

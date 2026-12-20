@@ -19,6 +19,7 @@ import {
   inUi,
   layoutOf,
   normalize,
+  pagesOwn,
   placeCaret,
   randomId,
   sameChain,
@@ -1013,9 +1014,7 @@ export class Session {
     // What the element reads now: the agent may have given it other words, and it is found by its words.
     const block = edit.page === this.page ? this.findBlock(edit) : null;
     const shows = block ? this.noteWords(block) : undefined;
-    // An answer to versions asks for new ones, as the hub will say: none are made yet.
-    const versions = edit.versions && !edit.versions.chosen ? { ...edit.versions, list: [], stopped: undefined } : edit.versions;
-    this.answer(edit, { note: text, undo: undefined, before: shows ?? edit.before, versions });
+    this.answer(edit, { note: text, undo: undefined, before: shows ?? edit.before });
     try {
       await this.api.follow(id, text, shows, clip && (await toUpload(clip)));
     } catch {
@@ -1213,11 +1212,11 @@ export class Session {
     try {
       const kept = sessionStorage.getItem('lastword:tab');
       if (kept) return kept;
-      const made = Math.random().toString(36).slice(2, 12);
+      const made = randomId();
       sessionStorage.setItem('lastword:tab', made);
       return made;
     } catch {
-      return Math.random().toString(36).slice(2, 12);
+      return randomId();
     }
   })();
 
@@ -1421,9 +1420,7 @@ export class Session {
     for (const record of records) {
       // Once the page is known to have changed, only a change of a text can tell more.
       if (foreign && record.type !== 'characterData') continue;
-      if (inUi(record.target) || cloneOf(record.target)) continue;
-      // The editor's own element being put in place is not a change of the page.
-      if (record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].every((node) => inUi(node))) continue;
+      if (!pagesOwn(record)) continue;
       foreign = true;
       if (record.type !== 'characterData') continue;
       const node = record.target as Text;

@@ -3,12 +3,12 @@ import { createReadStream, statSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type Edit, type EditResult, type Look, type ResolveQuery, TOKEN_HEADER, type VariationRequest } from '../shared/protocol.js';
-import { MAX_CLIP_BYTES, readClip } from './clips.js';
+import { CLIPS_DIR, type Edit, type EditResult, type Look, type ResolveQuery, TOKEN_HEADER, type VariationRequest } from '../shared/protocol.js';
+import { FILM, MAX_CLIP_BYTES, readClip } from './clips.js';
 import { projectId } from './id.js';
 import { openInEditor } from './open.js';
 import { Runner, type RunnerOptions } from './runner.js';
-import { Store } from './store.js';
+import { OWN_AGENT, Store } from './store.js';
 
 const CLIENT_DIR = fileURLToPath(new URL('../client/', import.meta.url));
 const SHARED_DIR = fileURLToPath(new URL('../shared/', import.meta.url));
@@ -26,7 +26,6 @@ const CONTENT_TYPES: Record<string, string> = {
 };
 /** How long an address that opens a film works: long enough to watch a ten-second film a few times. */
 export const FILM_ADDRESS_MS = 5 * 60 * 1000;
-const CLIPS = '.lastword/clips/';
 /**
  * How the files of a clip are served: as what they are and nothing else, and, should one be opened as a page of
  * its own, as the film is in a tab, with nothing in it allowed to run or to load anything but itself.
@@ -203,8 +202,8 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     }
     if (route === 'POST /api/watch') {
       const body = (await readJson(request)) as { film?: unknown };
-      const film = typeof body.film === 'string' && body.film.startsWith(CLIPS) ? store.clipFile(body.film.slice(CLIPS.length)) : null;
-      if (!film || film.name !== 'film.webm' || !statSync(join(film.dir, film.name), { throwIfNoEntry: false })?.isFile()) {
+      const film = typeof body.film === 'string' && body.film.startsWith(CLIPS_DIR) ? store.clipFile(body.film.slice(CLIPS_DIR.length)) : null;
+      if (!film || film.name !== FILM || !statSync(join(film.dir, film.name), { throwIfNoEntry: false })?.isFile()) {
         return send(response, 404, { error: 'Not found.' });
       }
       forgetExpired();
@@ -241,7 +240,7 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     if (route === 'POST /api/recall') {
       const body = (await readJson(request)) as { id: string };
       // A turn of a note's versions is the whole of a run of the hub's own agent: the run is stopped, and what it built is put back.
-      if (runner && store.roundHolder(body.id) === runner.name) runner.stop();
+      if (runner && store.roundHolder(body.id) === OWN_AGENT) runner.stop();
       const edit = store.recall(body.id);
       return edit ? send(response, 200, edit) : send(response, 404, { error: 'No such edit.' });
     }

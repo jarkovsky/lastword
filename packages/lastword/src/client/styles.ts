@@ -295,8 +295,10 @@ button.field:hover { border-color: var(--edge-on); }
 .clip .cap { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
 .clip .said { color: var(--muted); font-size: 12px; margin: -2px 0 6px; }
 .clip .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 5px; }
-.clip figure { position: relative; margin: 0; border-radius: 8px; overflow: hidden; background: var(--well); box-shadow: 0 0 0 1px var(--line); }
-.clip img { display: block; width: 100%; height: auto; }
+.clip figure { position: relative; margin: 0; border-radius: 8px; overflow: hidden; background: var(--well); box-shadow: 0 0 0 1px var(--line); container-type: inline-size; }
+/* A picture is at most as tall as one of a 16:10 window. One of a narrow window, such as a phone's, is shown whole and
+   narrower at that height, so that a strip of them stays low; one of a wide window keeps its own shape. */
+.clip img { display: block; width: 100%; height: auto; max-height: 62.5cqi; object-fit: contain; }
 /* A time lies over a picture of any page: ink, like what the editor draws on the page itself. */
 .clip figcaption { position: absolute; right: 3px; bottom: 3px; padding: 0 4px; border-radius: 4px; background: var(--ink); color: var(--ink-text); font-size: 10.5px; line-height: 16px; font-variant-numeric: tabular-nums; }
 .clip .do-clip { display: flex; gap: 2px; margin: 4px -7px 0; }

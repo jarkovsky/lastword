@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,8 +28,8 @@ const fixtures = fileURLToPath(new URL('../fixtures/', import.meta.url));
 
 /**
  * A browser that a program drives shows its question about recording the tab, for a clip, to nobody: this
- * one says yes by itself. Its counterpart that says no, `--auto-reject-this-tab-capture`, did not answer
- * reliably when this was written, so a test of a refusal stands in for the browser's answer.
+ * one says yes by itself. Its counterpart that says no, `--auto-reject-this-tab-capture`, does not answer
+ * reliably, so a test of a refusal stands in for the browser's answer.
  */
 const CAPTURE = '--auto-accept-this-tab-capture';
 
@@ -184,6 +184,18 @@ export async function explainedAcross(page, text) {
 }
 
 const rectOf = (locator) => locator.evaluate((element) => element.getBoundingClientRect().toJSON());
+
+/**
+ * What a page writes into its console as an error, and what it throws, from now on. Chrome asks a site for its icon by
+ * itself, and a demo has none: the answer, a 404 for `/favicon.ico`, is the browser's own request and not the editor's,
+ * and it arrives after a listener is attached only on a slow start, so it is left out.
+ */
+export function problemsOf(page) {
+  const problems = [];
+  page.on('console', (message) => message.type() === 'error' && !/\/favicon\.ico$/.test(message.location().url) && problems.push(message.text()));
+  page.on('pageerror', (error) => problems.push(error.message));
+  return problems;
+}
 
 /** The keys that take the caret to the end and the start of a line. On a Mac, End and Home scroll the page instead. */
 const LINE_END = process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End';
@@ -464,6 +476,8 @@ export class Demo {
   #existing = new Set();
   /** The environment the dev server was started with, which a hub started again by a test gets too. */
   #env = {};
+  /** The ids written down in the run's record (`#record`). */
+  #made = new Set();
 
   /**
    * @param root the demo's folder
@@ -497,7 +511,9 @@ export class Demo {
    */
   start = async (command, ready = '', env = {}) => {
     if (this.skip) return;
+    this.#leftBehind();
     for (const file of this.sources) this.original[file] = readFileSync(join(this.root, file), 'utf8');
+    this.#write();
     this.#notes = realpathSync(mkdtempSync(join(tmpdir(), 'lw-browser-')));
     this.plan({ mode: 'apply' });
     const port = await freePort();
@@ -523,14 +539,55 @@ export class Demo {
   /** Puts the demo back as it was, and stops the browser and the dev server. */
   stop = async () => {
     if (this.skip) return;
+    const left = this.#hub ? await this.discardEdits().catch(() => [null]) : [];
     this.restore();
-    if (this.#hub) await this.discardEdits().catch(() => {});
     await this.#browser.close();
     if (this.#server && this.#server.exitCode === null) {
       const gone = new Promise((resolve) => this.#server.once('exit', resolve));
       this.#server.kill();
       await gone;
     }
+    // Nothing of this run is left: the next starts from the demo as it is.
+    if (!left.length) rmSync(this.#record(), { force: true });
+  };
+
+  /**
+   * Where a run writes down what it would leave behind if it ended half way: the files the stand-in agent may change,
+   * as they were, and the ids of the edits it made. Kept in the demo's `.lastword`, beside the hub's own state, until
+   * the run has taken all of it away.
+   */
+  #record = () => join(this.root, '.lastword', 'browser-run.json');
+
+  #write = () => {
+    mkdirSync(join(this.root, '.lastword'), { recursive: true });
+    writeFileSync(this.#record(), JSON.stringify({ original: this.original, edits: [...this.#made] }));
+  };
+
+  /**
+   * Takes away what a run that ended half way left in the demo, before its dev server starts: the files go back as
+   * they were, and its edits leave the hub's state. That run may have been stopped in the middle of a trial, or a
+   * test of it failed with a version in the code, which keeps its note. The hub, started next, sweeps what it kept
+   * for those edits, and a version it finds out of the code is a trial that has ended.
+   */
+  #leftBehind = () => {
+    let left;
+    try {
+      left = JSON.parse(readFileSync(this.#record(), 'utf8'));
+    } catch {
+      return;
+    }
+    for (const [file, content] of Object.entries(left.original ?? {})) {
+      if (readFileSync(join(this.root, file), 'utf8') !== content) writeFileSync(join(this.root, file), content);
+    }
+    const ids = new Set(left.edits ?? []);
+    const file = join(this.root, '.lastword', 'state.json');
+    if (ids.size && existsSync(file)) {
+      const state = JSON.parse(readFileSync(file, 'utf8'));
+      state.edits = (state.edits ?? []).filter((edit) => !ids.has(edit.id));
+      for (const id of ids) delete state.made?.[id];
+      writeFileSync(file, JSON.stringify(state, null, 2));
+    }
+    rmSync(this.#record(), { force: true });
   };
 
   /** Puts back the files the stand-in agent may change, where they differ from how they were. */
@@ -587,10 +644,15 @@ export class Demo {
     return response.json();
   };
 
-  /** The edits made by this run. */
+  /** The edits made by this run. Each is written down in the run's record the first time it is seen. */
   edits = async () => {
     const state = await this.api('/api/state');
-    return state.edits.filter((edit) => !this.#existing.has(edit.id));
+    const made = state.edits.filter((edit) => !this.#existing.has(edit.id));
+    if (made.some((edit) => !this.#made.has(edit.id))) {
+      for (const edit of made) this.#made.add(edit.id);
+      this.#write();
+    }
+    return made;
   };
 
   /** Waits until this run has made `count` edits, and gives them. */
@@ -600,11 +662,22 @@ export class Demo {
       return made.length >= count ? made : null;
     }, `${count} edit(s) to be recorded`);
 
-  /** Takes away the edits of this run, and the other wordings that were asked for. */
+  /**
+   * Takes away the edits of this run, and the other wordings that were asked for. The hub keeps a note whose code may
+   * hold one of its versions, so a version is taken out first, the way the person does it: by keeping the original.
+   * Gives the edits of this run that are still there, which is none unless the hub could not take a version out.
+   */
   discardEdits = async () => {
-    for (const edit of await this.edits()) await this.api(`/api/edits/${edit.id}`, { method: 'DELETE' });
+    for (const edit of await this.edits()) {
+      if (edit.versions) await this.api('/api/versions/keep', { method: 'POST', body: JSON.stringify({ id: edit.id }) });
+      await this.api(`/api/edits/${edit.id}`, { method: 'DELETE' });
+    }
     // Other wordings that were asked for are kept by the hub like edits are.
     for (const request of (await this.api('/api/state')).variations) await this.api(`/api/variations/${request.id}`, { method: 'DELETE' });
+    const left = await this.edits();
+    this.#made = new Set(left.map((edit) => edit.id));
+    this.#write();
+    return left;
   };
 
   /** Tells the stand-in for Claude Code how to behave from its next run on. */
@@ -655,11 +728,17 @@ export class Demo {
     return true;
   };
 
-  /** Puts back what a test left behind: the demo's source and the edits of this run. */
+  /**
+   * Puts back what a test left behind: the edits of this run, and then the demo's source. In that order: a version
+   * being tried is the hub's to take out, and it does so only from the code it put in.
+   */
   tidy = async (page) => {
-    this.restore();
-    await until(async () => !(await this.api('/api/state')).agent.own?.running, 'the agent to finish');
-    await this.discardEdits();
-    await page?.context().close();
+    try {
+      await until(async () => !(await this.api('/api/state')).agent.own?.running, 'the agent to finish');
+      await this.discardEdits();
+    } finally {
+      this.restore();
+      await page?.context().close();
+    }
   };
 }

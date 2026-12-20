@@ -1,6 +1,6 @@
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CLIP_FILM_BYTES, CLIP_FRAMES, CLIP_SECONDS, type Clip, type ElementAt, MOTION_LIMITS, type Motion, type Movement, cutText } from '../shared/protocol.js';
+import { CLIPS_DIR, CLIP_FILM_BYTES, CLIP_FRAMES, CLIP_SECONDS, type Clip, type ElementAt, MOTION_LIMITS, type Motion, type Movement, cutText } from '../shared/protocol.js';
 
 /**
  * The clips a person recorded for notes, kept in the project's `.lastword/clips`, one folder for each note and in
@@ -22,8 +22,8 @@ const NOTE = /^[\w-]{1,80}$/;
 /** The hub's own names under `.lastword/clips`: the note, the clip's number, and the picture's number and time. */
 const NAMED = /^([\w-]{1,80})\/(\d{1,4})\/((\d{1,2})-\d{1,2}\.\d{2}s\.(?:jpg|png))$/;
 const FILMED = /^([\w-]{1,80})\/(\d{1,4})\/(film\.webm)$/;
-const FILM = 'film.webm';
-const PREFIX = '.lastword/clips/';
+/** The name of a clip's film in its folder. */
+export const FILM = 'film.webm';
 
 interface Picture {
   at: number;
@@ -96,7 +96,7 @@ function elementOf(given: unknown): ElementAt | undefined {
 }
 
 /** What moved, as a page reported it, cut down to the kinds of values a movement has and the limits a clip keeps. */
-export function cleanMotion(given: unknown): Motion | undefined {
+function cleanMotion(given: unknown): Motion | undefined {
   const reported = given as { movements?: unknown; leftOut?: unknown } | null;
   if (!reported || typeof reported !== 'object' || !Array.isArray(reported.movements)) return undefined;
   const movements: Movement[] = [];
@@ -168,14 +168,14 @@ function imageType(bytes: Buffer): 'jpg' | 'png' | null {
 }
 
 /** A picture of a clip by its path from the project, when the path is one the hub makes: its note, clip and number. */
-export function clipPicture(path: string): { note: string; clip: string; name: string; number: number } | null {
-  const named = path.startsWith(PREFIX) ? NAMED.exec(path.slice(PREFIX.length)) : null;
-  return named ? { note: named[1], clip: named[2], name: named[3], number: Number(named[4]) } : null;
+export function clipPicture(path: string): { note: string; clip: string; number: number } | null {
+  const named = path.startsWith(CLIPS_DIR) ? NAMED.exec(path.slice(CLIPS_DIR.length)) : null;
+  return named ? { note: named[1], clip: named[2], number: Number(named[4]) } : null;
 }
 
 /** A file of a clip by its path from the project, a picture or the film, when the path is one the hub makes. */
 function clipFile(path: string): { note: string; clip: string; name: string } | null {
-  const named = path.startsWith(PREFIX) ? (NAMED.exec(path.slice(PREFIX.length)) ?? FILMED.exec(path.slice(PREFIX.length))) : null;
+  const named = path.startsWith(CLIPS_DIR) ? (NAMED.exec(path.slice(CLIPS_DIR.length)) ?? FILMED.exec(path.slice(CLIPS_DIR.length))) : null;
   return named ? { note: named[1], clip: named[2], name: named[3] } : null;
 }
 
@@ -188,7 +188,7 @@ export class Clips {
     this.dir = join(root, '.lastword', 'clips');
   }
 
-  /** Writes the pictures of a clip for a note. Null when they cannot be written. */
+  /** Writes a clip for a note, its pictures and its film, under names the hub makes. Null when they cannot be written. */
   save(note: string, clip: Recorded): Clip | null {
     if (!NOTE.test(note)) return null;
     this.swept = null;
@@ -205,14 +205,14 @@ export class Clips {
       const frames = clip.frames.map((frame, index) => {
         const name = `${index + 1}-${frame.at.toFixed(2)}s.${frame.type}`;
         writeFileSync(join(into, name), frame.bytes);
-        return { file: `${PREFIX}${note}/${number}/${name}`, at: frame.at, ...(frame.element ? { element: frame.element } : {}) };
+        return { file: `${CLIPS_DIR}${note}/${number}/${name}`, at: frame.at, ...(frame.element ? { element: frame.element } : {}) };
       });
       if (clip.film) writeFileSync(join(into, FILM), clip.film);
       return {
         frames,
         seconds: clip.seconds,
         ...(clip.motion ? { motion: clip.motion } : {}),
-        ...(clip.film ? { film: `${PREFIX}${note}/${number}/${FILM}` } : {}),
+        ...(clip.film ? { film: `${CLIPS_DIR}${note}/${number}/${FILM}` } : {}),
       };
     } catch {
       // The project folder may be read-only: then there is no clip to hand over.
@@ -252,7 +252,7 @@ export class Clips {
 
   /** The folder and name of a picture or film a page asks for, by its path under `.lastword/clips`, when it is a name the hub makes. */
   file(path: string): { dir: string; name: string } | null {
-    const found = clipFile(PREFIX + path);
+    const found = clipFile(CLIPS_DIR + path);
     return found ? { dir: join(this.dir, found.note, found.clip), name: found.name } : null;
   }
 }

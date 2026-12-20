@@ -152,6 +152,19 @@ test('a message about the page is answered in the conversation and is not kept a
   assert.match(runs().at(-1).prompt, /"about": "the whole page"/);
 });
 
+test('a run that prints its answer and nothing before it is not taken for a conversation that could not be picked up', async () => {
+  // Claude Code's stream begins with a line about the session; an agent with nothing to change may answer straight after it.
+  plan({ mode: 'apply' });
+  const from = runs().length;
+  const note = { ...edit('r3b', '', ''), kind: 'note', note: 'Nothing to change here', target: { callers: [], tag: 'page' }, resolution: undefined };
+  await call('POST', '/api/edits', note);
+  await call('POST', '/api/send', { ids: ['r3b'] });
+  await until(async () => !(await editOf('r3b')) && !(await state()).agent.own.running, 'the message to be answered');
+  const since = runs().slice(from);
+  assert.equal(since.length, 1, 'one run, not one again in a new conversation');
+  assert.equal(flag(since[0], '--resume'), 'stand-in-session');
+});
+
 test('an edit whose words are not in the code comes back failed, with the reason', async () => {
   plan({ mode: 'apply' });
   await call('POST', '/api/edits', edit('r4', 'Words that are nowhere', 'Anything'));

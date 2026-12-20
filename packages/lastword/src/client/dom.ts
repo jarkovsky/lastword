@@ -64,6 +64,14 @@ export function cloneOf(node: Node | null): HTMLElement | null {
   return element?.closest<HTMLElement>(`[${CLONE_ATTR}]`) ?? null;
 }
 
+/** Whether a change of the page is the page's own: not of the editor, its copies, or an attribute it sets. */
+export function pagesOwn(record: MutationRecord): boolean {
+  if (inUi(record.target) || cloneOf(record.target)) return false;
+  if (record.type === 'attributes') return !record.attributeName?.startsWith('data-lw');
+  // The editor's own element being put in place is not a change of the page.
+  return !(record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].every((node) => inUi(node)));
+}
+
 interface Fiber {
   return: Fiber | null;
   memoizedProps: Record<string, unknown> | null;

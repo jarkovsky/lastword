@@ -4,8 +4,9 @@ import { join } from 'node:path';
 import { foldTypography } from '../core/markdown.js';
 import { ProjectIndex, linkedPackages, normalizeText } from '../core/project.js';
 import { Clips, type Recorded } from './clips.js';
+import { Records, type VersionKept } from './records.js';
 import { NOT_THE_SOURCE, placeFor, writeDirect } from './direct.js';
-import { NOT_COMPLETE, NO_RECORD, OWN_ONLY, type Restored, SHARED, TOO_MUCH, type Wrote, incomplete, planAgain, planBack, recover, standing, writePlan } from './restore.js';
+import { NO_RECORD, OWN_ONLY, type Restored, SHARED, TOO_MUCH, type Wrote, incomplete, notComplete, planAgain, planBack, recover, since, standing, writePlan } from './restore.js';
 import {
   type AgentActivity,
   type AgentPresence,
@@ -61,6 +62,10 @@ const MAX_SAYS = 160;
 export const TRIAL_GONE_MS = 8_000;
 /** Why a version is not tried while an agent is at work, in the dev server's words. */
 const AGENT_AT_WORK = 'an agent is at work in the code';
+/** What a round of versions that the person stopped says. */
+const STOPPED = 'Stopped by you.';
+/** A note's versions with none of them in the code. */
+const OUT_OF_CODE = { live: undefined, liveIn: undefined, dirty: undefined, refused: undefined } as const satisfies Partial<Versions>;
 /** How many clips of one note are kept: the latest. An older turn of its conversation is handed over without its pictures. */
 const MAX_CLIPS = 4;
 
@@ -92,12 +97,8 @@ const isPinnedNote = (edit: Edit): boolean => edit.kind === 'note' && edit.targe
  */
 const holdsVersion = (edit: Edit | undefined): boolean => !!edit?.versions?.dirty;
 
-/** What the hub keeps of one version of a note that its own agent built: what it wrote, whole, and what it replaced. */
-interface VersionKept {
-  wrote: Wrote;
-  /** What the agent replaced for it, for an agent that is to take it out when the hub cannot. */
-  made?: MadeLog;
-}
+/** A copy of what was replaced for a version, to hand an agent that puts it back; with none kept, a list that says it misses everything. */
+const madeOf = (log: MadeLog | undefined): MadeLog => (log ? structuredClone(log) : { list: [], partial: true });
 
 interface Persisted {
   edits: Edit[];
@@ -125,8 +126,9 @@ interface Answered {
 export interface StoreOptions {
   /**
    * Lets the store write into source files by itself: a retyped text whose place is known beyond doubt,
-   * and the code its own agent wrote for a note, put back when the person rejects it and the record of
-   * it leaves no doubt (`restore.ts`). Left out, every change waits for an agent.
+   * and the code its own agent wrote for a note, when the record of it leaves no doubt (`restore.ts`): put
+   * back when the person rejects the note, and for its versions, taken out, put in to try and taken out
+   * again. Left out, every change waits for an agent.
    */
   direct?: boolean;
 }
@@ -172,13 +174,6 @@ export class Store extends EventEmitter {
   private taken = new Map<string, string>();
   /** What the hub's own agent replaced in the code for each note. Not part of what a page is told: it can be long. */
   private made = new Map<string, MadeLog>();
-  /**
-   * What the hub's own agent wrote for each note, turn by turn, every file whole before and after, so that
-   * the hub can put it back itself. Kept on disk beside the state, one file for each note, and never told to a page.
-   */
-  private kept = new Map<string, Wrote[]>();
-  /** The same for each version of a note, by its number less one: what the build of it wrote. */
-  private versionsKept = new Map<string, (VersionKept | null)[]>();
   /** The page that tries each note's version, by its tab and path, and the wait for it to come back once it is gone. */
   private trials = new Map<string, { tab: string; page: string; timer?: NodeJS.Timeout }>();
   /** How many streams of the state each tab holds open, and the path of the page in it. */
@@ -197,9 +192,9 @@ export class Store extends EventEmitter {
   private readonly file: string;
   /** Where the pictures of what notes are pinned to are kept, one file for each: they are large. */
   private readonly looks: string;
-  /** Where what the hub's own agent wrote for each note is kept, one file for each. */
-  private readonly records: string;
-  /** The pictures of what the person recorded for notes. */
+  /** What the hub's own agent wrote for each note, whole, so that it can put it back itself. */
+  private readonly records: Records;
+  /** The clips the person recorded for notes: their pictures, films and what moved. */
   private readonly clips: Clips;
 
   constructor(
@@ -219,7 +214,7 @@ export class Store extends EventEmitter {
     }
     this.file = join(dir, 'state.json');
     this.looks = join(dir, 'looks');
-    this.records = join(dir, 'wrote');
+    this.records = new Records(root);
     this.clips = new Clips(root);
     // Notes whose turn of versions was cut off by the hub stopping. What the agent changed in it may not have been heard.
     const cut: string[] = [];
@@ -261,18 +256,7 @@ export class Store extends EventEmitter {
     const undone = recover(root);
     if (undone.length) this.log('done', `A write into the code was cut short when the dev server stopped: ${listOf(undone)} went back as they were.`);
     // What the agent wrote for a note is kept as long as the note; a hub started again still has it.
-    try {
-      for (const name of readdirSync(this.records)) {
-        const id = name.replace(/\.json$/, '');
-        const record = this.edits.has(id) ? readRecord(join(this.records, name)) : null;
-        if (record) {
-          if (record.turns.length) this.kept.set(id, record.turns);
-          if (record.versions.length) this.versionsKept.set(id, record.versions);
-        } else rmSync(join(this.records, name), { force: true });
-      }
-    } catch {
-      // Nothing kept yet.
-    }
+    this.records.load((id) => this.edits.has(id));
     // A version that was being tried when the hub stopped without taking it out is taken out first thing.
     for (const edit of this.edits.values()) if (edit.versions?.live && inRound(edit)) this.leftLive(edit);
     for (const edit of this.edits.values()) if (edit.status === 'working' && edit.versions?.waiting) this.awaitPicture(edit);
@@ -377,7 +361,7 @@ export class Store extends EventEmitter {
     }
     this.stopWatch(id);
     this.endWatch(id);
-    this.forgetWrote(id);
+    this.records.forget(id);
     this.made.delete(id);
     this.answered.delete(id);
     this.countsAtSend.delete(id);
@@ -388,10 +372,6 @@ export class Store extends EventEmitter {
   /** Where the picture of a note's element is kept: how it looked before the note, or `version` of it. */
   private lookFile(id: string, version = 0): string | null {
     return /^[\w-]{1,80}$/.test(id) ? join(this.looks, version ? `${id}.${version}.json` : `${id}.json`) : null;
-  }
-
-  private recordFile(id: string): string | null {
-    return /^[\w-]{1,80}$/.test(id) ? join(this.records, `${id}.json`) : null;
   }
 
   /** Keeps how a note's element looked when the note was sent. False when there is no such note, or it is no picture. */
@@ -485,8 +465,8 @@ export class Store extends EventEmitter {
     if (!edit || !withAgent(edit)) return edit ?? null;
     if (inRound(edit)) {
       // An agent that is in the middle of a turn is not cut off: it reports, and what it built is put back.
-      if (this.taken.has(id)) edit.versions.stopped ??= 'Stopped by you.';
-      else this.stopRound(edit, 'Stopped by you.');
+      if (this.taken.has(id)) edit.versions.stopped ??= STOPPED;
+      else this.stopRound(edit, STOPPED);
     } else {
       this.taken.delete(id);
       this.countsAtSend.delete(id);
@@ -564,7 +544,7 @@ export class Store extends EventEmitter {
   /**
    * The person answers what the agent made of a note with another request: "even lighter".
    * It goes to the agent with everything said before. `shows` is what the element reads now,
-   * and `upload` what the person recorded of the page with the answer, if they did.
+   * and `recorded` what the person recorded of the page with the answer, if they did.
    */
   follow(id: string, note: string, shows?: string, recorded?: Recorded): Edit | null {
     const edit = this.answeredNote(id);
@@ -596,21 +576,15 @@ export class Store extends EventEmitter {
     if (!edit || edit.undo || inRound(edit) || (edit.status === 'failed' && !edit.thread?.length)) return null;
     this.turnOver(edit);
     edit.undo = true;
-    const back = this.options.direct ? this.putBack(id) : null;
+    const back = this.options.direct ? this.writeTurn(planBack(this.records.of(id))) : null;
     if (back?.ok) {
-      this.answered.delete(id);
-      // The code is as it was before the note: there is nothing left to put back, and nothing recorded for it to show.
-      this.made.delete(id);
-      this.forgetWrote(id);
-      this.forgetClips(edit);
-      edit.status = 'landed';
-      edit.confirmedBy = 'source';
-      edit.direct = true;
-      edit.previous = undefined;
-      edit.result = back.files.length
-        ? `Last Word put the code back as it was before this note: ${listOf(back.files)}.`
-        : 'Nothing in the code was changed for this note, so there was nothing to put back.';
-      edit.updatedAt = Date.now();
+      this.atBefore(edit);
+      this.wroteItself(
+        edit,
+        back.files.length
+          ? `Last Word put the code back as it was before this note: ${listOf(back.files)}.`
+          : 'Nothing in the code was changed for this note, so there was nothing to put back.',
+      );
       this.log('done', back.files.length ? `Put back ${listOf(back.files)} as it was before the note.` : 'Nothing in the code was changed for the note.');
     } else {
       this.handOver(edit, back?.why);
@@ -619,18 +593,17 @@ export class Store extends EventEmitter {
     return edit;
   }
 
-  /** Writes back what the hub's own agent wrote for a note, when its record of that leaves no doubt. */
-  private putBack(id: string): Restored {
-    const plan = planBack(this.kept.get(id) ?? []);
-    if ('why' in plan) return { ok: false, why: plan.why };
-    const done = writePlan(this.root, plan);
-    if (done.ok) this.index.refresh(true);
-    return done;
+  /** The code is as it was before the note: nothing is left to put back, and what was recorded for it shows what is gone. */
+  private atBefore(edit: Edit): void {
+    this.made.delete(edit.id);
+    this.records.forget(edit.id);
+    this.forgetClips(edit);
   }
 
-  /** Whether the store writes into source files by itself. */
-  writes(): boolean {
-    return !!this.options.direct;
+  /** A note whose code Last Word wrote itself: it has landed, as the code holds it, and says what was written. */
+  private wroteItself(edit: Edit, result: string): void {
+    this.answered.delete(edit.id);
+    Object.assign(edit, { status: 'landed', confirmedBy: 'source', direct: true, previous: undefined, result, updatedAt: Date.now() } satisfies Partial<Edit>);
   }
 
   /**
@@ -643,65 +616,16 @@ export class Store extends EventEmitter {
     for (const id of ids) {
       const edit = this.edits.get(id);
       if (!edit || !isPinnedNote(edit)) continue;
-      const fits = this.recordSize(id, kept) <= MAX_WROTE;
+      const fits = this.records.size(id, kept) <= MAX_WROTE;
       if (inRound(edit) && edit.versions.turn) {
         // A turn of a note's versions goes alone. What a build wrote is that version's, the one it is to be;
         // an agent that put the code back left it as it was before the note, which the records of the versions hold.
-        if (edit.versions.turn === 'build') this.keepVersion(id, edit.versions.list.length + 1, { wrote: fits ? kept : incomplete(TOO_MUCH) });
+        if (edit.versions.turn === 'build') this.records.setVersion(id, edit.versions.list.length + 1, { wrote: fits ? kept : incomplete(TOO_MUCH) });
         continue;
       }
-      const turns = [...(this.kept.get(id) ?? []), kept];
-      this.keepWrote(id, fits ? turns : [...turns.slice(0, -1), incomplete(TOO_MUCH)]);
+      const turns = [...this.records.of(id), kept];
+      this.records.set(id, fits ? turns : [...turns.slice(0, -1), incomplete(TOO_MUCH)]);
     }
-  }
-
-  private keepVersion(id: string, number: number, kept: VersionKept | null): void {
-    const list = [...(this.versionsKept.get(id) ?? [])];
-    while (list.length < number - 1) list.push(null);
-    list[number - 1] = kept;
-    this.versionsKept.set(id, list);
-    this.writeRecord(id);
-  }
-
-  /** What the hub keeps of version `number` of a note. */
-  private versionKept(id: string, number: number): VersionKept | null {
-    return this.versionsKept.get(id)?.[number - 1] ?? null;
-  }
-
-  private keepWrote(id: string, turns: Wrote[]): void {
-    this.kept.set(id, turns);
-    this.writeRecord(id);
-  }
-
-  /** Writes a note's record to disk at once, not with the state: a hub that is stopped a moment later still has it. */
-  private writeRecord(id: string): void {
-    const file = this.recordFile(id);
-    if (!file) return;
-    const turns = this.kept.get(id) ?? [];
-    const versions = this.versionsKept.get(id) ?? [];
-    if (!turns.length && !versions.length) {
-      rmSync(file, { force: true });
-      return;
-    }
-    try {
-      mkdirSync(this.records, { recursive: true });
-      writeFileSync(`${file}.tmp`, JSON.stringify({ turns, versions }));
-      renameSync(`${file}.tmp`, file);
-    } catch {
-      // The project folder may be read-only: the record lives as long as the hub.
-    }
-  }
-
-  private forgetWrote(id: string): void {
-    this.kept.delete(id);
-    this.versionsKept.delete(id);
-    const file = this.recordFile(id);
-    if (file) rmSync(file, { force: true });
-  }
-
-  /** How large a note's record is, with `turn` added to it, to keep it under its limit. */
-  private recordSize(id: string, turn: Wrote): number {
-    return JSON.stringify([this.kept.get(id) ?? [], this.versionsKept.get(id) ?? [], turn]).length;
   }
 
   /**
@@ -801,7 +725,7 @@ export class Store extends EventEmitter {
   }
 
   /** Stops building versions of a note. What may be in the code is put back first, by an agent; what was pictured is kept. */
-  private stopRound(edit: Edit & { versions: Versions }, why = 'Stopped before any version was ready.'): void {
+  private stopRound(edit: Edit & { versions: Versions }, why: string): void {
     const versions = edit.versions;
     versions.stopped ??= why;
     edit.updatedAt = Date.now();
@@ -811,7 +735,7 @@ export class Store extends EventEmitter {
     if (versions.dirty && !versions.waiting && !versions.live) {
       const number = versions.list.length + 1;
       this.takeOutBuilt(edit, number);
-      this.keepVersion(edit.id, number, null);
+      this.records.setVersion(edit.id, number, null);
     }
     if (!versions.list.length && !versions.dirty) {
       // Nothing was made: like any edit taken back, the note waits on the page again, or stands as it was answered.
@@ -845,7 +769,7 @@ export class Store extends EventEmitter {
     if (!ready || version?.seen !== 'shown') return null;
     if (versions.live && versions.live !== number && !this.takeOutLive(edit)) return edit;
     if (!versions.live && versions.dirty) return null;
-    const kept = this.swappable(this.versionKept(id, number));
+    const kept = this.swappable(this.records.version(id, number));
     let files: string[] | null = null;
     let why: string | undefined;
     if (versions.live === number) {
@@ -871,25 +795,18 @@ export class Store extends EventEmitter {
       this.changed();
       return edit;
     }
-    Object.assign(versions, { chosen: number, live: undefined, liveIn: undefined, dirty: undefined, refused: undefined, turn: undefined });
-    this.answered.delete(id);
-    edit.status = 'landed';
-    edit.confirmedBy = 'source';
-    edit.direct = true;
-    edit.previous = undefined;
-    edit.result = stuck
-      ? `Last Word left the code as it is now, with version ${number} in it.`
-      : tried
-        ? `Last Word left version ${number} in the code, as it was tried${files.length ? `: ${listOf(files)}` : ''}.`
-        : `Last Word put version ${number} in the code${files.length ? `: ${listOf(files)}` : ''}.`;
-    edit.updatedAt = Date.now();
+    Object.assign(versions, { ...OUT_OF_CODE, chosen: number, turn: undefined });
+    this.wroteItself(
+      edit,
+      stuck
+        ? `Last Word left the code as it is now, with version ${number} in it.`
+        : tried
+          ? `Last Word left version ${number} in the code, as it was tried${files.length ? `: ${listOf(files)}` : ''}.`
+          : `Last Word put version ${number} in the code${files.length ? `: ${listOf(files)}` : ''}.`,
+    );
     // From here the note is like any other: a rejection puts back what this version wrote, from its record.
-    if (typeof kept !== 'string') {
-      this.made.set(id, kept.made ? structuredClone(kept.made) : { list: [], partial: true });
-      this.versionsKept.delete(id);
-      this.keepWrote(id, [kept.wrote]);
-    } else this.versionsKept.delete(id);
-    this.writeRecord(id);
+    if (typeof kept !== 'string') this.made.set(id, madeOf(kept.made));
+    this.records.endVersions(id, typeof kept !== 'string' ? kept.wrote : undefined);
     this.save();
     this.log('done', tried ? `Kept version ${number} in the code.` : `Put version ${number} in the code: ${listOf(files)}.`);
     this.changed();
@@ -927,7 +844,7 @@ export class Store extends EventEmitter {
    * as it was before the note, and nothing is left to put back. Says whether it did.
    */
   private takeOutBuilt(edit: Edit & { versions: Versions }, number: number): boolean {
-    const kept = this.swappable(number && this.versionKept(edit.id, number));
+    const kept = this.swappable(this.records.version(edit.id, number));
     if (typeof kept === 'string') return false;
     const done = this.writeTurn(planBack([kept.wrote]));
     if (!done.ok) {
@@ -942,12 +859,10 @@ export class Store extends EventEmitter {
   }
 
   /** The record of a version, when the hub may write from it; otherwise why not, in the dev server's words. */
-  private swappable(kept: VersionKept | null | 0): VersionKept | string {
+  private swappable(kept: VersionKept | null): VersionKept | string {
     if (!this.options.direct) return WRITES_NOTHING;
     if (!kept) return NO_RECORD;
-    const why = kept.wrote.incomplete;
-    if (why === undefined) return kept;
-    return why.startsWith(NOT_COMPLETE) ? why : `${NOT_COMPLETE}: ${why}`;
+    return notComplete(kept.wrote) ?? kept;
   }
 
   /** Writes a plan into the code, and has the store look at the code afresh after it. */
@@ -983,10 +898,9 @@ export class Store extends EventEmitter {
     if (versions.live && !this.takeOutLive(edit)) return edit;
     if (!number) return edit;
     if (versions.dirty || versions.list[number - 1]?.seen !== 'shown') return null;
-    const kept = this.swappable(this.versionKept(id, number));
-    const why = typeof kept === 'string' ? kept : this.agentAtWork() ? AGENT_AT_WORK : null;
-    if (why || typeof kept === 'string') {
-      versions.refused = why ?? undefined;
+    const kept = this.swappable(this.records.version(id, number));
+    if (typeof kept === 'string' || this.agentAtWork()) {
+      versions.refused = typeof kept === 'string' ? kept : AGENT_AT_WORK;
       this.changed();
       return edit;
     }
@@ -995,14 +909,14 @@ export class Store extends EventEmitter {
     this.save();
     const done = this.writeTurn(planAgain(kept.wrote));
     if (!done.ok) {
-      Object.assign(versions, { live: undefined, liveIn: undefined, dirty: undefined, refused: done.why });
+      Object.assign(versions, { ...OUT_OF_CODE, refused: done.why });
       this.save();
       this.log('failed', `Version ${number} was not put in the code to try: Last Word was not certain it could.`);
       this.changed();
       return edit;
     }
     // What leads from the code now back to how it was before the note, for an agent that is to put it back.
-    this.made.set(id, kept.made ? structuredClone(kept.made) : { list: [], partial: true });
+    this.made.set(id, madeOf(kept.made));
     this.watchTrial(edit, tab, page);
     this.log('done', `Put version ${number} in the code to try: ${listOf(done.files)}.`);
     this.changed();
@@ -1019,10 +933,10 @@ export class Store extends EventEmitter {
     const number = versions.live;
     if (!number) return true;
     this.endWatch(edit.id);
-    const kept = this.swappable(this.versionKept(edit.id, number));
+    const kept = this.swappable(this.records.version(edit.id, number));
     const done = typeof kept === 'string' ? ({ ok: false, why: kept } as const) : this.writeTurn(planBack([kept.wrote]));
     if (done.ok) {
-      Object.assign(versions, { live: undefined, liveIn: undefined, dirty: undefined, refused: undefined });
+      Object.assign(versions, OUT_OF_CODE);
       this.made.delete(edit.id);
       // A version that was stuck in the code and is out now leaves the versions ready to compare again.
       if (edit.status === 'failed') this.goOn(edit);
@@ -1043,12 +957,13 @@ export class Store extends EventEmitter {
   }
 
   /**
-   * A version a hub that stopped without a word left in the code: taken out when every file is as it put it in, and
-   * left alone when nothing of it is there. Anything else is not the hub's to touch: the note says which file changed.
+   * Takes out a version that a hub which was stopped without warning left in the code: only when every file is as
+   * the hub put it in, and not at all when nothing of it is there. Anything else is not the hub's to touch: the
+   * note says which file changed.
    */
   private leftLive(edit: Edit & { versions: Versions }): void {
     const number = edit.versions.live!;
-    const kept = this.versionKept(edit.id, number);
+    const kept = this.records.version(edit.id, number);
     const where = kept && !kept.wrote.incomplete ? standing(this.root, kept.wrote) : null;
     if (where?.at === 'before') {
       // The hub stopped before the version was in, or after it was out again.
@@ -1057,7 +972,7 @@ export class Store extends EventEmitter {
       return;
     }
     if (where?.at === 'neither') {
-      this.stuck(edit, number, `a file changed since the agent wrote it: ${where.file}`);
+      this.stuck(edit, number, since(where.file));
       this.save();
       this.changed();
       return;
@@ -1229,8 +1144,7 @@ export class Store extends EventEmitter {
         // and the round ends with what was pictured.
         if (inRound(edit) && edit.status === 'failed' && !holdsVersion(edit)) {
           edit.versions = newRound(edit.versions);
-          this.versionsKept.delete(edit.id);
-          this.writeRecord(edit.id);
+          this.records.endVersions(edit.id);
         }
         this.handOver(edit);
       }
@@ -1536,7 +1450,7 @@ export class Store extends EventEmitter {
         continue;
       }
       if (inRound(edit)) {
-        this.stopRound(edit, 'Stopped by you.');
+        this.stopRound(edit, STOPPED);
         continue;
       }
       this.backOff(edit);
@@ -1636,11 +1550,8 @@ export class Store extends EventEmitter {
       this.answered.delete(edit.id);
       if (edit.kind === 'note') {
         // The code is as it was before the note, so there is nothing left to put back, and what was recorded for it shows what is gone.
-        if (edit.undo && result.status !== 'failed') {
-          this.made.delete(edit.id);
-          this.forgetWrote(edit.id);
-          this.forgetClips(edit);
-        } else if (!seen) {
+        if (edit.undo && result.status !== 'failed') this.atBefore(edit);
+        else if (!seen) {
           this.markPartial(edit.id);
           this.addWrote([edit.id], incomplete(OWN_ONLY));
         }
@@ -1683,10 +1594,10 @@ export class Store extends EventEmitter {
       if (result.status === 'applied') {
         const says = (result.note ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_SAYS);
         // Whether the hub can put this version in and take it out by itself: what its build wrote is kept whole.
-        const kept = this.swappable(this.versionKept(edit.id, number));
+        const kept = this.swappable(this.records.version(edit.id, number));
         versions.list.push({ says: says || `Version ${number}`, ...(typeof kept === 'string' ? { notKept: kept } : { kept: true }) });
         // What the agent replaced for it, for an agent that is to take it out when the hub cannot.
-        if (typeof kept !== 'string') this.keepVersion(edit.id, number, { ...kept, made: structuredClone(this.made.get(edit.id) ?? { list: [], partial: true }) });
+        if (typeof kept !== 'string') this.records.setVersion(edit.id, number, { ...kept, made: madeOf(this.made.get(edit.id)) });
         versions.waiting = versions.list.length;
         this.awaitPicture(edit);
         return undefined;
@@ -1695,7 +1606,7 @@ export class Store extends EventEmitter {
       // What the build wrote is taken out by the hub when it keeps that whole. An agent the hub watched, and that
       // replaced nothing, left the code as it was.
       if (!this.takeOutBuilt(edit, number) && seen && !this.made.get(edit.id)?.list.length) versions.dirty = undefined;
-      this.keepVersion(edit.id, number, null);
+      this.records.setVersion(edit.id, number, null);
       return this.goOnAfter(edit);
     }
     if (result.status === 'failed') {
@@ -1707,7 +1618,7 @@ export class Store extends EventEmitter {
       if (!versions.live) versions.stopped ??= 'No more were made after a version could not be put back.';
       return undefined;
     }
-    Object.assign(versions, { dirty: undefined, live: undefined, liveIn: undefined, refused: undefined });
+    Object.assign(versions, OUT_OF_CODE);
     // The code is as it was before the note: nothing is left to put back.
     this.made.delete(edit.id);
     return this.goOnAfter(edit);
@@ -1778,28 +1689,6 @@ export class Store extends EventEmitter {
     } catch {
       // The project folder may be read-only; edits then live only as long as the hub.
     }
-  }
-}
-
-/**
- * What was kept of what the hub's own agent wrote for a note: its turns, and the builds of its versions. Null when the
- * file holds nothing that reads as such.
- */
-function readRecord(file: string): { turns: Wrote[]; versions: (VersionKept | null)[] } | null {
-  try {
-    const { turns, versions = [] } = JSON.parse(readFileSync(file, 'utf8')) as { turns?: unknown; versions?: unknown };
-    if (!Array.isArray(turns) || !Array.isArray(versions)) return null;
-    const files = (turn: Wrote): boolean =>
-      Array.isArray(turn.files) &&
-      turn.files.every((one) => typeof one?.file === 'string' && (one.before === null || typeof one.before === 'string') && (one.after === null || typeof one.after === 'string'));
-    const whole = (turn: Wrote): boolean =>
-      !!turn && files(turn) && (turn.dirs === undefined || (Array.isArray(turn.dirs) && turn.dirs.every((dir) => typeof dir === 'string')));
-    const made = (log: MadeLog | undefined): boolean => log === undefined || Array.isArray(log?.list);
-    if (!(turns as Wrote[]).every(whole)) return null;
-    if (!(versions as (VersionKept | null)[]).every((one) => one === null || (!!one && whole(one.wrote) && made(one.made)))) return null;
-    return { turns: turns as Wrote[], versions: versions as (VersionKept | null)[] };
-  } catch {
-    return null;
   }
 }
 

@@ -118,8 +118,8 @@ export class HubLink {
   }
 
   /**
-   * Reports what the agent did. A version of a note is answered for once the page has taken its picture: the dev
-   * server waits up to 20 seconds for that.
+   * Reports what the agent did. For a version of a note, the dev server answers once the page has taken its
+   * picture, which it waits up to 20 seconds for.
    */
   report(results: EditResult[]): Promise<{ results: Reported[] }> {
     return this.call('POST', '/agent/results', { results }, 30);

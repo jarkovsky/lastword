@@ -4,11 +4,11 @@ import { type Child, button, glyph, h } from './build.js';
 /**
  * The pictures of a clip in a row, in order, each with its time: exactly what the agent is handed, and nothing
  * it is not. The same strip is shown in the box where the clip was recorded, before it is sent, and on the card
- * of the note it went with. There, a link opens the recording itself in a tab of its own, for the person: the
+ * of the note it went with. There, a button opens the film itself in a tab of its own, for the person: the
  * browser plays it, and no agent is pointed at it.
  */
 
-interface StripPicture {
+export interface StripPicture {
   /** Its address, or what puts the picture into the image once it is got. */
   src: string | ((image: HTMLImageElement) => void);
   at: number;
@@ -63,11 +63,9 @@ export function strip(pictures: StripPicture[], seconds: number, motion: unknown
 export function keptStrip(clip: Clip, show: (image: HTMLImageElement, file: string) => void, watch: (film: string) => void): HTMLElement {
   const { film: recorded } = clip;
   const film = recorded ? button('Watch the recording', () => watch(recorded), 'quiet', [glyph('play')]) : null;
-  return strip(
-    clip.frames.map((frame) => ({ src: (image: HTMLImageElement) => show(image, frame.file), at: frame.at, element: frame.element })),
-    clip.seconds,
-    clip.motion,
-    null,
-    film ? [film] : [],
-  );
+  return strip(keptPictures(clip, show), clip.seconds, clip.motion, null, film ? [film] : []);
 }
+
+/** The pictures of a clip the hub keeps, each put into its image by `show` once it is got. */
+export const keptPictures = (clip: Clip, show: (image: HTMLImageElement, file: string) => void): StripPicture[] =>
+  clip.frames.map((frame) => ({ src: (image: HTMLImageElement) => show(image, frame.file), at: frame.at, element: frame.element }));

@@ -55,8 +55,6 @@ if (argument('--output-format') === 'json') {
 
 const session = argument('--resume') ?? 'stand-in-session';
 say({ type: 'system', subtype: 'init', session_id: session, model: argument('--model') ?? 'stand-in', tools: (argument('--tools') ?? '').split(',') });
-// Claude Code says something before it answers, even when it changes nothing: a conversation picked up again has begun.
-say({ type: 'assistant', message: { content: [] } });
 const fileOf = (place) => {
   const file = String(place).replace(/:\d+:\d+$/, '');
   return isAbsolute(file) ? file : join(process.cwd(), file);
@@ -119,7 +117,6 @@ for (const edit of data.edits) {
     continue;
   }
   if (edit.versions?.putBack && plan.failBack) {
-    // Said, as Claude Code always says something before it answers.
     say({ type: 'assistant', message: { content: [{ type: 'text', text: 'The file was changed since.' }] } });
     results.push({ id: edit.id, status: 'failed', note: 'The file was changed since.' });
     continue;
