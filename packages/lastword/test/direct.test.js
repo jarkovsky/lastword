@@ -565,6 +565,78 @@ test('a text followed through the code from a stamp the file has moved on from i
   }
 });
 
+test('a text in a prop of a component is written only from stamps that still name the code, and only where no element moves', async () => {
+  const page = [
+    "import { Notice, Tab } from 'ui-kit';",
+    'export function Page() {',
+    '  return (',
+    '    <main>',
+    '      <nav><Tab label="Home" /><Tab label="Billing" /></nav>',
+    '      <Notice title="Saved" />',
+    '      <Notice title="Saved" />',
+    '    </main>',
+    '  );',
+    '}',
+    '',
+  ].join('\n');
+  const app = await onePage(page);
+  try {
+    // An installed component shows its props in elements no file of the project writes: the page names it first.
+    const of = (text, opening, nth, id) => edit(text, `${text} now`, { callers: [app.at(opening, nth), app.at('<main>')], tag: 'span' }, { id });
+    // Longer words for the first tab would move the second along its line, and the edit keeps its stamps to be put back with.
+    await app.save(of('Home', '<Tab ', 0, 'first'));
+    assert.equal((await app.send('first')).handed, 1);
+    assert.equal((await app.now('first')).notWritten, 'the new text would move elements of the page in the code');
+    // The last element of its line moves none.
+    await app.save(of('Billing', '<Tab ', 1, 'last'));
+    assert.equal((await app.send('last')).handed, 0);
+    assert.ok(app.got().includes('<nav><Tab label="Home" /><Tab label="Billing now" /></nav>'));
+
+    // Made on the second notice. Then a line comes in above, and the stamp it was made with names the first one.
+    await app.save(of('Saved', '<Notice', 1, 'moved'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const grown = app.got().replace('    <main>\n', '    <main>\n      <h1>Welcome</h1>\n');
+    app.put(grown);
+    assert.equal((await app.send('moved')).handed, 1);
+    assert.equal((await app.now('moved')).notWritten, 'the code has moved on since the page was rendered');
+    assert.equal(app.got(), grown);
+    // Made again on the page as it is now, it is written into the second notice.
+    await app.save(of('Saved', '<Notice', 1, 'fresh'));
+    assert.equal((await app.send('fresh')).handed, 0);
+    assert.ok(app.got().includes('<Notice title="Saved" />\n      <Notice title="Saved now" />'));
+  } finally {
+    await app.hub.close();
+  }
+});
+
+test('a text in a prop of a shared package’s component is not written when the package holds the same words', async () => {
+  const repo = writeFiles(folder('own-words'), {
+    'package.json': { private: true, workspaces: ['apps/*', 'packages/*'] },
+    'apps/site/package.json': { name: 'site', dependencies: { '@acme/ui': '*' } },
+    'apps/site/src/page.tsx': 'import { Modal } from "@acme/ui";\nexport const Page = () => <main><Modal title="Close" /><Modal title="Archive" /></main>;\n',
+    // The modal's own button says "Close" as well: a page that shows "Close" in the modal may show either.
+    'packages/ui/package.json': { name: '@acme/ui' },
+    'packages/ui/src/Modal.tsx': 'export const Modal = ({ title }) => <div><h2>{title}</h2><button>Close</button></div>;\n',
+  });
+  linkPackage(repo, '@acme/ui', 'packages/ui');
+  const site = join(repo, 'apps/site');
+  const other = await startHub(site, { direct: true });
+  try {
+    const talk = talkTo(other);
+    const code = readFileSync(join(site, 'src/page.tsx'), 'utf8');
+    const modal = (nth) => ({ callers: [stampOf(code, 'src/page.tsx', '<Modal', nth), stampOf(code, 'src/page.tsx', '<main>')], tag: 'button' });
+    await talk('POST', '/api/edits', edit('Close', 'Dismiss', modal(0), { id: 'own' }));
+    await talk('POST', '/api/edits', edit('Archive', 'Store away', { ...modal(1), tag: 'h2' }, { id: 'given' }));
+    const answer = await talk('POST', '/api/send', {});
+    assert.deepEqual([answer.sent, answer.handed], [2, 1]);
+    const now = (await talk('GET', '/api/state')).edits;
+    assert.equal(now.find((one) => one.id === 'own').notWritten, 'a package the project uses holds the same words');
+    assert.equal(readFileSync(join(site, 'src/page.tsx'), 'utf8'), code.replace('title="Archive"', 'title="Store away"'));
+  } finally {
+    await other.close();
+  }
+});
+
 test('a text followed through the code is put back only where its stamps still name the same code', async () => {
   const page = (label) =>
     [

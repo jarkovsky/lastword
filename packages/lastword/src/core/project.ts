@@ -1,13 +1,13 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, posix, relative, sep } from 'node:path';
 import type { ResolveQuery, Resolution, SourceRange, TextPart } from '../shared/protocol.js';
-import { type ElementInfo, type FileAnalysis, type Literal, analyzeSource } from './analyze.js';
-import { normalizeText, parseStrict } from './ast.js';
+import { type ElementInfo, type FileAnalysis, type Literal, analyzeSource, rangeOf } from './analyze.js';
+import { type Node, normalizeText, parseStrict, stringValue } from './ast.js';
 import type { Alias, Files } from './components.js';
 import { MARKDOWN_FILE, analyzeMarkdown, foldTypography } from './markdown.js';
-import { parseStamp } from './stamp.js';
+import { parseStamp, stampableName } from './stamp.js';
 import { traceText } from './trace.js';
-import { type Tree, treeOf } from './tree.js';
+import { type Tree, attributeName, hostElement, nameOf, treeOf } from './tree.js';
 
 const IGNORED_DIRS = new Set([
   'node_modules', '.git', '.next', 'dist', 'build', 'out', 'coverage', 'public',
@@ -249,11 +249,13 @@ export class ProjectIndex implements Files {
         const child = element.children.find((c) => c.kind === 'text' && normalizeText(c.value ?? '') === wanted);
         if (child) return { kind: 'literal', confidence: 'exact', source: child.range };
       }
-      if (element.component) {
-        const attribute = element.attributes.find((a) => normalizeText(a.value) === wanted);
-        if (attribute) {
-          return { kind: 'literal', confidence: 'exact', source: attribute.range, attribute: attribute.name };
-        }
+      // A fixed prop only of the element the page names first. The others are around the text on the page,
+      // which says nothing of where it came from: a layout's `title`, or the `active` tab of a tab bar.
+      if (i === 0 && element.component) {
+        const stamp = parseStamp(stamps[0])!;
+        const tree = this.tree(stamp.file);
+        const prop = tree ? propShown(tree, tree.elements.get(`${stamp.line}:${stamp.column}`), wanted) : null;
+        if (prop) return { kind: 'literal', confidence: 'exact', source: prop.range, attribute: prop.name };
       }
     }
 
@@ -286,6 +288,51 @@ export class ProjectIndex implements Files {
 
     return { kind: 'data' };
   }
+}
+
+/** Props whose names a person reads as words on the page: `label`, `title`, `placeholder`, `emptyText`, `confirmLabel`. */
+const COPY_PROP = /^(?!aria)(label|title|subtitle|heading|subheading|header|caption|description|text|body|content|placeholder|tooltip|message|hint|legend|summary|children|\w+(Label|Title|Heading|Header|Caption|Description|Text|Placeholder|Tooltip|Message|Hint))$/;
+
+/**
+ * The fixed prop of a component's element that is the place of a text the component made: the page names this
+ * element first, so the text is inside what the component rendered, in no element of the project's own. Which of
+ * its props the component shows there, the page cannot say: one is taken only when its name reads as copy on its
+ * face, and nothing else the element is handed could be the words instead.
+ */
+function propShown(tree: Tree, element: Node | undefined, wanted: string): { name: string; range: SourceRange } | null {
+  if (!element) return null;
+  for (const child of element.children as Node[]) {
+    // Words written between its tags were looked at before this. An element certain to carry a stamp of its own
+    // (as `stamped` in `trace.ts` asks) would have been named before this one, had the text been in it. Anything
+    // else may be these words.
+    if (child.type === 'JSXText' || (child.type === 'JSXElement' && stampableName(nameOf(child)) !== null && (hostElement(child) || !tree.fragment))) continue;
+    if (child.type === 'JSXExpressionContainer') {
+      const expression = child.expression as Node;
+      if (expression.type === 'JSXEmptyExpression' || stringValue(expression) !== null) continue;
+    }
+    return null;
+  }
+  let shown: { name: string; range: SourceRange } | null = null;
+  for (const attribute of (element.openingElement as Node).attributes as Node[]) {
+    // A spread may hand it any prop, with these words.
+    if (attribute.type !== 'JSXAttribute') return null;
+    const name = attributeName(attribute);
+    const written = attribute.value as Node | null;
+    const value = written?.type === 'JSXExpressionContainer' ? (written.expression as Node) : written;
+    const words = value ? stringValue(value) : null;
+    if (words === null) {
+      // A value that is not written out, under a name that is shown as words: it may be these words.
+      if (value && COPY_PROP.test(name)) return null;
+      continue;
+    }
+    // React keeps `key` for itself.
+    if (name === 'key' || normalizeText(words) !== wanted) continue;
+    // A prop that is not copy holds a value the component compares or keeps, such as the `value` of a select; and
+    // the same words given twice may be shown from either prop.
+    if (shown || !COPY_PROP.test(name)) return null;
+    shown = { name, range: rangeOf(value!, tree.file) };
+  }
+  return shown;
 }
 
 /**

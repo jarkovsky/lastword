@@ -801,6 +801,113 @@ test('takes the type arguments of a superclass for types, not for uses of a name
   notTraced(project(made), query(made), 'a type made of the object');
 });
 
+// ---- A fixed prop of a component ----
+
+test('takes no prop of a component around the text for its place: the page names it only because it is around', () => {
+  const source = {
+    'src/layout.tsx': 'export function Layout({ title, children }) {\n  return <div><header>{title}</header><main>{children}</main></div>;\n}\n',
+    'src/tabs.tsx': 'export function Tabs({ active, children }) {\n  return <nav data-active={active}>{children}</nav>;\n}\n',
+    'src/settings.tsx': "const COPY = { heading: 'Settings' };\nexport function Settings() {\n  return <section><h2>{COPY.heading}</h2></section>;\n}\n",
+    'src/page.tsx': [
+      "import { Card } from 'ui-kit';",
+      "import { Layout } from './layout';",
+      "import { Settings } from './settings';",
+      "import { Tabs } from './tabs';",
+      "const PAGE = { heading: 'Settings' };",
+      "const TABS = ['Home', 'Billing'];",
+      "const COPY = { title: 'Pricing' };",
+      'export function Page() {',
+      '  return (',
+      '    <Layout title="Settings">',
+      '      <h1>{PAGE.heading}</h1>',
+      '      <Tabs active="Home">{TABS.map((tab) => <button key={tab}>{tab}</button>)}</Tabs>',
+      '      <Card aria-label="Pricing"><h2>{COPY.title}</h2></Card>',
+      '      <Settings />',
+      '    </Layout>',
+      '  );',
+      '}',
+      '',
+    ].join('\n'),
+  };
+  const index = project(source);
+  const at = (file, opening) => stampIn(source, file, opening);
+  const layout = [at('src/layout.tsx', '<main>'), at('src/layout.tsx', '<div>'), at('src/page.tsx', '<Layout')];
+  const where = (query) => {
+    const found = index.resolve(query);
+    return [found.confidence, found.source?.file, found.source?.line];
+  };
+  // The page's heading shows data, inside a layout handed the same words for its own header.
+  assert.deepEqual(where({ text: 'Settings', parent: at('src/page.tsx', '<h1>'), callers: layout }), ['traced', 'src/page.tsx', 5]);
+  // A tab's label, inside a tab bar told which tab is active: rewriting `active` would leave no tab active.
+  const tab = { text: 'Home', parent: at('src/page.tsx', '<button'), callers: [at('src/tabs.tsx', '<nav'), at('src/page.tsx', '<Tabs'), ...layout] };
+  assert.deepEqual(where(tab), ['traced', 'src/page.tsx', 6]);
+  // A heading inside an installed card whose `aria-label` holds the same words.
+  assert.deepEqual(where({ text: 'Pricing', parent: at('src/page.tsx', '<h2>'), callers: [at('src/page.tsx', '<Card'), ...layout] }), ['traced', 'src/page.tsx', 7]);
+  // The layout two components up.
+  const settings = { text: 'Settings', parent: at('src/settings.tsx', '<h2>'), callers: [at('src/settings.tsx', '<section>'), at('src/page.tsx', '<Settings'), ...layout] };
+  assert.deepEqual(where(settings), ['traced', 'src/settings.tsx', 1]);
+
+  // The layout's own header shows its title. A component that takes children is not followed (another copy of it may
+  // be among them), so the place is the one the search finds: the only one that holds the words.
+  const plain = { 'src/layout.tsx': source['src/layout.tsx'], 'src/page.tsx': 'import { Layout } from \'./layout\';\nexport const Page = () => <Layout title="Account"><h1>Settings</h1></Layout>;\n' };
+  const header = project(plain).resolve({ text: 'Account', parent: stampIn(plain, 'src/layout.tsx', '<header>'), callers: [stampIn(plain, 'src/layout.tsx', '<div>'), stampIn(plain, 'src/page.tsx', '<Layout')] });
+  assert.deepEqual([header.confidence, header.source.line, header.attribute], ['search', 2, 'title']);
+});
+
+test('takes a prop of the component the page names first only when it is copy and nothing else handed to it could be the words', () => {
+  const page = (body, before = '') => ["import { Banner, Button, Chip, Dialog, Tab, Tabs, Toggle } from 'ui-kit';", "const DATA = { tab: 'Home', label: 'Primary', sale: 'Sale', on: 'On' };", before, 'export function Page({ more }) {', `  return <main>${body}</main>;`, '}', ''].join('\n');
+  // The same words in another file, so that a search alone could not tell which place the page shows.
+  const other = "export const Other = () => <aside><Button label=\"Save\" /><Dialog title=\"Delete invoice\" /></aside>;\n";
+  const ask = (body, text, opening, before) => {
+    const source = { 'src/page.tsx': page(body, before), 'src/other.tsx': other };
+    // An installed component shows its props in elements no file of the project writes: the page names the component first.
+    return project(source).resolve({ text, callers: [stampIn(source, 'src/page.tsx', opening), stampIn(source, 'src/page.tsx', '<main>')] });
+  };
+  const refused = [
+    // A tab bar's `value`, and the label of the tab inside it.
+    ['<Tabs value="Home"><Tab label={DATA.tab} /></Tabs>', 'Home', '<Tab '],
+    // A prop that is not copy, beside words handed between its tags or in a prop that is.
+    ['<Button variant="Primary">{DATA.label}</Button>', 'Primary', '<Button'],
+    ['<Toggle value="On" label={DATA.on} />', 'On', '<Toggle'],
+    // Copy, beside an expression that may hold the same words.
+    ['<Banner title="Sale">{DATA.sale}</Banner>', 'Sale', '<Banner'],
+    ['<Banner title="Sale" subtitle={DATA.sale} />', 'Sale', '<Banner'],
+    // The same words given twice, and props spread in that may hold them.
+    ['<Chip label="New" title="New" />', 'New', '<Chip'],
+    ['<Button {...more} label="Save" />', 'Save', '<Button'],
+  ];
+  for (const [body, text, opening] of refused) {
+    const found = ask(body, text, opening);
+    assert.notEqual(found.confidence, 'exact', body);
+  }
+  // A copy prop of an installed component, with elements of its own, a key or a handler beside it: the place,
+  // though the project holds the same words elsewhere.
+  for (const body of ['<Button key="save" label="Save" onClick={more} />', '<Dialog title="Delete invoice"><p>It cannot be undone.</p></Dialog>']) {
+    const text = body.includes('Save') ? 'Save' : 'Delete invoice';
+    const found = ask(body, text, body.slice(0, body.indexOf(' ')));
+    assert.deepEqual([found.confidence, found.source.file, found.source.line], ['exact', 'src/page.tsx', 5], body);
+  }
+  // An installed component that puts its props on the element that shows the text: the page names it as the parent.
+  const source = { 'src/page.tsx': page('<Button label="Save" />'), 'src/other.tsx': other };
+  const own = project(source).resolve({ text: 'Save', parent: stampIn(source, 'src/page.tsx', '<Button'), callers: [stampIn(source, 'src/page.tsx', '<main>')] });
+  assert.deepEqual([own.confidence, own.attribute], ['exact', 'label']);
+});
+
+test('leaves a prop of a component declared in the project to the tracer', () => {
+  const button = (shown) => `export function Button({ ${shown.includes('children') ? 'children, ' : ''}label }) {\n  return <button>${shown}</button>;\n}\n`;
+  const page = (file) => `import { Button } from './button';\nexport const ${file} = () => <main><Button label="Save" /></main>;\n`;
+  const ask = (shown) => {
+    const source = { 'src/button.tsx': button(shown), 'src/page.tsx': page('Page'), 'src/other.tsx': page('Other') };
+    return project(source).resolve({ text: 'Save', parent: stampIn(source, 'src/button.tsx', '<button>'), callers: [stampIn(source, 'src/page.tsx', '<Button'), stampIn(source, 'src/page.tsx', '<main>')] });
+  };
+  // Followed from the button to the label its caller wrote, though another page holds the same words.
+  const label = ask('{label}');
+  assert.deepEqual([label.confidence, label.source.file, label.source.line], ['traced', 'src/page.tsx', 2]);
+  // What is written between the tags may be given anywhere the component is imported: the label is not followed,
+  // and the two places that hold the words are the agent's to choose from.
+  assert.equal(ask('{children ?? label}').kind, 'ambiguous');
+});
+
 test('matchTemplate needs some written words to hold on to', () => {
   assert.equal(matchTemplate(['', ''], 'anything'), null);
   assert.deepEqual(matchTemplate(['Hello ', '!'], 'Hello Sam!'), [

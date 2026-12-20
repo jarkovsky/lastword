@@ -36,11 +36,14 @@ function elementsAt(code: string, file: string): string | null {
   return starts.join(' ');
 }
 
-/** Where an edit goes. `traced` when it was found by following the code from the page's stamps. */
+/**
+ * Where an edit goes. `fromStamps` when the page's stamps led to it beyond the words written in an element:
+ * by following the code from them, or to a fixed prop of the component the page named first.
+ */
 export interface Place {
   source: SourceRange;
   guessed: boolean;
-  traced?: boolean;
+  fromStamps?: boolean;
 }
 
 /**
@@ -65,16 +68,21 @@ export function placeFor(
   if (parent && /^[a-z][a-z0-9]*$/.test(parent.tag) && parent.tag !== edit.target.tag) {
     return { why: MOVED_ON };
   }
-  // Followed from the places the page named when the edit was made: a file changed since may hold other code there.
-  if (found.confidence === 'traced') {
+  // Followed from the places the page named when the edit was made, or a prop of one: a file changed since may
+  // hold other code there.
+  const prop = found.confidence === 'exact' && found.attribute !== undefined;
+  const fromStamps = found.confidence === 'traced' || prop;
+  if (fromStamps) {
     const stamps = [edit.target.parent, ...edit.target.callers].map((stamp) => (stamp ? parseStamp(stamp) : null));
     if (stamps.some((stamp) => stamp && Math.floor(index.modifiedAt(stamp.file) ?? 0) > stampsFrom)) {
       return { why: MOVED_ON };
     }
   }
+  // A component that shows a prop may be a shared package's, which can show words of its own: the page does not
+  // say which of the two it shows.
+  if (prop && around?.().some((other) => other.count(edit.before) > 0)) return { why: 'a package the project uses holds the same words' };
   // Found through the element that shows it: what else holds the same words does not matter.
-  if (found.confidence === 'exact') return { source: found.source, guessed: false };
-  if (found.confidence === 'traced') return { source: found.source, guessed: false, traced: true };
+  if (found.confidence === 'exact' || found.confidence === 'traced') return { source: found.source, guessed: false, fromStamps };
 
   // Found by its words alone: the one place in the project that holds them.
   if (NOT_THE_SOURCE.test(found.source.file)) return { why: 'the only match is in a test or a story' };
@@ -114,8 +122,8 @@ export function writeDirect(index: ProjectIndex, edit: Edit, placed?: Place): Wr
     const result = rewriteText(code, source.file, source, edit.before, edit.after, guessed);
     if (!result.ok) return skip(result.why);
     // An edit keeps the page's stamps to be put back with, and they name the line and column of
-    // elements: a place found by following the code from them must leave every element where it was.
-    if (place.traced && elementsAt(result.code, source.file) !== elementsAt(code, source.file)) {
+    // elements: a place found through them must leave every element where it was.
+    if (place.fromStamps && elementsAt(result.code, source.file) !== elementsAt(code, source.file)) {
       return skip('the new text would move elements of the page in the code');
     }
     writeFileSync(real, result.code);

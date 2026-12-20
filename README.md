@@ -199,7 +199,7 @@ Retyping changes words only. Anything else, such as a different layout, a link, 
 A retyped text is written into its file by the dev server, with no agent, when all of this holds:
 
 - The text is written out in one place that Last Word is sure of, found in one of three ways:
-  - The element that shows it has it between its tags, or an element that rendered it has it as a fixed prop.
+  - The element that shows it has it between its tags, or an element that rendered it does. Or the text is inside a component, in no element your files write, as with a component from a package, and that component's element has it as a fixed prop whose name reads as copy, such as `label` or `title`. Nothing else handed to it may be able to show those words, and no package of your monorepo may hold them. A prop of an element further out is never taken: a layout's `title` says nothing about a heading inside it.
   - The element shows it from a string, a list or an object written out in your code, and Last Word can follow your code from that element to the one string. It takes four kinds of step and no others: a `const` declared in the same file, a property read by its name, the item of a `list.map(…)`, and a prop of the component the element is written in, back to what the element that rendered that component wrote for it. A place found this way is certain whatever else holds the same words, in your project or in a shared package. So Last Word stops at anything your files do not settle, and goes on to the third way:
     - data that is imported, built by a call or a spread, or declared with `let`;
     - words that your code does more with than show them: compares them, builds a link from them, hands them to a function, makes a type of them;
@@ -207,7 +207,7 @@ A retyped text is written into its file by the dev server, with no agent, when a
 
     These are examples. Every stop, and the reason for it, is in `packages/lastword/src/core/trace.ts`.
   - It is the only place in your project that holds those words and the element takes its text from a variable. In a monorepo, no shared package that your app uses may hold those words either: the page may get them from there. A match that is only in a test or a story does not count, nor does a string that stands where the program uses it, such as in a comparison or as an argument of a call.
-- The file still says what the page showed when you made the change. For a text found by following your code, none of the files the page named has changed since, and the new words leave every element in the file where it was: the change keeps the places the page named, to put the old words back with.
+- The file still says what the page showed when you made the change. For a text found by following your code, or in a prop, none of the files the page named has changed since, and the new words leave every element in the file where it was: the change keeps the places the page named, to put the old words back with.
 - The new words can be written there without touching anything else. The changed file is read back before it is saved: it must still parse, have the same structure as before, and carry your words, character for character, where the old ones were.
 
 Then the new words replace the old ones, with whatever the place needs: `{` and `<` become text in JSX, a quote is escaped in a string, a `*` in Markdown. The lines around it are left as they are.
