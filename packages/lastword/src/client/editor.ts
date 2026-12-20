@@ -1487,11 +1487,14 @@ class Editor {
       if (why) meta.append(h('span', { class: 'why' }, why));
     }
     if (round?.versions.live && round.status === 'landed') {
+      const elsewhere = round.versions.liveIn && round.versions.liveIn !== this.session.tab;
       meta.append(
         h(
           'span',
           { class: 'live' },
-          `Version ${round.versions.live} is in your code now: use the page to try it. Flipping to another, keeping the original or leaving the page takes it out again.`,
+          elsewhere
+            ? `Version ${round.versions.live} is in your code now: another tab tries it. Try it here puts the one you look at in instead.`
+            : `Version ${round.versions.live} is in your code now: use the page to try it. Flipping to another, keeping the original or leaving the page takes it out again.`,
         ),
       );
     }

@@ -271,3 +271,43 @@ test('a file changed underneath a version being tried is left as it is, and the 
     await tidy(page);
   }
 });
+
+/** Keeps the original of every note's versions, so that a test that stops half way leaves no version in the code. */
+const keepOriginals = async () => {
+  for (const edit of await edits()) if (edit.versions) await api('/api/versions/keep', { method: 'POST', body: JSON.stringify({ id: edit.id }) });
+};
+
+test('two tabs that try versions of one note: the one that pressed last has its version in the code, and the other says so in words and leaves it in', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
+  const first = await open();
+  const second = await open();
+  try {
+    await ready(first, 2);
+    await clickMarker(second, features(second), 'A note');
+    await until(async () => !(await tab(second, '2').isDisabled()), 'the versions to be there in the other tab');
+    await tryIt(first, 1);
+    // The other tab presses "Try it" on another version: it is put in in place of the first one's.
+    await click(second, tab(second, '2'));
+    await click(second, cardButton(second, 'Try it'));
+    await until(() => holds[2](read(source)), 'the version of the second tab to be in the code');
+    assert.ok(!holds[1](read(source)));
+    assert.equal((await note()).versions.live, 2);
+    await until(async () => (await meta(second)).includes('Version 2 is in your code now: use the page to try it'), 'the second tab to say it tries it');
+    await until(async () => (await meta(first)).includes('Version 2 is in your code now: another tab tries it.'), 'the first tab to say another tab tries it');
+    // The tab that lost flips and leaves the card: the version of the other stays in.
+    await click(first, tab(first, 'Original'));
+    await first.keyboard.press('Escape');
+    await first.waitForTimeout(1000);
+    assert.ok(holds[2](read(source)));
+    assert.equal((await note()).versions.live, 2);
+    // The tab that tries it takes it out.
+    await click(second, tab(second, 'Original'));
+    await until(() => read(source) === demo.original[source], 'the version to come out');
+    await click(second, cardButton(second, 'Keep the original'));
+    await until(async () => (await edits()).length === 0, 'the note to be done');
+  } finally {
+    await keepOriginals();
+    await second.context().close();
+    await tidy(first);
+  }
+});

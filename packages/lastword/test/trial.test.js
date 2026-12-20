@@ -392,3 +392,82 @@ test('versions an agent of the person own built stay pictures: it puts each back
   await call('POST', '/api/dismiss', { ids: ['n11'] });
   await clear();
 });
+
+test('two tabs that press "Try it" on two versions of one note close together: the later wins, the other is told by the note, and the code holds one version at a time', async () => {
+  await built('n12', 3);
+  // What the code is in each state it may be in: as it was, or one version whole.
+  const states = [
+    ORIGINAL + STYLES,
+    ...VERSIONS.map(({ changes }) => {
+      let app = ORIGINAL;
+      let css = STYLES;
+      for (const change of changes) {
+        if (change.file === 'src/App.tsx') app = app.replace(change.from, change.to);
+        else css = css.replace(change.from, change.to);
+      }
+      return app + css;
+    }),
+  ];
+  /** Which version the code holds, 0 for none. Anything else, such as part of one, fails the test. */
+  const holding = () => {
+    const at = states.indexOf(source() + styles());
+    assert.notEqual(at, -1, `the code holds one version whole, or none:\n${source()}${styles()}`);
+    return at;
+  };
+  const first = await openTab('tab-c');
+  const second = await openTab('tab-d');
+
+  // One a moment after the other: the later wins, and the code holds its version alone.
+  const lost = tryIt('n12', 1, 'tab-c');
+  const won = tryIt('n12', 2, 'tab-d');
+  const [answered, winning] = await Promise.all([lost, won]);
+  assert.deepEqual([answered.versions.live, answered.versions.liveIn], [1, 'tab-c'], 'the first is told what it got, then');
+  assert.deepEqual([winning.versions.live, winning.versions.liveIn], [2, 'tab-d']);
+  assert.equal(holding(), 2);
+  // What every page hears: the version in the code, and the tab that tries it, which is not the first.
+  const seen = await editOf('n12');
+  assert.deepEqual([seen.status, seen.versions.live, seen.versions.liveIn, seen.versions.dirty], ['landed', 2, 'tab-d', true]);
+
+  // The first tab, which has not heard yet, asks for its version to come out, as it does when its card closes or it
+  // flips: the version of the other tab stays in.
+  const stale = await tryIt('n12', 0, 'tab-c');
+  assert.deepEqual([stale.versions.live, stale.versions.liveIn], [2, 'tab-d']);
+  assert.equal(holding(), 2);
+
+  // Both press at once, again and again: whatever comes of it, the code holds exactly the version the note says.
+  let reads = 0;
+  let pressing = true;
+  const watch = (async () => {
+    while (pressing) {
+      holding();
+      reads++;
+      await pause(1);
+    }
+  })();
+  const asked = [
+    [1, 'tab-c'],
+    [3, 'tab-d'],
+    [2, 'tab-c'],
+    [1, 'tab-d'],
+    [3, 'tab-c'],
+    [0, 'tab-c'],
+  ];
+  await Promise.all(asked.map(([number, name]) => tryIt('n12', number, name)));
+  pressing = false;
+  await watch;
+  assert.ok(reads > 0);
+  const after = await editOf('n12');
+  assert.equal(holding(), after.versions.live ?? 0);
+  if (after.versions.live) assert.ok(asked.some(([number, name]) => number === after.versions.live && name === after.versions.liveIn), JSON.stringify(after.versions));
+
+  // The tab that lost goes for good: that leaves the other's trial as it is.
+  await tryIt('n12', 2, 'tab-d');
+  first.abort();
+  await pause(TRIAL_GONE_MS + 500);
+  assert.deepEqual([(await editOf('n12')).versions.live, holding()], [2, 2]);
+  // The tab that tries it takes it out.
+  await tryIt('n12', 0, 'tab-d');
+  assert.equal(holding(), 0);
+  second.abort();
+  await clear();
+});

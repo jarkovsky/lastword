@@ -911,6 +911,9 @@ export class Store extends EventEmitter {
       this.watchTrial(edit, tab, page);
       return edit;
     }
+    // Taking it out is for the tab that tries it. Another tab that asks is one that lost it to that tab a moment
+    // ago and has not heard yet: it changes nothing. A version it asks for is put in, in place of the one there.
+    if (!number && tab && versions.liveIn && versions.liveIn !== tab) return edit;
     if (versions.live && !this.takeOutLive(edit)) return edit;
     if (!number) return edit;
     if (versions.dirty || versions.list[number - 1]?.seen !== 'shown') return null;
