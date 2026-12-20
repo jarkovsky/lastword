@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ACROSS_TEXTS, NOT_SHOWN, WRITES_NOTHING, agentWhy, handedLine, plainWhy } from '../dist/shared/why.js';
+import { ACROSS_TEXTS, NOT_SHOWN, WRITES_NOTHING, agentWhy, handedLine, plainBack, plainWhy } from '../dist/shared/why.js';
 
 const GENERAL = 'Last Word was not sure where these words are written';
 
@@ -73,5 +73,49 @@ test('the line in the activity names the text by its first words', () => {
   assert.equal(
     handedLine({ kind: 'text', before: long, notWritten: 'a package the project uses holds the same words' }),
     '“Effortlessly create stunning invoices that…” goes to the agent: these words are also written in a package the app uses.',
+  );
+});
+
+/** Every reason the dev server gives for not putting back itself what its agent wrote for a note, as it gives them now. */
+const BACK = [
+  ['there is no record of what was changed for the note', 'Last Word has no record of what was changed for this note'],
+  ["the record is not complete: an agent of the person's own worked on the note", 'an agent of your own worked on this note, and Last Word keeps only what its own Claude Code writes'],
+  ['the record is not complete: the run had other changes as well', 'the agent made this change in one run together with other changes'],
+  ['the record is not complete: more was changed than is kept', 'more was changed for this note than Last Word keeps'],
+  ['the record is not complete: a file is not kept whole: src/big.json', 'src/big.json is not a file Last Word keeps whole'],
+  ['the record is not complete: a file is outside the project: /elsewhere/a.ts', 'the agent changed a file outside the project'],
+  ['the record is not complete: the run was cut off, and a file it did not name has changed', 'the agent was stopped before it had said everything it changed, and a file it did not name has changed'],
+  ['the record is not complete: something besides the agent changed a file while it worked: src/a.css', 'src/a.css was also changed by something besides the agent while it worked'],
+  ["a file changed between the agent's turns: src/a.tsx", "src/a.tsx was changed between the agent's turns"],
+  ['a file changed since the agent wrote it: src/a.tsx', 'src/a.tsx has changed since the agent wrote it'],
+  ['a file is in the way: src/new.tsx', 'something is already at src/new.tsx'],
+  ['a file is not one Last Word may write: ../a.ts', '../a.ts is not a file Last Word may write'],
+  ['a file could not be written: src/a.tsx: ENOSPC', 'src/a.tsx could not be written'],
+  ['a file did not read back as written: src/a.tsx', 'src/a.tsx did not read back as written'],
+  [
+    'an earlier write was cut short and could not be undone',
+    'an earlier put-back was cut short, and a file has changed since: Last Word puts nothing back until .lastword/writing.json is deleted',
+  ],
+  [
+    'a file changed since the agent wrote it: src/b.tsx; and could not put back as it was: src/a.tsx (EACCES)',
+    'src/b.tsx has changed since the agent wrote it, and these files could not be put back as they were before it tried: src/a.tsx',
+  ],
+];
+
+test('each reason for not putting back a note itself is told in plain words, with the file it is about', () => {
+  for (const [why, plain] of BACK) assert.equal(plainBack(why), plain, why);
+  assert.equal(plainBack('some reason added later'), 'Last Word was not sure it could put it back exactly');
+});
+
+test('the card of a note that was turned down says why the agent puts it back and not Last Word', () => {
+  const note = { kind: 'note', undo: true, before: 'Hi', after: '', note: 'Lighter', notWritten: 'a file changed since the agent wrote it: src/Card.tsx' };
+  assert.equal(agentWhy({ ...note, status: 'sent' }), 'The agent is putting this back. Last Word did not do it itself: src/Card.tsx has changed since the agent wrote it.');
+  assert.equal(agentWhy({ ...note, status: 'landed' }), 'The agent was asked to put this back. Last Word did not do it itself: src/Card.tsx has changed since the agent wrote it.');
+  // Put back by Last Word, or not turned down: nothing to say.
+  assert.equal(agentWhy({ ...note, status: 'landed', notWritten: undefined }), null);
+  assert.equal(agentWhy({ ...note, undo: undefined, status: 'sent' }), null);
+  assert.equal(
+    handedLine({ ...note, thread: [{ by: 'person', text: 'Make the card lighter', at: 0 }, { by: 'agent', text: 'Done', at: 0 }] }),
+    'Putting back “Make the card lighter” goes to the agent: src/Card.tsx has changed since the agent wrote it.',
   );
 });

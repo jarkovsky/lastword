@@ -5,7 +5,8 @@ import { noteOf, wordingsOf } from '../mcp/answers.js';
 import { describeEdit, describeVariation, threadSteps } from '../mcp/describe.js';
 import { runPrompt, wordingsPrompt } from '../mcp/guide.js';
 import { type Edit, type EditResult, type Made, type VariationRequest, aboutPage } from '../shared/protocol.js';
-import type { Store } from './store.js';
+import { type Call, Census, recordTurn } from './restore.js';
+import { OWN_AGENT, type Store } from './store.js';
 
 export interface RunnerOptions {
   /** The command that starts Claude Code. */
@@ -16,8 +17,7 @@ export interface RunnerOptions {
   effort?: string;
 }
 
-/** The name the hub's own agent takes work under. */
-const AGENT = 'own';
+const AGENT = OWN_AGENT;
 /** Edits sent a moment apart go in one run, and an agent of the person's own gets the first go. */
 const SETTLE_MS = 400;
 const MAX_RUN_MS = 10 * 60_000;
@@ -60,6 +60,8 @@ interface Outcome {
   missing: boolean;
   /** What the run replaced in files, in order, as its tool calls say. */
   made: Made[];
+  /** Every tool call that changes a file, in order, with whether it was carried out. */
+  calls: Call[];
 }
 
 /**
@@ -67,10 +69,10 @@ interface Outcome {
  * agent of their own is there to take them, the hub starts Claude Code without
  * a terminal, hands it the edits, and shows on the page what it is doing.
  *
- * What the hub writes into a source file by itself is in `direct.ts`, and is never
- * more than the words of one text. Everything else is changed here, by Claude Code, as
- * the person's own agent, with their sign-in and their settings. It is given the tools to read,
- * search and change files, and nothing that runs a command.
+ * What the hub writes into a source file by itself is in `direct.ts`, the words of one text, and in
+ * `restore.ts`, what this agent wrote for a note, put back or put in again exactly as it was. Everything
+ * else is changed here, by Claude Code, as the person's own agent, with their sign-in and their settings.
+ * It is given the tools to read, search and change files, and nothing that runs a command.
  */
 export class Runner {
   private readonly command: string;
@@ -208,15 +210,22 @@ export class Runner {
     const work = JSON.stringify({ edits: described }, null, 1);
     const steps = threadSteps(described);
 
+    // What the files hold before the agent touches them, for a note: what it writes is kept whole, so that
+    // the hub can put it back itself (`restore.ts`). Taken just before Claude Code starts.
+    const census = edits.some((edit) => edit.kind === 'note' && !aboutPage(edit)) ? Census.take(this.root) : null;
     const session = this.session && this.session.turns < MAX_TURNS ? this.session : null;
     let outcome = await this.claude(runPrompt(work, !!session, steps), session?.id);
+    const calls = [...outcome.calls];
     if (session && !outcome.began && !this.stopping && !outcome.missing) {
       // The conversation could not be picked up again, as when its file was cleared away. Start a new one.
       this.session = null;
       outcome = await this.claude(runPrompt(work, false, steps));
+      calls.push(...outcome.calls);
     }
 
     this.child = null;
+    // A run that printed its end told everything it did; one that was cut off may not have.
+    if (census) store.addWrote(edits.map((edit) => edit.id), recordTurn(census, calls, this.root, outcome.result !== null));
     // What was replaced for a note is kept with it, however the run ended: the code holds it either way.
     // The store keeps it for notes only. A run tells nothing about which of several edits a replacement
     // was for, so each note is told that.
@@ -275,7 +284,7 @@ export class Runner {
       ...(resume ? ['--resume', resume] : []),
     ];
     return new Promise((done) => {
-      const outcome: Outcome = { code: null, result: null, errors: '', began: false, missing: false, made: [] };
+      const outcome: Outcome = { code: null, result: null, errors: '', began: false, missing: false, made: [], calls: [] };
       let child: ChildProcess;
       try {
         child = spawn(this.command, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -290,6 +299,7 @@ export class Runner {
       }, MAX_RUN_MS);
       /** The tool calls that change a file, by id, with what each replaces, so their results can be told apart. */
       const changing = new Map<string, Made[]>();
+      const called = new Map<string, Call>();
       let buffer = '';
 
       const read = (line: string): void => {
@@ -309,11 +319,19 @@ export class Runner {
             const step = this.stepOf(String(part.name), (part.input ?? {}) as Record<string, unknown>);
             if (step) this.store.log('step', step);
             if (/^(Edit|Write|MultiEdit)$/.test(String(part.name)) && typeof part.id === 'string') {
-              changing.set(part.id, this.madeBy(String(part.name), (part.input ?? {}) as Record<string, unknown>));
+              const input = (part.input ?? {}) as Record<string, unknown>;
+              changing.set(part.id, this.madeBy(String(part.name), input));
+              const call: Call = { tool: String(part.name), input };
+              called.set(part.id, call);
+              outcome.calls.push(call);
             }
           }
         } else if (event.type === 'user') {
           // A file was changed: an edit whose words are now in the code has landed, before the run is over.
+          for (const part of contentOf(event)) {
+            const call = part.type === 'tool_result' ? called.get(String(part.tool_use_id)) : undefined;
+            if (call) call.done = part.is_error !== true;
+          }
           const done = contentOf(event).filter(
             (part) => part.type === 'tool_result' && changing.has(String(part.tool_use_id)) && part.is_error !== true,
           );

@@ -1,9 +1,9 @@
 /**
- * Why a retyped text went to the agent instead of being written into the code by the dev server,
- * in words a person reads. The dev server's own reasons are written for developers, and a person
- * is never shown them as they are: each is turned into a plain line here, and one this file does
- * not know gets a general line. This is the only place that does it, for the card of the change
- * and for the activity alike.
+ * Why a retyped text went to the agent instead of being written into the code by the dev server, and why
+ * the code of a note that was turned down went to the agent to put back, in words a person reads. The dev
+ * server's own reasons are written for developers, and a person is never shown them as they are: each is
+ * turned into a plain line here, and one this file does not know gets a general line. This is the only
+ * place that does it, for the card of the change and for the activity alike.
  */
 
 import type { Edit } from './protocol.js';
@@ -44,12 +44,54 @@ export function plainWhy(why: string): string {
   return PLAIN.find(([pattern]) => pattern.test(why))?.[1] ?? GENERAL;
 }
 
+/** Said when a reason for not putting a note's code back is not one of those below. */
+const GENERAL_BACK = 'Last Word was not sure it could put it back exactly';
+
+/**
+ * Why the dev server did not put back itself what its agent wrote for a note (`hub/restore.ts`), and what a
+ * person is told for each. A reason that names a file ends with it, after the last colon of its own words.
+ */
+const PLAIN_BACK: [RegExp, (file: string) => string][] = [
+  [/^there is no record of what was changed/, () => 'Last Word has no record of what was changed for this note'],
+  [/^the record is not complete: an agent of the person's own/, () => 'an agent of your own worked on this note, and Last Word keeps only what its own Claude Code writes'],
+  [/^the record is not complete: the run had other changes/, () => 'the agent made this change in one run together with other changes'],
+  [/^the record is not complete: more was changed than is kept/, () => 'more was changed for this note than Last Word keeps'],
+  [/^the record is not complete: a file is not kept whole: ([^;]+)/, (file) => `${file} is not a file Last Word keeps whole`],
+  [/^the record is not complete: a file is outside the project/, () => 'the agent changed a file outside the project'],
+  [/^the record is not complete: the run was cut off/, () => 'the agent was stopped before it had said everything it changed, and a file it did not name has changed'],
+  [/^the record is not complete: something besides the agent changed a file while it worked: ([^;]+)/, (file) => `${file} was also changed by something besides the agent while it worked`],
+  [/^a file changed between the agent's turns: ([^;]+)/, (file) => `${file} was changed between the agent's turns`],
+  [/^a file changed since the agent wrote it: ([^;]+)/, (file) => `${file} has changed since the agent wrote it`],
+  [/^a file is in the way: ([^;]+)/, (file) => `something is already at ${file}`],
+  [/^a file is not one Last Word may write: ([^;]+)/, (file) => `${file} is not a file Last Word may write`],
+  [/^a file could not be written: (.+?): /, (file) => `${file} could not be written`],
+  [/^a file did not read back as written: ([^;]+)/, (file) => `${file} did not read back as written`],
+  [/^the dev server writes nothing itself/, () => 'the dev server is set to write nothing itself'],
+  [
+    /^an earlier write was cut short/,
+    () => 'an earlier put-back was cut short, and a file has changed since: Last Word puts nothing back until .lastword/writing.json is deleted',
+  ],
+];
+
+/** Why the code of a note that was turned down went to the agent to put back, as a plain clause without a full stop. */
+export function plainBack(why: string): string {
+  // A write that failed half way and could not go all the way back says which files are left as they were not.
+  const left = /; and could not put back as it was: (.+)$/.exec(why)?.[1];
+  const also = left ? `, and these files could not be put back as they were before it tried: ${left.replace(/ \([^)]*\)/g, '')}` : '';
+  for (const [pattern, line] of PLAIN_BACK) {
+    const found = pattern.exec(why);
+    if (found) return line(found[1] ?? '') + also;
+  }
+  return GENERAL_BACK + also;
+}
+
 /**
  * The line that says why a retyped text is the agent's to do, for the card of the change, or
  * nothing when it is not: a note is always the agent's, and a text that waits has not gone yet.
  */
 export function agentWhy(edit: Edit): string | null {
-  if (!edit.notWritten || edit.kind === 'note') return null;
+  if (!edit.notWritten) return null;
+  if (edit.kind === 'note') return edit.undo ? backWhy(edit) : null;
   const why = plainWhy(edit.notWritten);
   switch (edit.status) {
     case 'sent':
@@ -66,10 +108,32 @@ export function agentWhy(edit: Edit): string | null {
   }
 }
 
+/** The line on the card of a note that was turned down, when the agent puts its code back and not Last Word. */
+function backWhy(edit: Edit): string | null {
+  const why = plainBack(edit.notWritten ?? '');
+  switch (edit.status) {
+    case 'sent':
+    case 'working':
+      return `The agent is putting this back. Last Word did not do it itself: ${why}.`;
+    case 'landed':
+    case 'failed':
+      return `The agent was asked to put this back. Last Word did not do it itself: ${why}.`;
+    default:
+      return null;
+  }
+}
+
 /** The line in the activity when a text goes to the agent, with its first words to tell which one. */
 export function handedLine(edit: Edit): string {
-  const words = edit.before.replace(/\s+/g, ' ').trim();
+  if (edit.kind === 'note') {
+    const asked = [...(edit.thread ?? [])].reverse().find((turn) => turn.by === 'person' && turn.text)?.text ?? edit.note ?? '';
+    return `Putting back “${firstWords(asked)}” goes to the agent: ${plainBack(edit.notWritten ?? '')}.`;
+  }
+  return `“${firstWords(edit.before)}” goes to the agent: ${plainWhy(edit.notWritten ?? '')}.`;
+}
+
+function firstWords(text: string): string {
+  const words = text.replace(/\s+/g, ' ').trim();
   const cut = words.slice(0, 48);
-  const shown = words.length > 48 ? `${(cut.includes(' ') ? cut.slice(0, cut.lastIndexOf(' ')) : cut).replace(/[\s,.;:]+$/, '')}…` : words;
-  return `“${shown}” goes to the agent: ${plainWhy(edit.notWritten ?? '')}.`;
+  return words.length > 48 ? `${(cut.includes(' ') ? cut.slice(0, cut.lastIndexOf(' ')) : cut).replace(/[\s,.;:]+$/, '')}…` : words;
 }

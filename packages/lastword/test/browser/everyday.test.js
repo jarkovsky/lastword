@@ -395,6 +395,47 @@ test('a retyped text is written into the code at once, with no agent, and its ma
   await tidy(page);
 });
 
+test('a note that is rejected is put back by Last Word at once, with no agent, and the page shows it as it was', { skip, timeout: TIMEOUT }, async () => {
+  const hero = '<header className="hero">';
+  plan({ mode: 'apply', changes: [{ file: app, from: hero, to: '<header className="hero" style={{ background: "khaki" }}>' }] });
+  const page = await open();
+  try {
+    const header = page.locator('header.hero');
+    const colour = () => header.evaluate((element) => element.style.background);
+    await header.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await pinNote(page, header, 'Make this stand out', 0.5, 0.03);
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0]?.status === 'landed', 'the note to be answered');
+    await until(async () => (await colour()) === 'khaki', 'the page to show what the agent made');
+    const runsBefore = lines('claude.jsonl').length;
+
+    await clickMarker(page, header, 'A note');
+    await click(page, cardButton(page, 'Reject'));
+    // Put back at once, before the page has the old code: the card gives the page the time, and never says it
+    // still looks different, which it would go on saying until something else drew it again.
+    const seen = (async () => {
+      const texts = [];
+      for (let look = 0; look < 20; look++, await page.waitForTimeout(100)) texts.push(await ui(page, '.popover .item').textContent());
+      return texts;
+    })();
+    const back = await until(async () => {
+      const [note] = await edits();
+      return note?.undo && note.status === 'landed' ? note : null;
+    }, 'the code to be put back');
+    assert.equal(back.direct, true);
+    assert.equal(read(app), vite.original[app]);
+    await until(async () => (await colour()) === '', 'the page to show it as it was');
+    await until(async () => (await ui(page, '.popover .item .head').textContent()).includes('Put back by Last Word'), 'the card to say who put it back');
+    assert.equal(await ui(page, '.popover .item .reply').last().textContent(), `Last WordLast Word put the code back as it was before this note: ${app}.`);
+    assert.equal(lines('claude.jsonl').length, runsBefore, 'Claude Code was not started');
+    for (const text of await seen) assert.doesNotMatch(text, /still looks different/);
+    assert.equal(await ui(page, '.popover .btn:has-text("Reload the page")').count(), 0);
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('a text beside a label only a screen reader hears is retyped whole and written into the code, with the label kept', { skip, timeout: TIMEOUT }, async () => {
   const page = await open();
   const runsBefore = lines('claude.jsonl').length;

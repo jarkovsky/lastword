@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { foldTypography } from '../core/markdown.js';
 import { ProjectIndex, linkedPackages, normalizeText } from '../core/project.js';
 import { NOT_THE_SOURCE, placeFor, writeDirect } from './direct.js';
+import { OWN_ONLY, type Restored, SHARED, TOO_MUCH, type Wrote, incomplete, planBack, recover, writePlan } from './restore.js';
 import {
   type AgentActivity,
   type AgentPresence,
@@ -31,6 +32,11 @@ const MAX_NOTE = 4000;
 /** How much of what an agent replaced for one note is kept: so many replacements, each text so long. */
 const MAX_MADE = 60;
 const MAX_MADE_TEXT = 20_000;
+/** How much of what the hub's own agent wrote for one note is kept whole, in all: see `restore.ts`. */
+const MAX_WROTE = 8 * 1024 * 1024;
+
+/** The name the hub's own agent takes work under. What another agent does to the code for a note is not on record. */
+export const OWN_AGENT = 'own';
 
 /** What an edit that waits on the page to be sent starts from: nothing of an earlier sending is left on it. */
 const UNSENT = {
@@ -69,14 +75,16 @@ interface Answered {
   status: Edit['status'];
   confirmedBy: Edit['confirmedBy'];
   undo: boolean | undefined;
+  direct: boolean | undefined;
   /** How many turns the answer added to the note's history. */
   added: number;
 }
 
 export interface StoreOptions {
   /**
-   * Lets the store write a retyped text into its source file by itself when the place
-   * is known beyond doubt. Left out, every change waits for an agent.
+   * Lets the store write into source files by itself: a retyped text whose place is known beyond doubt,
+   * and the code its own agent wrote for a note, put back when the person rejects it and the record of
+   * it leaves no doubt (`restore.ts`). Left out, every change waits for an agent.
    */
   direct?: boolean;
 }
@@ -122,6 +130,11 @@ export class Store extends EventEmitter {
   private taken = new Map<string, string>();
   /** What the hub's own agent replaced in the code for each note. Not part of what a page is told: it can be long. */
   private made = new Map<string, MadeLog>();
+  /**
+   * What the hub's own agent wrote for each note, turn by turn, every file whole before and after, so that
+   * the hub can put it back itself. Kept on disk beside the state, one file for each note, and never told to a page.
+   */
+  private kept = new Map<string, Wrote[]>();
   /** How each note stood before the answer of the person's that an agent now has. */
   private answered = new Map<string, Answered>();
   /** The agent the hub runs by itself, when it has one. */
@@ -132,6 +145,8 @@ export class Store extends EventEmitter {
   private readonly file: string;
   /** Where the pictures of what notes are pinned to are kept, one file for each: they are large. */
   private readonly looks: string;
+  /** Where what the hub's own agent wrote for each note is kept, one file for each. */
+  private readonly records: string;
 
   constructor(
     readonly root: string,
@@ -150,6 +165,7 @@ export class Store extends EventEmitter {
     }
     this.file = join(dir, 'state.json');
     this.looks = join(dir, 'looks');
+    this.records = join(dir, 'wrote');
     try {
       const saved = JSON.parse(readFileSync(this.file, 'utf8')) as Persisted;
       for (const edit of saved.edits ?? []) {
@@ -177,6 +193,20 @@ export class Store extends EventEmitter {
       for (const name of readdirSync(this.looks)) if (!this.edits.has(name.replace(/\.json$/, ''))) rmSync(join(this.looks, name), { force: true });
     } catch {
       // No pictures yet.
+    }
+    // A write into the code that a hub killed in its middle left half done is undone first.
+    const undone = recover(root);
+    if (undone.length) this.log('done', `A write into the code was cut short when the dev server stopped: ${listOf(undone)} went back as they were.`);
+    // What the agent wrote for a note is kept as long as the note; a hub started again still has it.
+    try {
+      for (const name of readdirSync(this.records)) {
+        const id = name.replace(/\.json$/, '');
+        const turns = this.edits.has(id) ? readRecord(join(this.records, name)) : null;
+        if (turns) this.kept.set(id, turns);
+        else rmSync(join(this.records, name), { force: true });
+      }
+    } catch {
+      // Nothing kept yet.
     }
   }
 
@@ -269,6 +299,7 @@ export class Store extends EventEmitter {
   private dropEdit(id: string): boolean {
     const file = this.lookFile(id);
     if (file) rmSync(file, { force: true });
+    this.forgetWrote(id);
     this.made.delete(id);
     this.answered.delete(id);
     this.countsAtSend.delete(id);
@@ -278,6 +309,10 @@ export class Store extends EventEmitter {
 
   private lookFile(id: string): string | null {
     return /^[\w-]{1,80}$/.test(id) ? join(this.looks, `${id}.json`) : null;
+  }
+
+  private recordFile(id: string): string | null {
+    return /^[\w-]{1,80}$/.test(id) ? join(this.records, `${id}.json`) : null;
   }
 
   /** Keeps how a note's element looked when the note was sent. False when there is no such note, or it is no picture. */
@@ -347,6 +382,8 @@ export class Store extends EventEmitter {
     edit.status = stood.status;
     edit.confirmedBy = stood.confirmedBy;
     edit.undo = stood.undo;
+    edit.direct = stood.direct;
+    edit.notWritten = undefined;
     edit.thread = edit.thread?.slice(0, Math.max(0, edit.thread.length - stood.added));
     if (!edit.thread?.length) edit.thread = undefined;
   }
@@ -368,15 +405,18 @@ export class Store extends EventEmitter {
     // What the person asked last. A note that was turned down asked for nothing in words.
     if (edit.undo) thread.push({ by: 'person', text: '', at: edit.updatedAt, undo: true });
     else if (edit.note) thread.push({ by: 'person', text: edit.note, at: edit.updatedAt });
-    if (edit.result) thread.push({ by: 'agent', text: edit.result, at: now });
+    // What answered it last: the agent, or Last Word itself when it put the code back.
+    if (edit.result) thread.push({ by: edit.direct ? 'lastword' : 'agent', text: edit.result, at: now });
     this.answered.set(edit.id, {
       note: edit.note,
       result: edit.result,
       status: edit.status,
       confirmedBy: edit.confirmedBy,
       undo: edit.undo,
+      direct: edit.direct,
       added: thread.length - before,
     });
+    edit.notWritten = undefined;
     edit.thread = thread.slice(-MAX_TURNS);
     // Sent as something new: what the agent said last is in the history, not a reason to try again,
     // so `handOver` keeps no `previous` of it.
@@ -401,8 +441,9 @@ export class Store extends EventEmitter {
   }
 
   /**
-   * The person turns down what the agent made of a note. Nothing but an agent changes the code
-   * for a note, so it is an agent that puts it back, told what was replaced when the hub knows.
+   * The person turns down what the agent made of a note. When the hub's record of what its own agent wrote
+   * for the note leaves no doubt, the hub puts the code back itself, at once (`restore.ts`). Otherwise an agent
+   * puts it back, told what was replaced when the hub knows, and the person is told why the hub did not.
    */
   reject(id: string): Edit | null {
     const edit = this.answeredNote(id);
@@ -410,9 +451,76 @@ export class Store extends EventEmitter {
     if (!edit || edit.undo || (edit.status === 'failed' && !edit.thread?.length)) return null;
     this.turnOver(edit);
     edit.undo = true;
-    this.handOver(edit);
+    const back = this.options.direct ? this.putBack(id) : null;
+    if (back?.ok) {
+      this.answered.delete(id);
+      // The code is as it was before the note: there is nothing left to put back.
+      this.made.delete(id);
+      this.forgetWrote(id);
+      edit.status = 'landed';
+      edit.confirmedBy = 'source';
+      edit.direct = true;
+      edit.previous = undefined;
+      edit.result = back.files.length
+        ? `Last Word put the code back as it was before this note: ${listOf(back.files)}.`
+        : 'Nothing in the code was changed for this note, so there was nothing to put back.';
+      edit.updatedAt = Date.now();
+      this.log('done', back.files.length ? `Put back ${listOf(back.files)} as it was before the note.` : 'Nothing in the code was changed for the note.');
+    } else {
+      this.handOver(edit, back?.why);
+    }
     this.changed();
     return edit;
+  }
+
+  /** Writes back what the hub's own agent wrote for a note, when its record of that leaves no doubt. */
+  private putBack(id: string): Restored {
+    const plan = planBack(this.kept.get(id) ?? []);
+    if ('why' in plan) return { ok: false, why: plan.why };
+    const done = writePlan(this.root, plan);
+    if (done.ok) this.index.refresh(true);
+    return done;
+  }
+
+  /** Whether the store writes into source files by itself. */
+  writes(): boolean {
+    return !!this.options.direct;
+  }
+
+  /**
+   * Keeps what one turn of the hub's own agent wrote while it had these notes, whole (`recordTurn` in
+   * `restore.ts`). A run that had several edits says nothing about which of them a file was changed for,
+   * and a turn that cannot be kept whole says why: from then on the note's record is not written from.
+   */
+  addWrote(ids: string[], turn: Wrote): void {
+    const kept = ids.length > 1 && (turn.files.length || turn.incomplete) ? incomplete(SHARED) : turn;
+    for (const id of ids) {
+      const edit = this.edits.get(id);
+      if (!edit || !isPinnedNote(edit)) continue;
+      const turns = [...(this.kept.get(id) ?? []), kept];
+      const size = JSON.stringify(turns).length;
+      this.keepWrote(id, size > MAX_WROTE ? [...turns.slice(0, -1), incomplete(TOO_MUCH)] : turns);
+    }
+  }
+
+  private keepWrote(id: string, turns: Wrote[]): void {
+    this.kept.set(id, turns);
+    const file = this.recordFile(id);
+    if (!file) return;
+    // Written at once, not with the state: a hub that is stopped a moment later still has it.
+    try {
+      mkdirSync(this.records, { recursive: true });
+      writeFileSync(`${file}.tmp`, JSON.stringify({ turns }));
+      renameSync(`${file}.tmp`, file);
+    } catch {
+      // The project folder may be read-only: the record lives as long as the hub.
+    }
+  }
+
+  private forgetWrote(id: string): void {
+    this.kept.delete(id);
+    const file = this.recordFile(id);
+    if (file) rmSync(file, { force: true });
   }
 
   /**
@@ -808,6 +916,8 @@ export class Store extends EventEmitter {
       take(this.edits.values(), work.edits, 'sent', (edit) => {
         edit.status = 'working';
         edit.updatedAt = Date.now();
+        // What an agent of the person's own changes is not seen: from here on the hub cannot put the note back itself.
+        if (agent !== OWN_AGENT) this.addWrote([edit.id], incomplete(OWN_ONLY));
       });
     }
     if (only !== 'edits') {
@@ -852,8 +962,13 @@ export class Store extends EventEmitter {
       this.answered.delete(edit.id);
       if (edit.kind === 'note') {
         // The code is as it was before the note, so there is nothing left to put back.
-        if (edit.undo && result.status !== 'failed') this.made.delete(edit.id);
-        else if (!seen) this.made.set(edit.id, { list: this.made.get(edit.id)?.list ?? [], partial: true });
+        if (edit.undo && result.status !== 'failed') {
+          this.made.delete(edit.id);
+          this.forgetWrote(edit.id);
+        } else if (!seen) {
+          this.made.set(edit.id, { list: this.made.get(edit.id)?.list ?? [], partial: true });
+          this.addWrote([edit.id], incomplete(OWN_ONLY));
+        }
       }
       if (edit.status === 'landed') {
         // The page already showed the new text while the agent was still working.
@@ -935,6 +1050,27 @@ export class Store extends EventEmitter {
       // The project folder may be read-only; edits then live only as long as the hub.
     }
   }
+}
+
+/** What was kept of what the hub's own agent wrote for a note, or null when the file holds nothing that reads as such. */
+function readRecord(file: string): Wrote[] | null {
+  try {
+    const turns = (JSON.parse(readFileSync(file, 'utf8')) as { turns?: unknown }).turns;
+    if (!Array.isArray(turns)) return null;
+    const files = (turn: Wrote): boolean =>
+      Array.isArray(turn.files) &&
+      turn.files.every((one) => typeof one?.file === 'string' && (one.before === null || typeof one.before === 'string') && (one.after === null || typeof one.after === 'string'));
+    return (turns as Wrote[]).every((turn) => turn && files(turn) && (turn.dirs === undefined || (Array.isArray(turn.dirs) && turn.dirs.every((dir) => typeof dir === 'string'))))
+      ? (turns as Wrote[])
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Files named for a person: a few, then how many more. */
+function listOf(files: string[]): string {
+  return files.length <= 3 ? files.join(', ') : `${files.slice(0, 3).join(', ')} and ${files.length - 3} more`;
 }
 
 /** The first run of words in a piece of HTML, as the text node that holds it reads. */

@@ -5,9 +5,12 @@
 //
 // FAKE_CLAUDE_LOG   a file that gets one JSON line per run: its arguments and prompt
 // FAKE_CLAUDE_PLAN  a JSON file read at each run: { "mode": "apply" | "hang" | "fail", "delay": ms, "reply": "...",
-//                   "changes": [{ "file", "from", "to" }] }, where "changes" is what it replaces in the code for a note
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+//                   "changes": [{ "file", "from", "to" }], "writes": [{ "file", "content" }], "sneaks": [{ "file", "from", "to" }] },
+//                   where "changes" is what it replaces in the code for a note, "writes" the files it writes whole, and
+//                   "sneaks" what changes in the code while it works without a tool call that says so, as when the
+//                   person saves a file in their editor meanwhile
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
 
 const args = process.argv.slice(2);
 if (args.includes('--version')) {
@@ -47,6 +50,8 @@ if (argument('--output-format') === 'json') {
 
 const session = argument('--resume') ?? 'stand-in-session';
 say({ type: 'system', subtype: 'init', session_id: session, model: argument('--model') ?? 'stand-in', tools: (argument('--tools') ?? '').split(',') });
+// Claude Code says something before it answers, even when it changes nothing: a conversation picked up again has begun.
+say({ type: 'assistant', message: { content: [] } });
 const fileOf = (place) => {
   const file = String(place).replace(/:\d+:\d+$/, '');
   return isAbsolute(file) ? file : join(process.cwd(), file);
@@ -63,8 +68,21 @@ let step = 0;
 const replace = async (file, from, to) => {
   await pause(delay);
   say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `e${++step}`, name: 'Edit', input: { file_path: file, old_string: from, new_string: to } }] } });
-  writeFileSync(file, readFileSync(file, 'utf8').replace(from, () => to));
+  const code = readFileSync(file, 'utf8');
+  // As Claude Code's own tool does, an edit whose old text is not in the file fails and changes nothing.
+  if (!code.includes(from)) {
+    say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `e${step}`, content: 'String to replace not found in file.', is_error: true }] } });
+    return;
+  }
+  writeFileSync(file, code.replace(from, () => to));
   say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `e${step}`, content: 'changed' }] } });
+};
+const write = async (file, content) => {
+  await pause(delay);
+  say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `w${++step}`, name: 'Write', input: { file_path: file, content } }] } });
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, content);
+  say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `w${step}`, content: 'written' }] } });
 };
 for (const edit of data.edits) {
   if (edit.undo) {
@@ -81,6 +99,8 @@ for (const edit of data.edits) {
   if (edit.kind !== 'text') {
     // What a note asks for is more than words: the plan says what the stand-in changes in the code for it.
     for (const change of plan.changes ?? []) await replace(fileOf(change.file), change.from, change.to);
+    for (const one of plan.writes ?? []) await write(fileOf(one.file), one.content);
+    for (const one of plan.sneaks ?? []) writeFileSync(fileOf(one.file), readFileSync(fileOf(one.file), 'utf8').replace(one.from, () => one.to));
     results.push({ id: edit.id, status: 'applied', note: edit.kind === 'note' ? `Looked at: ${edit.note}` : undefined });
     continue;
   }

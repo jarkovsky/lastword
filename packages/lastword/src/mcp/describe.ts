@@ -88,7 +88,13 @@ export function describeEdit(edit: Edit, base: string, hubRoot: string, made?: M
       else described.note = edit.note ?? '';
       if (edit.thread?.length) {
         described.earlier = edit.thread.slice(-MAX_EARLIER).map((turn) =>
-          turn.by === 'agent' ? { you: clip(turn.text, MAX_TURN) } : turn.undo ? { personTurnedItDown: true } : { person: clip(turn.text, MAX_TURN) },
+          turn.by === 'agent'
+            ? { you: clip(turn.text, MAX_TURN) }
+            : turn.by === 'lastword'
+              ? { lastWord: clip(turn.text, MAX_TURN) }
+              : turn.undo
+                ? { personTurnedItDown: true }
+                : { person: clip(turn.text, MAX_TURN) },
         );
       }
       if (made?.list.length) {
@@ -141,7 +147,7 @@ export interface Described {
 export function threadSteps(edits: Record<string, unknown>[]): string[] {
   const steps: string[] = [];
   if (edits.some((edit) => edit.earlier && !edit.undo)) {
-    steps.push('A note with "earlier" goes on from what was said about it before, oldest first, where "you" is what you answered: carry the note out in that light. Its "made", when it is there, lists what was replaced in the code for it so far.');
+    steps.push('A note with "earlier" goes on from what was said about it before, oldest first, where "you" is what you answered and "lastWord" what the dev server did itself: carry the note out in that light. Its "made", when it is there, lists what was replaced in the code for it so far.');
   }
   if (edits.some((edit) => edit.undo)) {
     steps.push(

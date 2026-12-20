@@ -143,7 +143,7 @@ function statusLine(edit: Edit, agent: HubState['agent']): string {
     case 'applied':
       return 'Changed in the code. Checking the page';
     case 'landed':
-      if (edit.undo) return 'Put back, says the agent';
+      if (edit.undo) return edit.direct ? 'Put back by Last Word' : 'Put back, says the agent';
       if (edit.confirmedBy === 'agent') return 'Done, says the agent';
       if (edit.direct) return edit.confirmedBy === 'page' ? 'Landed. Written straight into the code' : 'Written into the code. Checking the page';
       return edit.confirmedBy === 'page' ? 'Landed. The page shows it' : 'Landed. Found in the code';
@@ -1369,7 +1369,7 @@ class Editor {
       if (edit.quote) item.append(h('div', { class: 'quote' }, `“${clip(edit.quote, 160)}”`));
       // A note is a conversation: what was said before, oldest first, then what is asked now.
       for (const turn of edit.thread ?? []) {
-        if (turn.by === 'agent') item.append(h('div', { class: 'reply was' }, h('span', { class: 'cap' }, 'Agent'), turn.text));
+        if (turn.by !== 'person') item.append(h('div', { class: 'reply was' }, h('span', { class: 'cap' }, turn.by === 'lastword' ? 'Last Word' : 'Agent'), turn.text));
         else item.append(turn.undo ? turnedDown() : h('div', { class: 'compare was' }, turn.text));
       }
       item.append(edit.undo ? turnedDown() : h('div', { class: 'compare' }, edit.note ?? ''));
@@ -1382,7 +1382,9 @@ class Editor {
     }
 
     const failed = edit.status === 'failed' || edit.status === 'mismatch';
-    if (edit.result && !failed) item.append(h('div', { class: 'reply' }, h('span', { class: 'cap' }, 'Agent'), edit.result));
+    // A note that Last Word put back itself was answered by Last Word, not by the agent.
+    const by = edit.kind === 'note' && edit.direct ? 'Last Word' : 'Agent';
+    if (edit.result && !failed) item.append(h('div', { class: 'reply' }, h('span', { class: 'cap' }, by), edit.result));
     const meta = h('div', { class: 'meta' });
     const places = this.session.places(edit);
     if (places > 1) meta.append(h('span', { class: 'warn' }, `Changes ${places} places on this page. They share one source.`));
@@ -1455,7 +1457,7 @@ class Editor {
           actions.append(
             titled(
               button('Reject', () => void this.session.reject(edit.id), 'danger', [glyph('undo')]),
-              'The agent puts the code back as it was before this note',
+              'Put the code back as it was before this note',
             ),
           );
         }

@@ -1190,7 +1190,7 @@ test('a note is a conversation: the person answers what the agent made in its ca
     await field.waitFor();
     await cardButton(page, 'Hold to see before').waitFor();
     assert.deepEqual(await buttons(), ['Hold to see before', 'Reject', 'Resolve']);
-    assert.match(await cardButton(page, 'Reject').getAttribute('title'), /puts the code back as it was before this note/);
+    assert.match(await cardButton(page, 'Reject').getAttribute('title'), /Put the code back as it was before this note/);
     assert.match(await cardButton(page, 'Resolve').getAttribute('title'), /Keep the change/);
 
     // A click elsewhere decides nothing: the card closes, and the marker waits, on a page that is loaded again as well.

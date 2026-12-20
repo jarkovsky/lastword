@@ -1086,7 +1086,13 @@ export class Session {
       known = { at: now, like, wait: Math.max(LOOK_AGAIN_MS, (performance.now() - started) * 20) };
       this.likeness.set(edit.id, known);
     }
-    if (!known.like) return { look, block, state: 'changed' };
+    if (!known.like) {
+      // Right after the code changed, as when it was put back at once, the page may not have the change yet: until
+      // it has had the time, this is looked at again, or the card would go on saying what is no longer so.
+      if (now - edit.updatedAt < LOOK_GRACE_MS * 2) this.later(`look:${edit.id}`, known.wait);
+      // Code that was just put back is given the same time to show as code that was just changed.
+      return { look, block, state: edit.undo && now - edit.updatedAt < LOOK_GRACE_MS ? 'settling' : 'changed' };
+    }
     // A page takes a change of the code without a word. Until it does, this is looked at again.
     this.later(`look:${edit.id}`, known.wait);
     return { look, block, state: now - edit.updatedAt < LOOK_GRACE_MS ? 'settling' : 'same' };

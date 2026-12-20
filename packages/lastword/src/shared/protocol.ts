@@ -73,9 +73,9 @@ export interface EditTarget {
   context?: string;
 }
 
-/** One thing said about a note before the request that stands now. */
+/** One thing said about a note before the request that stands now. `lastword` is the dev server, which put the code back itself. */
 export interface Turn {
-  by: 'person' | 'agent';
+  by: 'person' | 'agent' | 'lastword';
   text: string;
   at: number;
   /** The person said no words: they turned down what the agent had made. */
@@ -138,11 +138,15 @@ export interface Edit {
    * rendered it, or (for a note, which nothing can check) the agent said so.
    */
   confirmedBy?: 'source' | 'page' | 'agent';
-  /** True when Last Word wrote the new text into the file itself, and no agent was asked. */
+  /**
+   * True when Last Word wrote the new text into the file itself, and no agent was asked. For a note that was
+   * turned down: Last Word put the code back itself.
+   */
   direct?: boolean;
   /**
-   * For a retyped text that went to the agent: why the dev server did not write it into the code itself,
-   * in the dev server's own words. A person is told it only in plain words (`plainWhy` in `why.ts`).
+   * For a retyped text that went to the agent: why the dev server did not write it into the code itself.
+   * For a note that was turned down and went to the agent: why the dev server did not put the code back itself.
+   * In the dev server's own words: a person is told it only in plain words (`shared/why.ts`).
    */
   notWritten?: string;
   /** For a revert, the edit it undoes. */
