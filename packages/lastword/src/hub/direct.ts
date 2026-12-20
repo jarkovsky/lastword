@@ -10,13 +10,20 @@ import type { Edit, SourceRange } from '../shared/protocol.js';
  * Writes a retyped text straight into the file it comes from, when there is no
  * doubt about where that is. This is the one place where Last Word changes a
  * source file by itself; everything it is not sure of goes to an agent instead.
+ *
+ * Each refusal gives its reason in the dev server's words. `shared/why.ts` turns them into
+ * what a person reads by how they begin, so a reason keeps its wording.
  */
+
+/** What became of one edit: where it was written, or why it was not. */
 export type Written = { written: true; file: string; line: number } | { written: false; why: string };
 
 /** Files that repeat a page's words without being where the page gets them. */
 export const NOT_THE_SOURCE = /(^|\/)(__tests__|__mocks__|__snapshots__|tests?|e2e|cypress|playwright|fixtures|stories)\/|\.(test|spec|stories|story|cy|e2e)\.[cm]?[jt]sx?$/;
 
 const skip = (why: string): Written => ({ written: false, why });
+
+const MOVED_ON = 'the code has moved on since the page was rendered';
 
 /** Where each element of a file starts, as stamps name them, or null when the file does not parse. */
 function elementsAt(code: string, file: string): string | null {
@@ -56,13 +63,13 @@ export function placeFor(
   const parent = edit.target.parent ? index.element(edit.target.parent) : null;
   // The page's element and the one the code has at that place must be the same kind of element.
   if (parent && /^[a-z][a-z0-9]*$/.test(parent.tag) && parent.tag !== edit.target.tag) {
-    return { why: 'the code has moved on since the page was rendered' };
+    return { why: MOVED_ON };
   }
   // Followed from the places the page named when the edit was made: a file changed since may hold other code there.
   if (found.confidence === 'traced') {
     const stamps = [edit.target.parent, ...edit.target.callers].map((stamp) => (stamp ? parseStamp(stamp) : null));
     if (stamps.some((stamp) => stamp && Math.floor(index.modifiedAt(stamp.file) ?? 0) > stampsFrom)) {
-      return { why: 'the code has moved on since the page was rendered' };
+      return { why: MOVED_ON };
     }
   }
   // Found through the element that shows it: what else holds the same words does not matter.
@@ -85,11 +92,11 @@ export function placeFor(
  * it is refreshed again here after a write, so that the next edit sees this one.
  * @param placed where `placeFor` put the edit before other edits sent with it were written.
  *   The page named its places before any of them, and a write that changes how many lines a
- *   text takes moves what comes after it.
+ *   text takes moves what comes after it. Left out, the edit is placed here, with no packages around.
  */
-export function writeDirect(index: ProjectIndex, edit: Edit, around?: () => ProjectIndex[], placed?: Place): Written {
+export function writeDirect(index: ProjectIndex, edit: Edit, placed?: Place): Written {
   try {
-    const place = placed ?? placeFor(index, edit, around);
+    const place = placed ?? placeFor(index, edit);
     if ('why' in place) return skip(place.why);
     const { source, guessed } = place;
 

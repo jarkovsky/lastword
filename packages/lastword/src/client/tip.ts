@@ -19,8 +19,11 @@ const GAP = 8;
 export class Tips {
   /** The explanation itself, to be put in the editor's interface. */
   readonly el: HTMLElement;
+  /** The name of what is explained now. */
   private name: string | null = null;
+  /** What brought it up. One the keyboard brought up stays while the focus does. */
   private by: 'pointer' | 'keyboard' | null = null;
+  /** The name to explain once the pointer has rested on its button for `WAIT_MS`. */
   private waiting: string | null = null;
   private timer = 0;
 
@@ -46,7 +49,7 @@ export class Tips {
     });
   }
 
-  /** Draws the explanation that is shown again, for a button that may have been replaced. */
+  /** Draws the explanation shown now again, after a render that may have replaced its button. */
   update(): void {
     if (this.name) this.draw();
   }

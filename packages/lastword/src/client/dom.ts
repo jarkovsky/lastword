@@ -1,5 +1,6 @@
 /** DOM helpers for the in-page editor. Nothing here touches the hub. */
 
+/** Where in source an element was written, as `file:line:column`. The Vite plugin or the Next.js loader puts it there. */
 export const STAMP_ATTR = 'data-lw';
 /** Marks a copy of a block that the editor made. The page's framework does not know about it. */
 export const CLONE_ATTR = 'data-lw-clone';
@@ -14,6 +15,7 @@ export const VEILED_ATTR = 'data-lw-veiled';
 export const LOCKED_ATTR = 'data-lw-locked';
 /** Marks words in a copy that are hidden from the eye, so they cannot be typed into either (`unseen.ts`). */
 export const UNSEEN_ATTR = 'data-lw-unseen';
+/** The editor's own element. It stays last in its parent, so that what it draws can be attached to the page (`pins.ts`). */
 export const HOST_TAG = 'last-word-root';
 /** A piece of the editor's interface that is attached to an element of the page. It sits inside the host. */
 export const PIN_TAG = 'last-word-pin';
@@ -30,10 +32,12 @@ const SKIPPED_TAGS = new Set([
   'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION', 'IFRAME', 'CANVAS', 'VIDEO', 'AUDIO',
 ]);
 
+/** Elements whose contents are not words of the page: code, form fields, media and drawings. */
 export function isSkipped(element: Element): boolean {
   return SKIPPED_TAGS.has(element.tagName) || element.localName === 'svg';
 }
 
+/** A text with every run of white space, no-break spaces included, made one space, and none at either end. */
 export function normalize(text: string): string {
   return text.replace(/[\s\u00a0]+/g, ' ').trim();
 }
@@ -120,6 +124,7 @@ export function textNodesIn(root: Node): Text[] {
   return nodes;
 }
 
+/** The text nodes with visible words that are children of an element itself, not of an element inside it. */
 export function directTextNodes(element: Element): Text[] {
   const nodes: Text[] = [];
   for (const child of element.childNodes) {
@@ -177,19 +182,19 @@ export function textAt(x: number, y: number): { node: Text; offset: number } | n
   return inside ? { node: node as Text, offset } : null;
 }
 
-/** Words that help a reader place an element: the closest heading above it. */
 const HEADINGS = 'h1,h2,h3,h4,h5,h6';
+/** A heading's rank: 1 for `h1`, which outranks every other. */
 const levelOf = (heading: Element): number => Number(heading.localName[1]);
 
 /**
- * The heading an element sits under: the nearest one before it that outranks
- * every heading inside it. A card with its own h3 is placed by the section's h2,
- * not by the h3 of the card before it. `read` gives a heading's words.
+ * The heading an element sits under, which helps a reader place it: the nearest one before it that
+ * outranks every heading inside it. A card with its own h3 is placed by the section's h2, not by the
+ * h3 of the card before it. `read` gives a heading's words.
  */
 export function contextFor(element: Element, read: (heading: Element) => string = (heading) => heading.textContent ?? ''): string {
   const inside = [...(element.matches(HEADINGS) ? [element] : []), ...element.querySelectorAll(HEADINGS)];
   const limit = Math.min(7, ...inside.map(levelOf));
-  const fits = (heading: Element): boolean => levelOf(heading) < limit && !heading.closest(`[${CLONE_ATTR}]`) && !inUi(heading);
+  const fits = (heading: Element): boolean => levelOf(heading) < limit && !cloneOf(heading) && !inUi(heading);
   for (let current: Element | null = element; current && current !== document.body; current = current.parentElement) {
     for (let sibling = current.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
       const candidates = [...sibling.querySelectorAll(HEADINGS)].reverse();
@@ -215,13 +220,14 @@ export interface Layout {
 /** Reads the structure of a block: which elements it has and where its text runs are. */
 export function layoutOf(root: Element): Layout {
   const runs: RunItem[][] = [];
-  const tokens: (string | RunItem[])[] = [];
+  /** Markup as it comes, with the number of each run of text where it stands. */
+  const tokens: (string | number)[] = [];
   let current: RunItem[] | null = null;
   const add = (item: RunItem): void => {
     if (!current) {
       current = [];
+      tokens.push(runs.length);
       runs.push(current);
-      tokens.push(current);
     }
     current.push(item);
   };
@@ -251,9 +257,7 @@ export function layoutOf(root: Element): Layout {
   const textOf = (run: RunItem[]): string =>
     run.map((item) => (item instanceof Text ? item.data : (item.textContent ?? ''))).join('');
   const visible = runs.map((run) => normalize(textOf(run)) !== '');
-  const shape = tokens
-    .map((token) => (typeof token === 'string' ? token : visible[runs.indexOf(token)] ? '#' : ''))
-    .join('');
+  const shape = tokens.map((token) => (typeof token === 'string' ? token : visible[token] ? '#' : '')).join('');
   return { shape, runs, visible };
 }
 
@@ -319,7 +323,7 @@ export function escapeAttribute(value: string): string {
 /** Every element on the page that carries a given stamp, leaving out the editor's own copies. */
 export function elementsWithStamp(stamp: string): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>(`[${STAMP_ATTR}="${escapeAttribute(stamp)}"]`)].filter(
-    (element) => !element.closest(`[${CLONE_ATTR}]`),
+    (element) => !cloneOf(element),
   );
 }
 
@@ -348,21 +352,21 @@ export function placeCaret(root: Element, offset: number): void {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let remaining = offset;
   let last: Text | null = null;
+  let placed = false;
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
     last = node;
     if (remaining <= node.data.length) {
       const lock = node.parentElement?.closest(`[${LOCKED_ATTR}], [${UNSEEN_ATTR}]`);
       if (lock && root.contains(lock)) range.setStartAfter(lock);
       else range.setStart(node, remaining);
-      range.collapse(true);
-      selection.removeAllRanges();
-      selection.addRange(range);
-      return;
+      placed = true;
+      break;
     }
     remaining -= node.data.length;
   }
-  if (last) range.setStart(last, last.data.length);
-  else range.selectNodeContents(root);
+  // Past the end: after the last text, or at the start of a block with none.
+  if (!placed && last) range.setStart(last, last.data.length);
+  else if (!placed) range.selectNodeContents(root);
   range.collapse(true);
   selection.removeAllRanges();
   selection.addRange(range);

@@ -86,11 +86,22 @@ export async function click(page, locator, fx = 0.5, fy = 0.5, count = 1) {
   await page.mouse.click(x, y, { clickCount: count });
 }
 
+/** Presses the mouse on the middle of an element and keeps it down. Gives the point it is held at. */
+export async function holdDown(page, locator) {
+  const at = await point(locator);
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  return at;
+}
+
 /** Something the editor draws. Its parts are in shadow roots, which these selectors see through. */
 export const ui = (page, selector) => page.locator(`last-word-root ${selector}`);
+/** The copy of a text that a person types into while it is retyped. */
 export const typed = (page) => page.locator('[data-lw-clone][contenteditable="true"]');
 /** Something to press on the card beside the text that is being retyped, by the words on it. */
 export const tool = (page, words) => ui(page, `.sheet.edit :is(button.do, .do > .go, .field):has-text("${words}")`);
+/** A button on the card of an element, the one its marker opens, by the words on it. */
+export const cardButton = (page, words) => ui(page, `.popover .btn:has-text("${words}")`);
 export const noteField = (page) => ui(page, 'textarea[aria-label="Note for the agent"]');
 
 /** Switches the editor to a mode from the keyboard. A tab remembers its mode from page to page, so it may be on already. */
@@ -152,6 +163,7 @@ export const markers = (page) =>
       ];
     }),
   );
+/** The marker on the element with that tag, if there is one. */
 export const markerOn = async (page, tag) => (await markers(page)).find((marker) => marker.on === tag);
 
 /** Clicks the marker of an element, once the element is in view and the marker is there to click. */
@@ -235,6 +247,7 @@ export class Demo {
     await until(async () => (await fetch(this.url + ready).catch(() => null))?.ok, 'the demo to start', 90_000);
   };
 
+  /** Puts the demo back as it was, and stops the browser and the dev server. */
   stop = async () => {
     if (this.skip) return;
     this.restore();
@@ -247,14 +260,17 @@ export class Demo {
     }
   };
 
+  /** Puts back the files the stand-in agent may change, where they differ from how they were. */
   restore = () => {
     for (const [file, content] of Object.entries(this.original)) {
       if (readFileSync(join(this.root, file), 'utf8') !== content) writeFileSync(join(this.root, file), content);
     }
   };
 
+  /** A file of the demo as it is now. */
   read = (file) => readFileSync(join(this.root, file), 'utf8');
 
+  /** Asks the demo's hub, as a page does: `path` with `init` for `fetch`. The hub is known once a page was opened. */
   api = async (path, init) => {
     const response = await fetch(this.#hub.hub + path, { ...init, headers: { 'x-lastword-token': this.#hub.token, 'content-type': 'application/json' } });
     return response.json();
@@ -266,8 +282,14 @@ export class Demo {
     return state.edits.filter((edit) => !this.#existing.has(edit.id));
   };
 
-  recorded = (count = 1) => until(async () => ((await this.edits()).length >= count ? this.edits() : null), `${count} edit(s) to be recorded`);
+  /** Waits until this run has made `count` edits, and gives them. */
+  recorded = (count = 1) =>
+    until(async () => {
+      const made = await this.edits();
+      return made.length >= count ? made : null;
+    }, `${count} edit(s) to be recorded`);
 
+  /** Takes away the edits of this run, and the other wordings that were asked for. */
   discardEdits = async () => {
     for (const edit of await this.edits()) await this.api(`/api/edits/${edit.id}`, { method: 'DELETE' });
     // Other wordings that were asked for are kept by the hub like edits are.
@@ -286,10 +308,8 @@ export class Demo {
   /**
    * A page of the demo, with the editor in sight and switched on from the keyboard unless `mode` is "off".
    * `hidden` leaves the editor as a person first meets it: only its button is there, and `mode` is not used.
-   */
-  /**
-   * @param asked false leaves out what a driven browser has to say to get the editor, so the page
-   *   comes as it does to an end-to-end test of the app itself: without it
+   * `asked: false` leaves out what a driven browser has to say to get the editor, so the page comes as it
+   * does to an end-to-end test of the app itself: without it.
    */
   open = async (path = '', mode = 'edit', { hidden = false, asked = true } = {}) => {
     const context = await this.#browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -297,10 +317,7 @@ export class Demo {
     if (!asked) {
       await page.goto(this.url + path);
       await page.waitForFunction(() => window.__lastWordLoaded);
-      if (!this.#hub) {
-        this.#hub = await page.evaluate(() => window.__lastWord);
-        this.#existing = new Set((await this.api('/api/state')).edits.map((edit) => edit.id));
-      }
+      await this.#meetHub(page);
       return page;
     }
     // The editor stays out of a browser that a program drives, such as this one, unless it asks.
@@ -309,10 +326,7 @@ export class Demo {
     if (!hidden) await page.addInitScript(() => localStorage.getItem('lastword:open') ?? localStorage.setItem('lastword:open', '1'));
     await page.goto(this.url + path);
     await page.locator(`last-word-root ${hidden ? '.launcher' : '.rail'}`).waitFor();
-    if (!this.#hub) {
-      this.#hub = await page.evaluate(() => window.__lastWord);
-      this.#existing = new Set((await this.api('/api/state')).edits.map((edit) => edit.id));
-    } else if ((await this.edits()).length) {
+    if (!(await this.#meetHub(page)) && (await this.edits()).length) {
       // A test that failed half way left its edits behind.
       await this.discardEdits();
       await page.reload();
@@ -320,6 +334,14 @@ export class Demo {
     }
     if (mode !== 'off' && !hidden) await switchOn(page, mode);
     return page;
+  };
+
+  /** Learns the hub from the first page that is opened, and which edits it held before this run. Says whether it did so now. */
+  #meetHub = async (page) => {
+    if (this.#hub) return false;
+    this.#hub = await page.evaluate(() => window.__lastWord);
+    this.#existing = new Set((await this.api('/api/state')).edits.map((edit) => edit.id));
+    return true;
   };
 
   /** Puts back what a test left behind: the demo's source and the edits of this run. */

@@ -1,5 +1,6 @@
-import { readFileSync } from 'node:fs';
 import type { EditResult } from '../shared/protocol.js';
+import { packageVersion } from '../version.js';
+import { noteOf, wordingsOf } from './answers.js';
 import { type Described, describeEdit, describeVariation, nextStep, workMessage } from './describe.js';
 import {
   CHANNEL_INSTRUCTIONS,
@@ -42,15 +43,6 @@ const text = (message: string, isError = false): ToolResult => ({
   content: [{ type: 'text', text: message }],
   ...(isError ? { isError: true } : {}),
 });
-
-function version(): string {
-  try {
-    const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version?: string };
-    return manifest.version ?? '0.0.0';
-  } catch {
-    return '0.0.0';
-  }
-}
 
 export async function runBridge(options: BridgeOptions): Promise<void> {
   const hubs = new Hubs(options.root, options.channel);
@@ -172,12 +164,12 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
     return text(`${lines.join('\n')}\n\n${then()}${waiting}`);
   }
 
-  async function submitVariations(id: string, options_: string[], failure?: string): Promise<ToolResult> {
+  async function submitVariations(id: string, wordings: string[], failure?: string): Promise<ToolResult> {
     await hubs.discover();
     const link = linkFor(id);
     if (!link) return text(`No running dev server knows the request ${id}.`, true);
     try {
-      await link.answerVariation(id, options_, failure);
+      await link.answerVariation(id, wordings, failure);
       origin.delete(id);
       return text(`Shown to the person. ${then()}`);
     } catch {
@@ -251,19 +243,17 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
             .map((result) => ({
               id: String(result.id),
               status: result.status === 'failed' ? 'failed' : 'applied',
-              note: typeof result.note === 'string' && result.note.trim() ? result.note.trim().slice(0, 600) : undefined,
+              note: noteOf(result.note),
             }));
           if (!clean.length) return text('Pass "results": one {id, status} for each edit.', true);
           return await reportEdits(clean);
         }
         case 'submit_variations': {
           const id = typeof input.id === 'string' ? input.id : '';
-          const options_ = Array.isArray(input.options)
-            ? input.options.filter((option): option is string => typeof option === 'string' && !!option.trim()).map((option) => option.trim())
-            : [];
+          const wordings = wordingsOf(input.options);
           const failure = typeof input.failed === 'string' && input.failed.trim() ? input.failed.trim() : undefined;
-          if (!id || (!options_.length && !failure)) return text('Pass the request "id" and "options", or "failed" with a reason.', true);
-          return await submitVariations(id, options_, options_.length ? undefined : failure);
+          if (!id || (!wordings.length && !failure)) return text('Pass the request "id" and "options", or "failed" with a reason.', true);
+          return await submitVariations(id, wordings, wordings.length ? undefined : failure);
         }
         default:
           return text(`Last Word has no tool named ${name}.`, true);
@@ -284,7 +274,7 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
   };
 
   const server = new StdioServer({
-    info: { name: 'lastword', version: version() },
+    info: { name: 'lastword', version: packageVersion() ?? '0.0.0' },
     capabilities: {
       tools: {},
       ...(options.channel ? { experimental: { 'claude/channel': {} } } : {}),

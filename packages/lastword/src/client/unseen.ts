@@ -42,12 +42,12 @@ function clippedAway(style: CSSStyleDeclaration, box: DOMRect): boolean {
   // `clip` applies only to an element taken out of the flow. An edge given as `auto` is not clipped.
   const rect = /^rect\((.*)\)$/.exec(style.clip);
   if (rect && (style.position === 'absolute' || style.position === 'fixed')) {
-    const [top, right, bottom, left] = (rect[1] as string).split(/[\s,]+/).map((value) => (value === 'auto' ? NaN : parseFloat(value)));
-    if ((right as number) - (left as number) <= 1 || (bottom as number) - (top as number) <= 1) return true;
+    const [top, right, bottom, left] = rect[1].split(/[\s,]+/).map((value) => (value === 'auto' ? NaN : parseFloat(value)));
+    if (right - left <= 1 || bottom - top <= 1) return true;
   }
   const inset = /^inset\(([^)]*)\)/.exec(style.clipPath);
   if (inset) {
-    const values = (inset[1] as string).split(/\s+round\s+/)[0]?.trim().split(/\s+/) ?? [];
+    const values = inset[1].split(/\s+round\s+/)[0].trim().split(/\s+/);
     const [top = '0', right = top, bottom = top, left = right] = values;
     const length = (value: string, of: number): number => (value.endsWith('%') ? (parseFloat(value) / 100) * of : parseFloat(value) || 0);
     if (length(top, box.height) + length(bottom, box.height) >= box.height - 1) return true;
@@ -121,12 +121,13 @@ function reaches(copy: HTMLElement, range: Range): boolean {
   return unseenIn(copy).some((unseen) => (range.collapsed ? unseen.contains(range.startContainer) : range.intersectsNode(unseen)));
 }
 
-/** Whether a text of the copy can be typed into: words hidden from the eye and data cannot. */
-function typable(copy: HTMLElement, node: Text): boolean {
+/** The part of the copy that keeps a text from being typed into, if any: words hidden from the eye, or data. */
+function keptBy(copy: HTMLElement, node: Text): Element | null {
   const kept = node.parentElement?.closest('[contenteditable="false"]');
-  return !kept || !copy.contains(kept);
+  return kept && copy.contains(kept) ? kept : null;
 }
 
+/** A stretch of one text that can be typed into. */
 interface Piece {
   node: Text;
   start: number;
@@ -138,7 +139,7 @@ function piecesOf(copy: HTMLElement, range: Range): Piece[] {
   const pieces: Piece[] = [];
   const walker = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-    if (!range.intersectsNode(node) || !typable(copy, node)) continue;
+    if (!range.intersectsNode(node) || keptBy(copy, node)) continue;
     const start = node === range.startContainer ? range.startOffset : 0;
     const end = node === range.endContainer ? range.endOffset : node.length;
     pieces.push({ node, start, end: Math.max(start, end) });
@@ -253,8 +254,8 @@ export function selectAllOf(copy: HTMLElement): boolean {
   if (!first || !last || !selection) return true;
   const range = document.createRange();
   // Data at either end is taken in whole.
-  const lockedFirst = typable(copy, first) ? null : first.parentElement?.closest('[contenteditable="false"]');
-  const lockedLast = typable(copy, last) ? null : last.parentElement?.closest('[contenteditable="false"]');
+  const lockedFirst = keptBy(copy, first);
+  const lockedLast = keptBy(copy, last);
   if (lockedFirst) range.setStartBefore(lockedFirst);
   else range.setStart(first, 0);
   if (lockedLast) range.setEndAfter(lockedLast);

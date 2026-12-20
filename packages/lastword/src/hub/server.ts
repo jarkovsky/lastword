@@ -9,8 +9,6 @@ import { openInEditor } from './open.js';
 import { Runner, type RunnerOptions } from './runner.js';
 import { Store } from './store.js';
 
-export { projectId };
-
 const CLIENT_DIR = fileURLToPath(new URL('../client/', import.meta.url));
 const SHARED_DIR = fileURLToPath(new URL('../shared/', import.meta.url));
 const MAX_BODY = 2 * 1024 * 1024;
@@ -31,12 +29,6 @@ export interface Hub {
   close(): Promise<void>;
 }
 
-
-/**
- * Starts the hub for one project: a local HTTP server that the in-page editor
- * and the agent's MCP bridge both talk to. It listens on the loopback interface only.
- * Every route except the editor's own script files needs the token.
- */
 export interface HubOptions {
   port?: number;
   token?: string;
@@ -56,6 +48,11 @@ export interface HubOptions {
   direct?: boolean;
 }
 
+/**
+ * Starts the hub for one project: a local HTTP server that the in-page editor
+ * and the agent's MCP bridge both talk to. It listens on the loopback interface only.
+ * Every route except the editor's own script files needs the token.
+ */
 export async function startHub(root: string, options: HubOptions = {}): Promise<Hub> {
   const store = new Store(root, { direct: options.direct });
   const runner = options.agent ? new Runner(store, root, options.agent) : null;

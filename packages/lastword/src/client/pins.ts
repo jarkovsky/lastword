@@ -15,7 +15,9 @@ import { PIN_ATTR, PIN_TAG } from './dom.js';
  * element to another, the marker is placed from the script on every frame.
  */
 
+/** Whether the browser can attach one element to another (CSS anchor positioning). */
 const NATIVE = typeof CSS !== 'undefined' && CSS.supports('anchor-name: --a') && CSS.supports('left: anchor(left)');
+/** Whether a style sheet can be built in a script and shared by several roots. */
 const SHEETS = 'adoptedStyleSheets' in Document.prototype && 'replaceSync' in CSSStyleSheet.prototype;
 
 /**
@@ -24,8 +26,10 @@ const SHEETS = 'adoptedStyleSheets' in Document.prototype && 'replaceSync' in CS
  */
 const SCROLL_SETTLE_MS = 120;
 
-/** Hides a pin whose element is scrolled out of its scroller. The value was renamed; older browsers know only the first name. */
+/** Hides a pin whose element is scrolled out of its scroller. Browsers that know only the older spelling, `anchors-visible`, get that one. */
 const VISIBLE = typeof CSS !== 'undefined' && CSS.supports('position-visibility', 'anchor-visible') ? 'anchor-visible' : 'anchors-visible';
+
+const anchorName = (number: number): string => `--lw-pin-${number}`;
 
 export class Pin {
   /** The element the browser moves this pin with, when it does. */
@@ -33,9 +37,10 @@ export class Pin {
   /** Where the pin was last asked to be, as an offset from its anchor's box. */
   private rx = 0;
   private ry = 0;
-  /** The shift written to the pin. */
+  /** The shift written to the pin. NaN until one is written from where the pin is. */
   private tx = NaN;
   private ty = NaN;
+  /** Whether the pin is displayed. */
   shown = false;
 
   constructor(
@@ -120,13 +125,19 @@ export class Pin {
 }
 
 export class Pins {
+  /** The number each named element carries in its `data-lw-pin`, which its anchor name is made from. */
   private names = new Map<Element, number>();
+  /** Numbers given back by elements that hold no pin any more, each with its rule already written. */
   private spare: number[] = [];
+  /** The highest number given out. */
   private count = 0;
+  /** Elements a pin was placed on since the last `sweep`. */
   private used = new Set<Element>();
   /** Elements the browser would not attach a pin to. */
   private loose = new WeakSet<Element>();
+  /** The page's own sheet of rules that give each named element its anchor name. */
   private rules: CSSStyleSheet | null = null;
+  /** The editor's styles, shared by every shadow root. */
   private readonly sheet: CSSStyleSheet | null = null;
   private scrolledAt = 0;
 
@@ -221,18 +232,21 @@ export class Pins {
       this.names.set(element, number);
     }
     // A page that replaces its style sheets takes the names with them.
-    if (this.rules && !document.adoptedStyleSheets.includes(this.rules)) {
-      document.adoptedStyleSheets = [...document.adoptedStyleSheets, this.rules];
-    }
+    if (this.rules && !document.adoptedStyleSheets.includes(this.rules)) this.adoptRules(this.rules);
     if (element.getAttribute(PIN_ATTR) !== String(number)) element.setAttribute(PIN_ATTR, String(number));
-    return `--lw-pin-${number}`;
+    return anchorName(number);
   }
 
+  /** Writes the rule that gives an element with this number its anchor name. */
   private rule(number: number): void {
     if (!this.rules) {
       this.rules = new CSSStyleSheet();
-      document.adoptedStyleSheets = [...document.adoptedStyleSheets, this.rules];
+      this.adoptRules(this.rules);
     }
-    this.rules.insertRule(`[${PIN_ATTR}="${number}"] { anchor-name: --lw-pin-${number}; }`);
+    this.rules.insertRule(`[${PIN_ATTR}="${number}"] { anchor-name: ${anchorName(number)}; }`);
+  }
+
+  private adoptRules(rules: CSSStyleSheet): void {
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, rules];
   }
 }

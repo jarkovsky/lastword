@@ -1,5 +1,5 @@
-import { type Node, cleanJsxText, parseStrict, walk } from './ast.js';
-import { analyzeMarkdown } from './markdown.js';
+import { type Node, cleanJsxText, normalizeText, parseStrict, stringValue, walk } from './ast.js';
+import { MARKDOWN_FILE, analyzeMarkdown } from './markdown.js';
 
 /**
  * Puts new words where a piece of fixed text is written in a source file.
@@ -17,14 +17,11 @@ interface Place {
   end: number;
 }
 
-const MARKDOWN_FILE = /\.(mdx?|markdown)$/;
 const no = (why: string): Rewrite => ({ ok: false, why });
 
 /** Spaces, tabs and line ends. A non-breaking space is a character of the text, not a gap in it. */
 const GAP = /[ \t\r\n]+/g;
 const tidy = (text: string): string => text.replace(GAP, ' ').replace(/^ | $/g, '');
-/** How the page and the code are compared when a text is looked up: any white space is one space. */
-const loose = (text: string): string => text.replace(/\s+/g, ' ').trim();
 const leadOf = (text: string): string => /^[ \t\r\n]*/.exec(text)![0];
 const trailOf = (text: string): string => /[ \t\r\n]*$/.exec(text)![0];
 
@@ -79,14 +76,9 @@ interface Found {
   key: string | null;
 }
 
+/** The text a piece of code puts on the page as it is written: text between tags, a string, a template with nothing put into it. */
 function fixedText(node: Node): string | null {
-  if (node.type === 'JSXText') return cleanJsxText(node.value as string);
-  if (node.type === 'StringLiteral') return node.value as string;
-  if (node.type === 'TemplateLiteral' && (node.quasis as Node[]).length === 1) {
-    const value = (node.quasis as Node[])[0].value as { cooked?: string | null; raw: string };
-    return value.cooked ?? null;
-  }
-  return null;
+  return node.type === 'JSXText' ? cleanJsxText(node.value as string) : stringValue(node);
 }
 
 function findText(tree: Node, start: number, end?: number): Found | null {
@@ -110,7 +102,7 @@ function inSource(code: string, file: string, place: Place, before: string, afte
   const found = findText(tree, place.start, place.end);
   if (!found) return no('the text is no longer at that place');
   const { node, parent, key } = found;
-  if (loose(fixedText(node) ?? '') !== loose(before)) return no('the code no longer holds the old text there');
+  if (normalizeText(fixedText(node) ?? '') !== normalizeText(before)) return no('the code no longer holds the old text there');
   if (guessed && node.type !== 'JSXText' && !holdsCopy(parent, key)) return no('the place may be code, not copy');
 
   const raw = code.slice(place.start, place.end);

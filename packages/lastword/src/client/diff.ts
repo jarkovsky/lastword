@@ -21,6 +21,9 @@ const LONG = 160;
 /** Above this many comparisons the middle of the two texts is marked as changed as a whole. */
 const MOST = 60_000;
 
+/** Stands for the words a clipped run leaves out. It starts with a character no text holds, so it is never taken for a word. */
+const GAP = '\u0000…';
+
 /** Words, with an apostrophe inside them, runs of space, and any other character on its own. */
 const TOKEN = /\s+|[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*|[^\s]/gu;
 const WORD = /[\p{L}\p{N}]/u;
@@ -159,9 +162,6 @@ function clip(ops: Op[]): Op[] {
     return op;
   });
 }
-
-/** Stands for the words a clipped run leaves out. */
-const GAP = '\u0000…';
 
 /** Where the last `count` words of a run start, with the space before them. */
 function from(tokens: string[], count: number): number {

@@ -4,8 +4,8 @@ import { type Node, isNode, walk } from '../core/ast.js';
 
 /**
  * Adds Last Word to a Vite or Next.js config file. These only handle the
- * shapes they are sure about; for anything else they return null and the
- * person is shown the two lines to add by hand.
+ * shapes they are sure about; for anything else they say `unknown` and the
+ * person is shown the lines to add by hand.
  */
 
 export type ConfigChange =

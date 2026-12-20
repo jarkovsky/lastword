@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, click, clickMarker, markerOn, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, holdDown, markerOn, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until } from './support.js';
 
 /**
  * Drives the Next.js demo in a real browser, with a real mouse and keyboard.
@@ -152,11 +152,9 @@ test('a note on one of several cards a server component renders keeps its place 
     };
     await until(where, 'the marker to be on the second card');
     await clickMarker(page, growth, 'A note');
-    const hold = ui(page, '.popover .btn:has-text("Hold to see before")');
+    const hold = cardButton(page, 'Hold to see before');
     await hold.waitFor();
-    const at = await point(hold);
-    await page.mouse.move(at.x, at.y);
-    await page.mouse.down();
+    await holdDown(page, hold);
     const picture = page.locator('last-word-pin [data-lw-look] article');
     await picture.waitFor();
     assert.equal(await picture.locator('h3').textContent(), 'Growth');
@@ -172,7 +170,7 @@ test('a note on one of several cards a server component renders keeps its place 
     await ui(page, '.rail').waitFor();
     await click(page, ui(page, '.dock .changes'));
     await click(page, ui(page, '.dock .row').first());
-    await ui(page, '.popover .btn:has-text("Hold to see before")').waitFor();
+    await cardButton(page, 'Hold to see before').waitFor();
     assert.equal(await where(), true);
   } finally {
     await tidy(page);
@@ -226,7 +224,7 @@ test('a note on a card a server component renders is answered in its card, waits
     await until(apart, 'the card of the note to leave the plan in sight');
 
     // Rejected: the agent puts every card back, and the page shows it without being loaded again.
-    await click(page, ui(page, '.popover .btn:has-text("Reject")'));
+    await click(page, cardButton(page, 'Reject'));
     await until(async () => (await note()).undo && (await note()).status === 'landed', 'the change to be put back', 30_000);
     assert.equal(read(card), demo.original[card]);
     await until(async () => (await fine()) === 'No credit card required.', 'the page to show the card as it was', 30_000);

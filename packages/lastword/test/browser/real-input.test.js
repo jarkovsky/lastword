@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, click, clickMarker, markerOn, markers, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, holdDown, markerOn, markers, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until } from './support.js';
 
 /**
  * Drives the Vite demo in a real browser, with a real mouse and keyboard.
@@ -25,9 +25,7 @@ const SHORT = 'Invoices that look good.';
  * thing under the pointer, what the picture or the text shows, and whether the card hides the page.
  */
 async function holdAndLook(page, hold, ms = 1800) {
-  const at = await point(hold);
-  await page.mouse.move(at.x, at.y);
-  await page.mouse.down();
+  const at = await holdDown(page, hold);
   const looks = [];
   const start = Date.now();
   while (Date.now() - start < ms) {
@@ -65,6 +63,30 @@ const look = (page, at) =>
     };
   }, at);
 
+/** What the head of the agent's card cuts: any text in it that is wider than its box, and anything pushed out of it. */
+const cutInHead = (page) =>
+  ui(page, '.dock > .head').evaluate((head) => {
+    const cut = [];
+    if (head.scrollWidth > head.clientWidth) cut.push(`the head (${head.scrollWidth} > ${head.clientWidth})`);
+    for (const element of head.querySelectorAll('*')) {
+      if (!element.getClientRects().length || !element.textContent.trim()) continue;
+      if (element.scrollWidth > element.clientWidth) cut.push(`${element.textContent} (${element.scrollWidth} > ${element.clientWidth})`);
+    }
+    const box = head.getBoundingClientRect();
+    for (const element of head.children) {
+      const at = element.getBoundingClientRect();
+      if (at.width && (at.left < box.left - 0.5 || at.right > box.right + 0.5)) cut.push(`${element.className} out of the head`);
+    }
+    return cut;
+  });
+
+/** Where an element is in the window, as the browser reports it. */
+const rect = (locator) => locator.evaluate((element) => element.getBoundingClientRect().toJSON());
+/** Whether two boxes do not overlap. */
+const apart = (one, other) => one.bottom <= other.top || one.top >= other.bottom || one.right <= other.left || one.left >= other.right;
+/** Where the agent's card is to be after the next load. The right corner is where it starts, and is not kept. */
+const placeCard = (page, spot) => page.evaluate((at) => (at === 'right' ? localStorage.removeItem('lastword:card') : localStorage.setItem('lastword:card', at)), spot);
+
 // Every change here is for the agent, which a stand-in plays. `everyday.test.js` covers what the hub writes by itself.
 before(() => demo.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort'], '', { LASTWORD_DIRECT: 'off' }));
 after(() => demo.stop());
@@ -85,7 +107,7 @@ test('a click starts an edit, and what is typed replaces the words', { skip, tim
   await clickMarker(page, page.locator('main h1:visible'), 'A text change');
   await ui(page, '.popover .item').waitFor();
   assert.doesNotMatch(await ui(page, '.popover').textContent(), /App\.tsx/);
-  await ui(page, '.popover .btn:has-text("Open in editor")').waitFor();
+  await cardButton(page, 'Open in editor').waitFor();
 
   await tidy(page);
 });
@@ -514,13 +536,11 @@ test('what the agent made of a note is seen against how it was: while a button i
     // The marker of a note waits for the person: only they can say whether this is what they meant.
     await page.waitForTimeout(3200);
     await clickMarker(page, hero, 'A note');
-    const hold = ui(page, '.popover .btn:has-text("Hold to see before")');
+    const hold = cardButton(page, 'Hold to see before');
     await hold.waitFor();
-    assert.equal(await ui(page, '.popover .btn:has-text("Reload the page")').count(), 0);
+    assert.equal(await cardButton(page, 'Reload the page').count(), 0);
 
-    const at = await point(hold);
-    await page.mouse.move(at.x, at.y);
-    await page.mouse.down();
+    await holdDown(page, hold);
     // The earlier look lies exactly where the element is, which keeps its room and is not drawn.
     const picture = page.locator('last-word-pin [data-lw-look] header');
     await picture.waitFor();
@@ -545,7 +565,7 @@ test('what the agent made of a note is seen against how it was: while a button i
     assert.match((await markerOn(page, 'header')).title, /^A note\. Done, says the agent/);
     // Resolved, the note is done and gone, and the code keeps what the agent made.
     await clickMarker(page, hero, 'A note');
-    await click(page, ui(page, '.popover .btn:has-text("Resolve")'));
+    await click(page, cardButton(page, 'Resolve'));
     await until(async () => (await markers(page)).length === 0, 'the marker to go');
     assert.equal((await edits()).length, 0);
     assert.match(read(source), /className="hero" style=/);
@@ -692,7 +712,7 @@ test('a picture taller than its element is held in sight for as long as the butt
     assert.ok(was.height > now.height * 2, 'the words took more lines before');
 
     await clickMarker(page, body, 'A note');
-    const hold = ui(page, '.popover .btn:has-text("Hold to see before")');
+    const hold = cardButton(page, 'Hold to see before');
     await hold.waitFor();
     // Longer than the editor waits for a press that it never hears the end of.
     const { at, looks } = await holdAndLook(page, hold);
@@ -746,7 +766,7 @@ test('the words a text had are shown in place while a button is held, before it 
     const [edit] = await recorded();
     const shown = () => body.textContent();
     const peek = async (state) => {
-      const hold = ui(page, '.popover .btn:has-text("Hold to see before")');
+      const hold = cardButton(page, 'Hold to see before');
       await hold.waitFor();
       const { looks } = await holdAndLook(page, hold);
       for (const seen of looks) {
@@ -775,7 +795,7 @@ test('the words a text had are shown in place while a button is held, before it 
     await peek('before it is sent');
     assert.equal((await edits())[0].status, 'pending');
 
-    await click(page, ui(page, '.popover .btn:has-text("Send")'));
+    await click(page, cardButton(page, 'Send'));
     await until(async () => (await edits())[0].status === 'working', 'the agent to take it');
     await peek('while the agent has it');
     assert.equal((await edits())[0].status, 'working');
@@ -812,13 +832,13 @@ test('a note that is done while its element looks as it did says so, and offers 
     await clickMarker(page, hero, 'A note');
     await ui(page, '.popover .reply').waitFor();
     // A page takes a moment to show new code. Nothing is said before it has had that.
-    assert.equal(await ui(page, '.popover .btn:has-text("Reload the page")').count(), 0);
+    assert.equal(await cardButton(page, 'Reload the page').count(), 0);
 
-    const again = ui(page, '.popover .btn:has-text("Reload the page")');
+    const again = cardButton(page, 'Reload the page');
     await again.waitFor({ timeout: 12_000 });
     assert.match(await ui(page, '.popover .meta').textContent(), /looks the same as when the note was sent/);
     // There is nothing to compare, so no picture is offered.
-    assert.equal(await ui(page, '.popover .btn:has-text("Hold to see before")').count(), 0);
+    assert.equal(await cardButton(page, 'Hold to see before').count(), 0);
 
     await page.evaluate(() => (window.__kept = true));
     await click(page, again);
@@ -857,10 +877,10 @@ test('a note is a conversation: the person answers what the agent made in its ca
     assert.equal(await ui(page, '.dock .head .btn.clear').count(), 0);
     await clickMarker(page, hero, 'A note');
     await field.waitFor();
-    await ui(page, '.popover .btn:has-text("Hold to see before")').waitFor();
+    await cardButton(page, 'Hold to see before').waitFor();
     assert.deepEqual(await buttons(), ['Hold to see before', 'Reject', 'Resolve']);
-    assert.match(await ui(page, '.popover .btn:has-text("Reject")').getAttribute('title'), /puts the code back as it was before this note/);
-    assert.match(await ui(page, '.popover .btn:has-text("Resolve")').getAttribute('title'), /Keep the change/);
+    assert.match(await cardButton(page, 'Reject').getAttribute('title'), /puts the code back as it was before this note/);
+    assert.match(await cardButton(page, 'Resolve').getAttribute('title'), /Keep the change/);
 
     // A click elsewhere decides nothing: the card closes, and the marker waits, on a page that is loaded again as well.
     await page.mouse.click(20, 300);
@@ -889,7 +909,7 @@ test('a note is a conversation: the person answers what the agent made in its ca
     await until(async () => (await note()).status === 'working', 'the agent to take the answer');
     await until(async () => (await buttons()).join() === 'Take back', 'the card to show it is with the agent');
     assert.deepEqual(await ui(page, '.popover .item .compare').allInnerTexts(), ['Make this stand out', 'Even lighter']);
-    await click(page, ui(page, '.popover .btn:has-text("Take back")'));
+    await click(page, cardButton(page, 'Take back'));
     await until(async () => (await note()).status === 'landed', 'the note to stand as it was answered');
     await api('/api/agent/stop', { method: 'POST' });
     await until(async () => !(await api('/api/state')).agent.own.running, 'the run to stop');
@@ -916,11 +936,9 @@ test('a note is a conversation: the person answers what the agent made in its ca
     assert.equal(await field.inputValue(), '');
 
     // "Before" is what was there before the first answer: where a rejection goes back to.
-    const hold = ui(page, '.popover .btn:has-text("Hold to see before")');
+    const hold = cardButton(page, 'Hold to see before');
     await hold.waitFor();
-    const at = await point(hold);
-    await page.mouse.move(at.x, at.y);
-    await page.mouse.down();
+    await holdDown(page, hold);
     const picture = page.locator('last-word-pin [data-lw-look] header');
     await picture.waitFor();
     assert.equal(await picture.evaluate((element) => getComputedStyle(element).backgroundColor), paper);
@@ -928,7 +946,7 @@ test('a note is a conversation: the person answers what the agent made in its ca
     await picture.waitFor({ state: 'detached' });
 
     // Rejected: the agent is asked for the code as it was, with every replacement to take back, and the page follows.
-    await click(page, ui(page, '.popover .btn:has-text("Reject")'));
+    await click(page, cardButton(page, 'Reject'));
     await until(async () => (await note()).undo && (await note()).status === 'landed', 'the change to be put back');
     assert.equal(read(source), demo.original[source]);
     await until(async () => (await colour()) === '', 'the page to show it as it was');
@@ -1034,7 +1052,7 @@ test('text in a dialog is retyped with its marker held to it, and markers behind
 
   await click(page, ui(page, '.marker[title^="A text change"]:not([data-covered])'));
   await ui(page, '.popover .item').waitFor();
-  await click(page, ui(page, '.popover .btn:has-text("Discard")'));
+  await click(page, cardButton(page, 'Discard'));
   await until(async () => (await edits()).length === 1, 'the change in the dialog to go');
   assert.equal(await page.locator('.dialog h3').textContent(), 'Are you sure you want to proceed?');
   await tidy(page);
@@ -1088,16 +1106,15 @@ test('a place in the code opens in the code editor, from the keyboard and mouse 
 
 test('a card goes beside a text that fills its line, under one that does not, and stays in sight on something taller than the window', { skip, timeout: TIMEOUT }, async () => {
   const page = await open();
-  const box = (locator) => locator.evaluate((element) => element.getBoundingClientRect().toJSON());
   const sheet = ui(page, '.sheet.edit');
 
   // A heading with room next to it: what stands under it can still be read.
   await click(page, page.locator('main h1'));
   await typed(page).waitFor();
   await tool(page, 'See variations').waitFor();
-  let text = await box(typed(page));
+  let text = await rect(typed(page));
   let card = await until(async () => {
-    const now = await box(sheet);
+    const now = await rect(sheet);
     return now.width > 0 && now.left >= text.right ? now : null;
   }, 'the card to be beside the heading');
   assert.ok(card.top < text.bottom && card.bottom > text.top, 'the card is level with the heading');
@@ -1107,9 +1124,9 @@ test('a card goes beside a text that fills its line, under one that does not, an
   await click(page, page.locator('a[href="#docs"]'));
   await typed(page).waitFor();
   await tool(page, 'See variations').waitFor();
-  text = await box(typed(page));
+  text = await rect(typed(page));
   card = await until(async () => {
-    const now = await box(sheet);
+    const now = await rect(sheet);
     return now.width > 0 ? now : null;
   }, 'the card for the sentence');
   assert.ok(card.top >= text.bottom || card.bottom <= text.top, 'the card is under or over the sentence, not on it');
@@ -1118,13 +1135,13 @@ test('a card goes beside a text that fills its line, under one that does not, an
   // The page's content as a whole is taller than the window: there is no room around it.
   await switchOn(page, 'note');
   await page.evaluate(() => window.scrollTo(0, 300));
-  const main = await box(page.locator('main'));
+  const main = await rect(page.locator('main'));
   assert.ok(main.height > 900, 'the demo page is taller than the window');
   // Its left padding, where no text is.
   await page.mouse.click(main.left + 4, 450);
   await noteField(page).waitFor();
   const note = await until(async () => {
-    const now = await box(ui(page, '.sheet.note'));
+    const now = await rect(ui(page, '.sheet.note'));
     return now.width > 0 ? now : null;
   }, 'the note card');
   assert.ok(note.top >= 0 && note.bottom <= 900 && note.left >= 0 && note.right <= 1280, `the note card is in the window: ${JSON.stringify(note)}`);
@@ -1134,14 +1151,12 @@ test('a card goes beside a text that fills its line, under one that does not, an
 
 test("a card low in the window keeps clear of the agent's card, in each of its three places", { skip, timeout: TIMEOUT * 2 }, async () => {
   const page = await open();
-  const box = (locator) => locator.evaluate((element) => element.getBoundingClientRect().toJSON());
-  const apart = (one, other) => one.bottom <= other.top || one.top >= other.bottom || one.right <= other.left || one.left >= other.right;
   /** Where a part is once it has stopped moving. */
   const still = (locator, what) =>
     until(async () => {
-      const one = await box(locator);
+      const one = await rect(locator);
       await page.waitForTimeout(150);
-      const two = await box(locator);
+      const two = await rect(locator);
       return two.width > 0 && JSON.stringify(one) === JSON.stringify(two) ? two : null;
     }, what);
   const hints = page.locator('.stat-hint');
@@ -1157,7 +1172,7 @@ test("a card low in the window keeps clear of the agent's card, in each of its t
   ];
   for (const { spot, text, under, note } of cases) {
     const what = `${note ? 'the note box' : 'the card'} of ${await text.textContent()}, with the agent's card in its ${spot} place`;
-    await page.evaluate((at) => (at === 'right' ? localStorage.removeItem('lastword:card') : localStorage.setItem('lastword:card', at)), spot);
+    await placeCard(page, spot);
     await page.reload();
     await switchOn(page, note ? 'note' : 'edit');
     const dock = await still(ui(page, '.dock'), `the agent's card in its ${spot} place`);
@@ -1234,23 +1249,6 @@ async function staged(page) {
 }
 const tell = (page, state) => page.evaluate((one) => window.__tell(one), state);
 
-/** What the head of the agent's card cuts: any text in it that is wider than its box, and anything pushed out of it. */
-const cutInHead = (page) =>
-  ui(page, '.dock > .head').evaluate((head) => {
-    const cut = [];
-    if (head.scrollWidth > head.clientWidth) cut.push(`the head (${head.scrollWidth} > ${head.clientWidth})`);
-    for (const element of head.querySelectorAll('*')) {
-      if (!element.getClientRects().length || !element.textContent.trim()) continue;
-      if (element.scrollWidth > element.clientWidth) cut.push(`${element.textContent} (${element.scrollWidth} > ${element.clientWidth})`);
-    }
-    const box = head.getBoundingClientRect();
-    for (const element of head.children) {
-      const at = element.getBoundingClientRect();
-      if (at.width && (at.left < box.left - 0.5 || at.right > box.right + 0.5)) cut.push(`${element.className} out of the head`);
-    }
-    return cut;
-  });
-
 test("the head of the agent's card cuts no word, in any state, in each of its places and as narrow as a phone", { skip, timeout: TIMEOUT * 2 }, async () => {
   const page = await open('', 'off');
   await staged(page);
@@ -1306,7 +1304,7 @@ test("the head of the agent's card cuts no word, in any state, in each of its pl
   for (const [width, spots] of [[1280, ['left', 'middle', 'right']], [375, ['right']]]) {
     await page.setViewportSize({ width, height: 800 });
     for (const spot of spots) {
-      await page.evaluate((at) => (at === 'right' ? localStorage.removeItem('lastword:card') : localStorage.setItem('lastword:card', at)), spot);
+      await placeCard(page, spot);
       await page.reload();
       await ui(page, `.dock[data-at="${spot}"] .head .changes`).waitFor();
       for (const [name, state] of Object.entries(states)) {
@@ -1353,12 +1351,11 @@ test('in a narrow window the tools move out of the way of the text that is being
   const page = await open();
   await page.setViewportSize({ width: 820, height: 620 });
   const rail = ui(page, '.rail');
-  const box = (locator) => locator.evaluate((element) => element.getBoundingClientRect().toJSON());
   // On the right edge, half way between the top of the window and the agent's card, once they have followed it to its new size.
   // They glide there: a place on the way, a pixel or two short of it, is not where they are.
   const home = await until(async () => {
     const now = await rail.evaluate((element) => (element.getAnimations().length ? null : element.getBoundingClientRect().toJSON()));
-    const card = await box(ui(page, '.dock'));
+    const card = await rect(ui(page, '.dock'));
     return now && now.right > 820 - 20 && Math.abs(now.top - Math.round((card.top - 8 - now.height) / 2)) < 1.5 ? now : null;
   }, 'the tools to be half way down to the card in the narrow window');
   // Scrolled so that the heading lies where the tools are.
@@ -1370,19 +1367,18 @@ test('in a narrow window the tools move out of the way of the text that is being
   });
   await page.mouse.click(x, y);
   await typed(page).waitFor();
-  const text = await box(typed(page));
+  const text = await rect(typed(page));
   assert.ok(text.right > home.left && text.bottom > home.top && text.top < home.bottom, 'the heading reaches under where the tools were');
   // Aside from the text, and from the card that belongs to it, which lies at the same edge here.
-  const apart = (one, other) => one.bottom <= other.top || one.top >= other.bottom || one.right <= other.left || one.left >= other.right;
   const moved = await until(async () => {
-    const now = await box(rail);
-    const card = await box(ui(page, '.sheet.edit'));
+    const now = await rect(rail);
+    const card = await rect(ui(page, '.sheet.edit'));
     return card.width > 0 && apart(now, text) && apart(now, card) ? now : null;
   }, 'the tools to step aside');
   assert.ok(moved.top >= 0 && moved.bottom <= 620);
   // Done with the text, they go back.
   await page.keyboard.press('Escape');
-  await until(async () => Math.abs((await box(rail)).top - home.top) < 1, 'the tools to go back');
+  await until(async () => Math.abs((await rect(rail)).top - home.top) < 1, 'the tools to go back');
   await tidy(page);
 });
 
@@ -1393,9 +1389,7 @@ test('a button that is held down while the page changes still gets its click', {
 
   await click(page, page.locator('.features h2'));
   await typed(page).waitFor();
-  const { x, y } = await point(tool(page, 'What should change'));
-  await page.mouse.move(x, y);
-  await page.mouse.down();
+  await holdDown(page, tool(page, 'What should change'));
   // Anything that changes what the editor shows makes it draw again: here, an edit that goes away.
   // It waits for the button to be let go, and the button gets its click.
   await api(`/api/edits/${first.id}`, { method: 'DELETE' });
@@ -1538,7 +1532,7 @@ test('when the agent cannot make a change, the marker says so and the change can
     await ui(page, '.popover .meta .error').waitFor();
     assert.match(await ui(page, '.popover .meta .error').textContent(), /Claude Code stopped before it was done: Invalid API key/);
     plan({ mode: 'apply' });
-    await click(page, ui(page, '.popover .btn:has-text("Send again")'));
+    await click(page, cardButton(page, 'Send again'));
     await until(async () => (await edits())[0].status === 'landed', 'the edit to land the second time');
     assert.match(read(source), /<h1>Invoices that send themselves<\/h1>/);
   } finally {

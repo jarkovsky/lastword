@@ -1,5 +1,7 @@
 import type { ClientConfig, Edit, HubState, Look, OpenResult, ResolveQuery, Resolution, VariationRequest } from '../shared/protocol.js';
 
+const editPath = (id: string): string => `/api/edits/${encodeURIComponent(id)}`;
+
 /** The page's connection to the hub. */
 export class HubClient {
   constructor(private readonly config: ClientConfig) {}
@@ -27,17 +29,17 @@ export class HubClient {
   }
 
   deleteEdit(id: string): Promise<unknown> {
-    return this.call('DELETE', `/api/edits/${encodeURIComponent(id)}`);
+    return this.call('DELETE', editPath(id));
   }
 
   /** Keeps how a note's element looked when the note was sent. */
   saveLook(id: string, look: Look): Promise<unknown> {
-    return this.call('PUT', `/api/edits/${encodeURIComponent(id)}/look`, look);
+    return this.call('PUT', `${editPath(id)}/look`, look);
   }
 
   /** How a note's element looked when the note was sent, when that was kept. */
   look(id: string): Promise<Look | null> {
-    return this.call<{ look: Look | null }>('GET', `/api/edits/${encodeURIComponent(id)}/look`).then(
+    return this.call<{ look: Look | null }>('GET', `${editPath(id)}/look`).then(
       (answer) => answer.look,
       () => null,
     );
@@ -51,6 +53,7 @@ export class HubClient {
     return this.call('POST', '/api/observe', { id, shows, unchanged });
   }
 
+  /** Asks for what an edit replaced to be put back, as a new edit named `newId` that is sent at once. */
   revert(id: string, newId: string): Promise<Edit> {
     return this.call('POST', '/api/revert', { id, newId });
   }

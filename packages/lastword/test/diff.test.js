@@ -4,6 +4,8 @@ import { wordDiff } from '../dist/client/diff.js';
 
 /** A wording as text, with what changed in brackets and a gap as an ellipsis. */
 const shown = (pieces) => pieces.map((piece) => (piece.kind === 'changed' ? `[${piece.text}]` : piece.text)).join('');
+/** `count` words that say where they are: w1 w2 w3, from `from` on. */
+const words = (from, count) => Array.from({ length: count }, (_, k) => `w${from + k}`).join(' ');
 
 test('one changed word is marked in both wordings, and the rest of the sentence is left as it is', () => {
   const { before, after } = wordDiff('Send your invoices in seconds.', 'Send your invoices in minutes.');
@@ -59,7 +61,6 @@ test('the same wording twice, and an empty one, are not marked', () => {
 });
 
 test('a long text keeps a few words on each side of a change and leaves out the rest of what stayed the same', () => {
-  const words = (from, count) => Array.from({ length: count }, (_, k) => `w${from + k}`).join(' ');
   const was = `${words(1, 30)} old ${words(31, 30)} gone ${words(61, 30)}`;
   const now = `${words(1, 30)} new ${words(31, 30)} here ${words(61, 30)}`;
   const { before, after } = wordDiff(was, now);
@@ -75,7 +76,6 @@ test('a long text keeps a few words on each side of a change and leaves out the 
 });
 
 test('words added in the middle of a long text keep their place between the two runs around them', () => {
-  const words = (from, count) => Array.from({ length: count }, (_, k) => `w${from + k}`).join(' ');
   const { before, after } = wordDiff(`${words(1, 40)} ${words(41, 40)}`, `${words(1, 40)} added ${words(41, 40)}`);
   assert.equal(shown(before), `… ${words(33, 8)} ${words(41, 8)} …`);
   assert.equal(shown(after), `… ${words(33, 8)} [added ]${words(41, 8)} …`);

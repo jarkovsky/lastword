@@ -4,7 +4,8 @@
 // the text changes in the files they name, and prints what it did in the same form.
 //
 // FAKE_CLAUDE_LOG   a file that gets one JSON line per run: its arguments and prompt
-// FAKE_CLAUDE_PLAN  a JSON file read at each run: { "mode": "apply" | "hang" | "fail", "delay": ms, "reply": "..." }
+// FAKE_CLAUDE_PLAN  a JSON file read at each run: { "mode": "apply" | "hang" | "fail", "delay": ms, "reply": "...",
+//                   "changes": [{ "file", "from", "to" }] }, where "changes" is what it replaces in the code for a note
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 

@@ -362,7 +362,6 @@ const paths: Record<string, string> = {
   lock: '<path d="M5.2 7.4V5.6a2.8 2.8 0 015.6 0v1.8M4 7.4h8v5.4H4z"/>',
   undo: '<path d="M5.4 3.6L2.6 6.4l2.8 2.8M3 6.4h6.2a3.4 3.4 0 010 6.8H7"/>',
   alert: '<path d="M8 4.4v4.4M8 11.4v.2"/>',
-  up: '<path d="M4 10l4-4 4 4"/>',
   down: '<path d="M4 6l4 4 4-4"/>',
   left: '<path d="M10 4L6 8l4 4"/>',
   right: '<path d="M6 4l4 4-4 4"/>',
@@ -375,6 +374,6 @@ const paths: Record<string, string> = {
   clock: '<circle cx="8" cy="8" r="5.4"/><path d="M8 5.2V8l1.9 1.4"/>',
 };
 
-export function icon(name: keyof typeof paths | string): string {
+export function icon(name: string): string {
   return `<svg viewBox="0 0 16 16" aria-hidden="true">${paths[name] ?? ''}</svg>`;
 }

@@ -19,6 +19,9 @@ interface Char {
   width: number;
 }
 
+/** The files read as Markdown rather than as code. */
+export const MARKDOWN_FILE = /\.(mdx?|markdown)$/;
+
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
 const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;

@@ -56,7 +56,8 @@ export interface FileAnalysis {
 /** Attributes whose values are never copy. */
 export const NON_COPY_ATTRIBUTES = /^(class|className|id|href|src|srcSet|key|type|name|htmlFor|for|style|rel|target|role|method|action|lang|dir|viewBox|d|fill|stroke|xmlns|width|height|data-.*|on[A-Z].*)$/;
 
-function rangeOf(node: Node, file: string): SourceRange {
+/** Where a node is written in a file. */
+export function rangeOf(node: Node, file: string): SourceRange {
   return {
     file,
     start: node.start,
@@ -159,7 +160,11 @@ export function analyzeSource(code: string, file: string): FileAnalysis | null {
   return analysis;
 }
 
-/** Returns the text of a string literal or a template literal without holes, or null for anything else. */
+/**
+ * Returns the text of a string literal or a template literal without holes, or null for anything else.
+ * Unlike `stringValue`, a template whose escapes make no text is taken as it is written: it can be found,
+ * and `write.ts` then declines to write it.
+ */
 function fixedString(node: Node): string | null {
   if (node.type === 'StringLiteral') return node.value as string;
   if (node.type === 'TemplateLiteral' && (node.quasis as Node[]).length === 1) {

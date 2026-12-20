@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, click, clickMarker, markers, noteField, pinNote, retype, switchOn, tool, typed, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, markers, noteField, pinNote, retype, switchOn, tool, typed, ui, until } from './support.js';
 
 /**
  * The editor as a person meets it in their own app, in a real browser with a real
@@ -36,6 +36,24 @@ const status = (page) => ui(page, '.dock .changes .count').textContent();
 /** Waits until the editor is in sight, or all of it but its button is gone. */
 const untilShown = (page, yes) =>
   until(async () => (await inSight(page, '.rail')) === yes && (await inSight(page, '.dock')) === yes && (await inSight(page, '.launcher')) === !yes, `the editor to be ${yes ? 'in sight' : 'hidden'}`);
+/** Where a part of the editor is once it has stopped moving, and `check` holds for that place. */
+const settled = (page, selector, check, what) =>
+  until(async () => {
+    const one = await ui(page, selector).boundingBox();
+    await page.waitForTimeout(150);
+    const two = await ui(page, selector).boundingBox();
+    return one && two && one.x === two.x && one.y === two.y && check(two) ? two : null;
+  }, what);
+/** The middle of a box. */
+const middle = (at) => ({ x: at.x + at.width / 2, y: at.y + at.height / 2 });
+/** Drags with the real mouse, by way of the point half way. */
+const drag = async (page, from, to) => {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 6 });
+  await page.mouse.move(to.x, to.y, { steps: 6 });
+  await page.mouse.up();
+};
 
 test('the editor waits behind one small button, and comes and goes with a click or a key', { skip, timeout: TIMEOUT }, async () => {
   const page = await open('', 'off', { hidden: true });
@@ -254,7 +272,7 @@ test('a retyped text is written into the code at once, with no agent, and its ma
   await click(page, ui(page, '.dock .row').first());
   await ui(page, '.popover .item').waitFor();
   assert.match(await ui(page, '.popover .item .state').textContent(), /Written straight into the code/);
-  await click(page, ui(page, '.popover .btn:has-text("Revert")'));
+  await click(page, cardButton(page, 'Revert'));
   await until(() => read(app).includes(`<h1>${HEADING}</h1>`), 'the old heading to be back in the file');
   await until(async () => (await page.locator('main h1').textContent()) === HEADING, 'the page to show the old heading');
   assert.equal(read(app), vite.original[app]);
@@ -331,7 +349,7 @@ test('a text whose place is not certain goes to the agent, and its card and the 
     await clickMarker(page, title, 'A text change');
     // Before it is sent, the page already knows where the words are written.
     assert.match(await ui(page, '.popover .item .meta').textContent(), /These words are written in 2 places/);
-    await click(page, ui(page, '.popover .btn:has-text("Send")'));
+    await click(page, cardButton(page, 'Send'));
     await until(async () => (await edits())[0].status === 'working', 'the agent to take it');
     assert.match(read(data), /title: 'Seamless invoicing'/, 'nothing was written');
     const why = 'these words are written in more than one place';
@@ -512,29 +530,13 @@ test('the tools are dragged to where they are wanted, at either side edge, and s
   const page = await open('', 'off');
   const box = (selector) => ui(page, selector).boundingBox();
   const { width } = page.viewportSize();
-  const middle = (at) => ({ x: at.x + at.width / 2, y: at.y + at.height / 2 });
-  /** Where the tools are once they have stopped moving. */
-  const settled = (check, what) =>
-    until(async () => {
-      const one = await box('.rail');
-      await page.waitForTimeout(150);
-      const two = await box('.rail');
-      return one.x === two.x && one.y === two.y && check(two) ? two : null;
-    }, what);
-  const drag = async (from, to) => {
-    await page.mouse.move(from.x, from.y);
-    await page.mouse.down();
-    await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 6 });
-    await page.mouse.move(to.x, to.y, { steps: 6 });
-    await page.mouse.up();
-  };
   const mode = () => ui(page, '.rail .tool.on').getAttribute('data-mode');
-  const start = await settled((at) => at.x > width - 80, 'the tools to be at the right edge');
+  const start = await settled(page, '.rail', (at) => at.x > width - 80, 'the tools to be at the right edge');
 
   // By their grip, to the left edge and higher up.
   const grip = await box('.rail .grip');
-  await drag(middle(grip), { x: 150, y: 200 });
-  const left = await settled((at) => at.x < 40, 'the tools to settle at the left edge');
+  await drag(page, middle(grip), { x: 150, y: 200 });
+  const left = await settled(page, '.rail', (at) => at.x < 40, 'the tools to settle at the left edge');
   assert.ok(Math.abs(left.y + grip.height / 2 - 200) < 12, `as far down as they were dropped, not at ${left.y}`);
   assert.equal(await mode(), 'off', 'the drag pressed no tool');
   // The name of a tool shows on the side that has room for it.
@@ -545,8 +547,8 @@ test('the tools are dragged to where they are wanted, at either side edge, and s
   await ui(page, '.rail .tool.on[data-mode="edit"]').waitFor();
 
   // A drag may start on a tool: it moves them all and presses nothing. Dropped over the agent's card, they stay above it.
-  await drag(middle(await box('.rail .tool[data-mode="note"]')), { x: width - 100, y: 860 });
-  const right = await settled((at) => at.x > width - 80, 'the tools to settle at the right edge');
+  await drag(page, middle(await box('.rail .tool[data-mode="note"]')), { x: width - 100, y: 860 });
+  const right = await settled(page, '.rail', (at) => at.x > width - 80, 'the tools to settle at the right edge');
   const card = await box('.dock');
   assert.ok(right.y + right.height <= card.y, 'they do not lie over the card');
   assert.ok(right.y > start.y, 'they are lower than where they started');
@@ -555,11 +557,11 @@ test('the tools are dragged to where they are wanted, at either side edge, and s
   // Where they were put is remembered.
   await page.reload();
   await ui(page, '.rail').waitFor();
-  await settled((at) => Math.abs(at.x - right.x) < 1 && Math.abs(at.y - right.y) < 2, 'the tools to be where they were left');
+  await settled(page, '.rail', (at) => Math.abs(at.x - right.x) < 1 && Math.abs(at.y - right.y) < 2, 'the tools to be where they were left');
 
   // A double click on the grip puts them back where they start.
   await click(page, ui(page, '.rail .grip'), 0.5, 0.5, 2);
-  await settled((at) => Math.abs(at.x - start.x) < 1 && Math.abs(at.y - start.y) < 2, 'the tools to go back');
+  await settled(page, '.rail', (at) => Math.abs(at.x - start.x) < 1 && Math.abs(at.y - start.y) < 2, 'the tools to go back');
   assert.equal(await page.evaluate(() => localStorage.getItem('lastword:tools')), null);
   await tidy(page);
 });
@@ -570,29 +572,13 @@ test("the agent's card is dragged by its head to a corner or the middle of the b
   const { width, height } = page.viewportSize();
   // The middle of the window, without a scroll bar if it has one.
   const half = (await page.evaluate(() => document.documentElement.clientWidth)) / 2;
-  const middle = (at) => ({ x: at.x + at.width / 2, y: at.y + at.height / 2 });
-  /** Where a part is once it has stopped moving. */
-  const settled = (selector, check, what) =>
-    until(async () => {
-      const one = await box(selector);
-      await page.waitForTimeout(150);
-      const two = await box(selector);
-      return one && two && one.x === two.x && one.y === two.y && check(two) ? two : null;
-    }, what);
-  const drag = async (from, to) => {
-    await page.mouse.move(from.x, from.y);
-    await page.mouse.down();
-    await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 6 });
-    await page.mouse.move(to.x, to.y, { steps: 6 });
-    await page.mouse.up();
-  };
   /** The part of the card's head between its buttons. */
   const head = async () => middle(await box('.dock > .head .grow'));
   const kept = () => page.evaluate(() => localStorage.getItem('lastword:card'));
-  const right = await settled('.dock', (at) => at.x + at.width > width - 20, 'the card in the right corner');
+  const right = await settled(page, '.dock', (at) => at.x + at.width > width - 20, 'the card in the right corner');
   const bottom = right.y + right.height;
   // The tools start over it.
-  const over = await settled('.rail', (at) => at.y + at.height <= right.y, 'the tools over the card');
+  const over = await settled(page, '.rail', (at) => at.y + at.height <= right.y, 'the tools over the card');
 
   // A press on the head that stays put is the click it was.
   await click(page, ui(page, '.dock .changes'));
@@ -601,8 +587,8 @@ test("the agent's card is dragged by its head to a corner or the middle of the b
   await ui(page, '.dock.open').waitFor({ state: 'detached' });
 
   // Let go to the left and a little above the edge, it settles in the left corner, on the bottom edge.
-  await drag(await head(), { x: 320, y: 700 });
-  const left = await settled('.dock', (at) => at.x < 20, 'the card in the left corner');
+  await drag(page, await head(), { x: 320, y: 700 });
+  const left = await settled(page, '.dock', (at) => at.x < 20, 'the card in the left corner');
   assert.ok(Math.abs(left.y + left.height - bottom) < 1, `on the bottom edge, not at ${left.y}`);
   assert.equal(await kept(), 'left');
   assert.equal(await ui(page, '.dock.open').count(), 0, 'the drag pressed nothing on the card');
@@ -613,17 +599,17 @@ test("the agent's card is dragged by its head to a corner or the middle of the b
   await ui(page, '.dock.open').waitFor({ state: 'detached' });
 
   // The tools on the right take the room the card left: half way down the window, and the corner is theirs.
-  await settled('.rail', (at) => Math.abs(at.y - Math.round((height - 8 - at.height) / 2)) < 2 && at.y > over.y, 'the tools half way down the window');
-  await drag(middle(await box('.rail .grip')), { x: width - 30, y: height - 20 });
-  await settled('.rail', (at) => at.x > width - 80 && at.y + at.height > right.y + 40, 'the tools low in the right corner');
+  await settled(page, '.rail', (at) => Math.abs(at.y - Math.round((height - 8 - at.height) / 2)) < 2 && at.y > over.y, 'the tools half way down the window');
+  await drag(page, middle(await box('.rail .grip')), { x: width - 30, y: height - 20 });
+  await settled(page, '.rail', (at) => at.x > width - 80 && at.y + at.height > right.y + 40, 'the tools low in the right corner');
   // At the left edge they keep above the card, which is there now.
-  await drag(middle(await box('.rail .grip')), { x: 30, y: height - 20 });
-  await settled('.rail', (at) => at.x < 40 && at.y + at.height <= left.y, 'the tools above the card at the left edge');
+  await drag(page, middle(await box('.rail .grip')), { x: 30, y: height - 20 });
+  await settled(page, '.rail', (at) => at.x < 40 && at.y + at.height <= left.y, 'the tools above the card at the left edge');
   await click(page, ui(page, '.rail .grip'), 0.5, 0.5, 2);
 
   // To the middle, from a button of the head: the drag presses nothing.
-  await drag(middle(await box('.dock .changes')), { x: half - 40, y: bottom - 20 });
-  const centre = await settled('.dock', (at) => Math.abs(at.x + at.width / 2 - half) < 2, 'the card in the middle');
+  await drag(page, middle(await box('.dock .changes')), { x: half - 40, y: bottom - 20 });
+  const centre = await settled(page, '.dock', (at) => Math.abs(at.x + at.width / 2 - half) < 2, 'the card in the middle');
   assert.ok(Math.abs(centre.y + centre.height - bottom) < 1);
   assert.equal(await kept(), 'middle');
   assert.equal(await ui(page, '.dock.open').count(), 0, 'the drag did not open the list');
@@ -631,7 +617,7 @@ test("the agent's card is dragged by its head to a corner or the middle of the b
   // It is there after a reload, and its button is where it is: hiding and calling it moves nothing across the window.
   await page.reload();
   await ui(page, '.rail').waitFor();
-  await settled('.dock', (at) => Math.abs(at.x - centre.x) < 1, 'the card in the middle after a reload');
+  await settled(page, '.dock', (at) => Math.abs(at.x - centre.x) < 1, 'the card in the middle after a reload');
   // What the editor says in passing is shown in the middle too: over the card, not on it.
   await switchOn(page, 'edit');
   await click(page, page.locator('main h1'));
@@ -645,15 +631,15 @@ test("the agent's card is dragged by its head to a corner or the middle of the b
   assert.ok(toast.y + toast.height <= centre.y, 'the message is over the card');
   await page.keyboard.press('Escape');
   await click(page, ui(page, '.dock .tool.hide'));
-  const button = await settled('.launcher', (at) => at.width > 0, 'the button');
+  const button = await settled(page, '.launcher', (at) => at.width > 0, 'the button');
   assert.ok(Math.abs(button.x + button.width / 2 - half) < 2, `the button is in the middle, not at ${button.x}`);
   assert.ok(button.y + button.height > height - 20, 'on the bottom edge');
   await click(page, ui(page, '.launcher'));
-  await settled('.dock', (at) => Math.abs(at.x - centre.x) < 1, 'the card back in the middle');
+  await settled(page, '.dock', (at) => Math.abs(at.x - centre.x) < 1, 'the card back in the middle');
 
   // Dropped near the right corner, it is back where it starts, which is not kept.
-  await drag(await head(), { x: width - 150, y: bottom - 20 });
-  await settled('.dock', (at) => Math.abs(at.x - right.x) < 1, 'the card back in the right corner');
+  await drag(page, await head(), { x: width - 150, y: bottom - 20 });
+  await settled(page, '.dock', (at) => Math.abs(at.x - right.x) < 1, 'the card back in the right corner');
   assert.equal(await kept(), null);
   await tidy(page);
 });

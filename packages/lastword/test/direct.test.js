@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import { linkedPackages } from '../dist/core/project.js';
 import { hubArguments } from '../dist/hub/ensure.js';
 import { startHub } from '../dist/hub/server.js';
+import { BEFORE_AFTER, folder, linkPackage, stampOf, talkTo, writeFiles } from './support.js';
 
 /**
  * A hub that may write a retyped text into its file by itself. No agent runs here:
@@ -53,13 +53,8 @@ const call = async (method, path, body) => {
 const read = (file) => readFileSync(join(root, file), 'utf8');
 const state = async (id) => (await call('GET', '/api/state')).edits.find((edit) => edit.id === id);
 
-/** The stamp of the element that opens with `opening` in a file: where its `<` is. */
-const stamp = (file, opening) => {
-  const at = read(file).indexOf(opening);
-  assert.notEqual(at, -1, `${opening} is in ${file}`);
-  const lines = read(file).slice(0, at).split('\n');
-  return `${file}:${lines.length}:${lines[lines.length - 1].length + 1}`;
-};
+/** The stamp of the element that opens with `opening` in a file. */
+const stamp = (file, opening) => stampOf(read(file), file, opening);
 
 let made = 0;
 const edit = (before, after, target, more = {}) => ({
@@ -81,7 +76,7 @@ const send = async (...edits) => {
 };
 
 before(async () => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'lw-direct-')));
+  root = folder('direct');
   mkdirSync(join(root, 'src'));
   mkdirSync(join(root, 'content'));
   hub = await startHub(root, { direct: true });
@@ -89,7 +84,7 @@ before(async () => {
 });
 
 beforeEach(async () => {
-  for (const [file, content] of Object.entries(FILES)) writeFileSync(join(root, file), content);
+  writeFiles(root, FILES);
   for (const one of (await call('GET', '/api/state')).edits) await call('DELETE', `/api/edits/${one.id}`);
 });
 
@@ -196,14 +191,10 @@ test('a text that goes to the agent carries why, and the activity says it in pla
 });
 
 test('a hub that writes nothing itself says so on each text, and leaves the activity alone', async () => {
-  const quiet = realpathSync(mkdtempSync(join(tmpdir(), 'lw-quiet-')));
-  mkdirSync(join(quiet, 'src'));
-  writeFileSync(join(quiet, 'src/App.tsx'), FILES['src/App.tsx']);
+  const quiet = writeFiles(folder('quiet'), { 'src/App.tsx': FILES['src/App.tsx'] });
   const other = await startHub(quiet);
   try {
-    const headers = { 'x-lastword-token': other.token, 'content-type': 'application/json' };
-    const talk = (method, path, body) =>
-      fetch(`http://127.0.0.1:${other.port}${path}`, { method, headers, body: body && JSON.stringify(body) }).then((response) => response.json());
+    const talk = talkTo(other);
     await talk('POST', '/api/edits', edit('Old heading', 'New heading', { tag: 'h1' }, { id: 'q1' }));
     await talk('POST', '/api/send', {});
     const seen = await talk('GET', '/api/state');
@@ -265,7 +256,7 @@ test('reverting puts the old text back in the file, to the letter', async () => 
 });
 
 test('a file that is reached through a link is not written, nor is one that does not parse', async () => {
-  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'lw-outside-')));
+  const outside = folder('outside');
   writeFileSync(join(outside, 'Linked.tsx'), 'export const Linked = () => <h4>Linked words</h4>;\n');
   symlinkSync(join(outside, 'Linked.tsx'), join(root, 'src/Linked.tsx'));
   const linked = edit('Linked words', 'Changed', { tag: 'h4' });
@@ -280,15 +271,12 @@ test('a file that is reached through a link is not written, nor is one that does
 });
 
 test('a hub that was not allowed to write leaves every change to an agent', async () => {
-  const quiet = realpathSync(mkdtempSync(join(tmpdir(), 'lw-direct-off-')));
-  mkdirSync(join(quiet, 'src'));
-  writeFileSync(join(quiet, 'src/App.tsx'), 'export const App = () => <h1>Old heading</h1>;\n');
+  const quiet = writeFiles(folder('direct-off'), { 'src/App.tsx': 'export const App = () => <h1>Old heading</h1>;\n' });
   const other = await startHub(quiet);
   try {
-    const headers = { 'x-lastword-token': other.token, 'content-type': 'application/json' };
-    const post = (path, body) => fetch(`http://127.0.0.1:${other.port}${path}`, { method: 'POST', headers, body: JSON.stringify(body) }).then((response) => response.json());
-    await post('/api/edits', edit('Old heading', 'New heading', { parent: 'src/App.tsx:1:26', tag: 'h1' }, { id: 'q1' }));
-    const answer = await post('/api/send', {});
+    const talk = talkTo(other);
+    await talk('POST', '/api/edits', edit('Old heading', 'New heading', { parent: 'src/App.tsx:1:26', tag: 'h1' }, { id: 'q1' }));
+    const answer = await talk('POST', '/api/send', {});
     assert.deepEqual([answer.sent, answer.handed], [1, 1]);
     assert.ok(readFileSync(join(quiet, 'src/App.tsx'), 'utf8').includes('Old heading'));
   } finally {
@@ -297,37 +285,31 @@ test('a hub that was not allowed to write leaves every change to an agent', asyn
 });
 
 test('words that a shared package of a monorepo holds as well are not a certain place', async () => {
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'lw-monorepo-')));
-  const put = (file, content) => {
-    mkdirSync(dirname(join(repo, file)), { recursive: true });
-    writeFileSync(join(repo, file), typeof content === 'string' ? content : JSON.stringify(content));
-  };
-  const got = (file) => readFileSync(join(repo, file), 'utf8');
-  /** What a package manager does for a package of the monorepo: a link in node_modules, not a copy. */
-  const link = (name, folder) => {
-    mkdirSync(dirname(join(repo, 'node_modules', name)), { recursive: true });
-    symlinkSync(join(repo, folder), join(repo, 'node_modules', name));
-  };
-  put('package.json', { private: true, workspaces: ['apps/*', 'packages/*'] });
-  // The app's page shows a menu from the shared package. The app holds two of the menu's words once, for other things.
-  put('apps/site/package.json', { name: 'site', dependencies: { '@acme/ui': '*', 'some-ui': '^1.0.0' } });
-  put('apps/site/src/Page.tsx', 'import { titles } from "./titles";\nexport const Page = () => <Menu title={titles.columns} />;\n');
-  put('apps/site/src/titles.ts', "export const titles = { columns: 'Columns' };\n");
-  put('apps/site/src/Sync.tsx', 'export const Sync = () => <p><button>Hide</button><button>Close</button></p>;\n');
-  put('packages/ui/package.json', { name: '@acme/ui', dependencies: { '@acme/icons': '*' } });
-  put('packages/ui/src/Menu.tsx', 'export const Menu = ({ title }) => <div><b>{title}</b><span>Hide</span><Cross /></div>;\n');
-  put('packages/icons/package.json', { name: '@acme/icons' });
-  put('packages/icons/src/Cross.tsx', 'export const Cross = () => <i>Close</i>;\n');
-  link('@acme/ui', 'packages/ui');
-  link('@acme/icons', 'packages/icons');
+  const repo = writeFiles(folder('monorepo'), {
+    'package.json': { private: true, workspaces: ['apps/*', 'packages/*'] },
+    // The app's page shows a menu from the shared package. The app holds two of the menu's words once, for other things.
+    'apps/site/package.json': { name: 'site', dependencies: { '@acme/ui': '*', 'some-ui': '^1.0.0' } },
+    'apps/site/src/Page.tsx': 'import { titles } from "./titles";\nexport const Page = () => <Menu title={titles.columns} />;\n',
+    'apps/site/src/titles.ts': "export const titles = { columns: 'Columns' };\n",
+    'apps/site/src/Sync.tsx': 'export const Sync = () => <p><button>Hide</button><button>Close</button></p>;\n',
+    'packages/ui/package.json': { name: '@acme/ui', dependencies: { '@acme/icons': '*' } },
+    'packages/ui/src/Menu.tsx': 'export const Menu = ({ title }) => <div><b>{title}</b><span>Hide</span><Cross /></div>;\n',
+    'packages/icons/package.json': { name: '@acme/icons' },
+    'packages/icons/src/Cross.tsx': 'export const Cross = () => <i>Close</i>;\n',
+  });
+  linkPackage(repo, '@acme/ui', 'packages/ui');
+  linkPackage(repo, '@acme/icons', 'packages/icons');
   // "Columns" stands in places a page of this app cannot get it from: a test of the shared package,
   // an app beside this one, a package that is installed and not linked, and a copy of the repository.
-  put('packages/ui/src/Menu.test.tsx', "test('shows it', () => expect(find('Columns')).toBeTruthy());\n");
-  put('apps/docs/package.json', { name: 'docs' });
-  put('apps/docs/src/Page.tsx', 'export const Page = () => <h1>Columns</h1>;\n');
-  put('node_modules/some-ui/package.json', { name: 'some-ui' });
-  put('node_modules/some-ui/index.js', "export const label = 'Columns';\n");
-  put('.worktrees/copy/apps/site/src/titles.ts', "export const titles = { columns: 'Columns' };\n");
+  writeFiles(repo, {
+    'packages/ui/src/Menu.test.tsx': "test('shows it', () => expect(find('Columns')).toBeTruthy());\n",
+    'apps/docs/package.json': { name: 'docs' },
+    'apps/docs/src/Page.tsx': 'export const Page = () => <h1>Columns</h1>;\n',
+    'node_modules/some-ui/package.json': { name: 'some-ui' },
+    'node_modules/some-ui/index.js': "export const label = 'Columns';\n",
+    '.worktrees/copy/apps/site/src/titles.ts': "export const titles = { columns: 'Columns' };\n",
+  });
+  const got = (file) => readFileSync(join(repo, file), 'utf8');
 
   const site = join(repo, 'apps/site');
   assert.deepEqual(linkedPackages(site).sort(), [join(repo, 'packages/icons'), join(repo, 'packages/ui')]);
@@ -335,9 +317,9 @@ test('words that a shared package of a monorepo holds as well are not a certain 
 
   const other = await startHub(site, { direct: true });
   try {
-    const headers = { 'x-lastword-token': other.token, 'content-type': 'application/json' };
-    const post = (path, body) => fetch(`http://127.0.0.1:${other.port}${path}`, { method: 'POST', headers, body: JSON.stringify(body) }).then((response) => response.json());
-    const now = async (id) => (await fetch(`http://127.0.0.1:${other.port}/api/state`, { headers }).then((response) => response.json())).edits.find((one) => one.id === id);
+    const talk = talkTo(other);
+    const post = (path, body) => talk('POST', path, body);
+    const now = async (id) => (await talk('GET', '/api/state')).edits.find((one) => one.id === id);
     const menu = { callers: ['src/Page.tsx:2:27'], tag: 'span' };
 
     // The menu's own file holds "Hide", and a package the menu uses holds "Close":
@@ -351,7 +333,7 @@ test('words that a shared package of a monorepo holds as well are not a certain 
     assert.deepEqual([(await now('m1')).status, (await now('m2')).status], ['sent', 'sent']);
     // The person is told why, in their words.
     assert.equal((await now('m1')).notWritten, 'a package the project uses holds the same words');
-    const told = (await fetch(`http://127.0.0.1:${other.port}/api/state`, { headers }).then((response) => response.json())).activity;
+    const told = (await talk('GET', '/api/state')).activity;
     assert.ok(told.some((line) => line.kind === 'handed' && line.text === '“Hide” goes to the agent: these words are also written in a package the app uses.'));
     assert.equal(got('apps/site/src/Sync.tsx'), 'export const Sync = () => <p><button>Hide</button><button>Close</button></p>;\n');
     assert.deepEqual([(await now('m3')).status, (await now('m3')).direct], ['landed', true]);
@@ -359,7 +341,7 @@ test('words that a shared package of a monorepo holds as well are not a certain 
     assert.equal(got('apps/docs/src/Page.tsx'), 'export const Page = () => <h1>Columns</h1>;\n');
 
     // Once the shared package no longer holds the words, the app's one place is the only one there is.
-    put('packages/ui/src/Menu.tsx', 'export const Menu = ({ title, hide }) => <div><b>{title}</b><span>{hide}</span><Cross /></div>;\n');
+    writeFiles(repo, { 'packages/ui/src/Menu.tsx': 'export const Menu = ({ title, hide }) => <div><b>{title}</b><span>{hide}</span><Cross /></div>;\n' });
     await post('/api/edits', edit('Hide', 'Conceal', menu, { id: 'm4' }));
     const again = await post('/api/send', { ids: ['m4'] });
     assert.deepEqual([again.sent, again.handed], [1, 0]);
@@ -374,73 +356,46 @@ test('words that a shared package of a monorepo holds as well are not a certain 
  * that holds the same sentences in an unrelated object. Returns a hub for the app.
  */
 async function rowsApp() {
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'lw-traced-')));
-  const put = (file, content) => {
-    mkdirSync(dirname(join(repo, file)), { recursive: true });
-    writeFileSync(join(repo, file), typeof content === 'string' ? content : JSON.stringify(content));
-  };
-  const link = (name, folder) => {
-    mkdirSync(dirname(join(repo, 'node_modules', name)), { recursive: true });
-    symlinkSync(join(repo, folder), join(repo, 'node_modules', name));
-  };
-  put('package.json', { private: true, workspaces: ['apps/*', 'packages/*'] });
-  put('apps/site/package.json', { name: 'site', dependencies: { '@acme/pricing': '*', '@acme/ui': '*' } });
-  put('apps/site/src/before-after.tsx', [
-    'export function BeforeAfter({ rows, afterLabel }) {',
-    '  return rows.map((row) => (',
-    '    <p key={row.after}>',
-    '      <span>',
-    '        <span className="sr-only">{afterLabel}: </span>',
-    '        {row.after}',
-    '      </span>',
-    '    </p>',
-    '  ));',
-    '}',
-    '',
-  ].join('\n'));
-  put('apps/site/src/home-page.tsx', [
-    "import { Panel } from '@acme/ui';",
-    "import { BeforeAfter } from './before-after';",
-    'const pains = [',
-    "  { before: 'Every month starts with the same manual exports.', after: 'Data that updates automatically.' },",
-    '];',
-    "const gains = [...more, { before: 'Nobody is sure the figures are right.', after: 'Numbers you can trust.' }];",
-    "const menu = [{ label: 'Settings' }];",
-    'function Shell({ menu, children }) {',
-    '  return <div><nav>{menu.map((item) => <a key={item.label}>{item.label}</a>)}</nav>{children}</div>;',
-    '}',
-    'export function HomePage() {',
-    '  return (',
-    '    <Shell menu={menu}>',
-    '      <BeforeAfter rows={pains} afterLabel="After" />',
-    '      <BeforeAfter rows={gains} afterLabel="After" />',
-    '      <Panel />',
-    '    </Shell>',
-    '  );',
-    '}',
-    '',
-  ].join('\n'));
-  put('packages/pricing/package.json', { name: '@acme/pricing' });
-  put('packages/pricing/src/plans.ts', "export const plans = { starter: { tagline: 'Data that updates automatically.', promise: 'Numbers you can trust.' } };\n");
-  // A shared panel with a heading of its own. Its package is not stamped, so the page names no element for it.
-  put('packages/ui/package.json', { name: '@acme/ui' });
-  put('packages/ui/src/Panel.tsx', 'export const Panel = () => <section><h2>Settings</h2></section>;\n');
-  link('@acme/pricing', 'packages/pricing');
-  link('@acme/ui', 'packages/ui');
+  const repo = writeFiles(folder('traced'), {
+    'package.json': { private: true, workspaces: ['apps/*', 'packages/*'] },
+    'apps/site/package.json': { name: 'site', dependencies: { '@acme/pricing': '*', '@acme/ui': '*' } },
+    'apps/site/src/before-after.tsx': BEFORE_AFTER,
+    'apps/site/src/home-page.tsx': [
+      "import { Panel } from '@acme/ui';",
+      "import { BeforeAfter } from './before-after';",
+      'const pains = [',
+      "  { before: 'Every month starts with the same manual exports.', after: 'Data that updates automatically.' },",
+      '];',
+      "const gains = [...more, { before: 'Nobody is sure the figures are right.', after: 'Numbers you can trust.' }];",
+      "const menu = [{ label: 'Settings' }];",
+      'function Shell({ menu, children }) {',
+      '  return <div><nav>{menu.map((item) => <a key={item.label}>{item.label}</a>)}</nav>{children}</div>;',
+      '}',
+      'export function HomePage() {',
+      '  return (',
+      '    <Shell menu={menu}>',
+      '      <BeforeAfter rows={pains} afterLabel="After" />',
+      '      <BeforeAfter rows={gains} afterLabel="After" />',
+      '      <Panel />',
+      '    </Shell>',
+      '  );',
+      '}',
+      '',
+    ].join('\n'),
+    'packages/pricing/package.json': { name: '@acme/pricing' },
+    'packages/pricing/src/plans.ts': "export const plans = { starter: { tagline: 'Data that updates automatically.', promise: 'Numbers you can trust.' } };\n",
+    // A shared panel with a heading of its own. Its package is not stamped, so the page names no element for it.
+    'packages/ui/package.json': { name: '@acme/ui' },
+    'packages/ui/src/Panel.tsx': 'export const Panel = () => <section><h2>Settings</h2></section>;\n',
+  });
+  linkPackage(repo, '@acme/pricing', 'packages/pricing');
+  linkPackage(repo, '@acme/ui', 'packages/ui');
 
   const site = join(repo, 'apps/site');
   const hub = await startHub(site, { direct: true });
-  const headers = { 'x-lastword-token': hub.token, 'content-type': 'application/json' };
-  const ask = (method, path, body) =>
-    fetch(`http://127.0.0.1:${hub.port}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }).then((response) => response.json());
+  const ask = talkTo(hub);
   const got = (file) => readFileSync(join(repo, file), 'utf8');
-  const at = (file, opening, nth = 0) => {
-    const code = got(`apps/site/${file}`);
-    let found = -1;
-    for (let i = 0; i <= nth; i++) found = code.indexOf(opening, found + 1);
-    const lines = code.slice(0, found).split('\n');
-    return `${file}:${lines.length}:${lines[lines.length - 1].length + 1}`;
-  };
+  const at = (file, opening, nth = 0) => stampOf(got(`apps/site/${file}`), file, opening, nth);
   /** What the page says of a row's text: the span that holds it, the row, the element that rendered the component, the layout. */
   const row = (nth) => ({
     parent: at('src/before-after.tsx', '<span>'),
@@ -521,28 +476,16 @@ test('a text written where it was followed to is still proved by the page, and p
 
 /** A hub of its own, writing directly, for a project of one page. */
 async function onePage(page) {
-  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'lw-one-page-')));
-  mkdirSync(join(folder, 'src'));
-  writeFileSync(join(folder, 'src/page.tsx'), page);
-  const own = await startHub(folder, { direct: true });
-  const ask = (method, path, body) =>
-    fetch(`http://127.0.0.1:${own.port}${path}`, {
-      method,
-      headers: { 'x-lastword-token': own.token, 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    }).then((response) => response.json());
-  const got = () => readFileSync(join(folder, 'src/page.tsx'), 'utf8');
+  const project = writeFiles(folder('one-page'), { 'src/page.tsx': page });
+  const own = await startHub(project, { direct: true });
+  const ask = talkTo(own);
+  const got = () => readFileSync(join(project, 'src/page.tsx'), 'utf8');
   return {
     hub: own,
     got,
-    put: (code) => writeFileSync(join(folder, 'src/page.tsx'), code),
+    put: (code) => writeFileSync(join(project, 'src/page.tsx'), code),
     /** The stamp of the `nth` element that opens with `opening`, as the page has it now. */
-    at: (opening, nth = 0) => {
-      let found = -1;
-      for (let i = 0; i <= nth; i++) found = got().indexOf(opening, found + 1);
-      const lines = got().slice(0, found).split('\n');
-      return `src/page.tsx:${lines.length}:${lines[lines.length - 1].length + 1}`;
-    },
+    at: (opening, nth = 0) => stampOf(got(), 'src/page.tsx', opening, nth),
     save: (one) => ask('POST', '/api/edits', one),
     send: (...ids) => ask('POST', '/api/send', { ids }),
     revert: (id, newId) => ask('POST', '/api/revert', { id, newId }),
@@ -705,35 +648,31 @@ test('a text followed through the code is put back only where its stamps still n
 });
 
 test('other wordings are kept until they are picked from or turned down, across a restart of the hub', async () => {
-  const kept = realpathSync(mkdtempSync(join(tmpdir(), 'lw-wordings-')));
+  const kept = folder('wordings');
   const ask = { id: 'v1', page: '/', target: { callers: [], tag: 'h1' }, text: 'Old heading', count: 3, instruction: 'shorter', surroundings: '' };
   let one = await startHub(kept);
-  const talk = (hubNow, method, path, body) =>
-    fetch(`http://127.0.0.1:${hubNow.port}${path}`, {
-      method,
-      headers: { 'x-lastword-token': hubNow.token, 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    }).then((response) => response.json());
+  // The hub that runs now: the first, then the one started after it.
+  const talk = (...asked) => talkTo(one)(...asked);
   try {
-    await talk(one, 'POST', '/api/variations', ask);
-    await talk(one, 'POST', '/api/variations', { ...ask, id: 'v2', text: 'Second heading' });
+    await talk('POST', '/api/variations', ask);
+    await talk('POST', '/api/variations', { ...ask, id: 'v2', text: 'Second heading' });
     // An agent takes both and answers the first.
-    await talk(one, 'GET', '/agent/work?agent=a1');
-    await talk(one, 'POST', '/agent/variations?agent=a1', { id: 'v1', options: ['Heading', 'Title', 'Top'] });
+    await talk('GET', '/agent/work?agent=a1');
+    await talk('POST', '/agent/variations?agent=a1', { id: 'v1', options: ['Heading', 'Title', 'Top'] });
   } finally {
     await one.close();
   }
 
   one = await startHub(kept);
   try {
-    const { variations } = await talk(one, 'GET', '/api/state');
+    const { variations } = await talk('GET', '/api/state');
     const first = variations.find((request) => request.id === 'v1');
     assert.deepEqual([first.status, first.options, first.instruction], ['done', ['Heading', 'Title', 'Top'], 'shorter']);
     // The one that was being written when the hub stopped is asked for again.
     assert.equal(variations.find((request) => request.id === 'v2').status, 'waiting');
 
-    await talk(one, 'DELETE', '/api/variations/v1');
-    assert.deepEqual((await talk(one, 'GET', '/api/state')).variations.map((request) => request.id), ['v2']);
+    await talk('DELETE', '/api/variations/v1');
+    assert.deepEqual((await talk('GET', '/api/state')).variations.map((request) => request.id), ['v2']);
   } finally {
     await one.close();
   }

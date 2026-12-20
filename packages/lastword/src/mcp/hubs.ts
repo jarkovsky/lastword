@@ -1,8 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { type HubInfo, hubFile, hubUrl } from '../hub/ensure.js';
-import { projectId } from '../hub/id.js';
+import { type HubInfo, hubAnswers, hubUrl, readHubFile } from '../hub/ensure.js';
 import type { AgentWork, EditResult } from '../shared/protocol.js';
 
 const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'target']);
@@ -163,19 +162,12 @@ export class Hubs {
     }
     const seen = new Set<string>();
     for (const folder of this.folders) {
-      const file = hubFile(folder);
-      if (!existsSync(file)) continue;
-      let info: HubInfo;
-      try {
-        info = JSON.parse(readFileSync(file, 'utf8')) as HubInfo;
-      } catch {
-        continue;
-      }
+      const info = readHubFile(folder);
       if (!info?.port || !info.token || !info.root) continue;
       const key = `${info.root}\n${info.port}\n${info.token}`;
       seen.add(key);
       if (this.links.get(key)?.alive) continue;
-      if (!(await this.answers(info))) continue;
+      if (!(await hubAnswers(info, info.root))) continue;
       this.links.set(key, new HubLink(info, this.agent, () => this.signal(), this.wakes));
     }
     for (const [key, link] of this.links) {
@@ -184,16 +176,6 @@ export class Hubs {
       void link.close();
     }
     return this.all;
-  }
-
-  private async answers(info: HubInfo): Promise<boolean> {
-    try {
-      const response = await fetch(`${hubUrl(info)}/health`, { signal: AbortSignal.timeout(800) });
-      const body = (await response.json()) as { id?: string };
-      return body.id === projectId(info.root);
-    } catch {
-      return false;
-    }
   }
 
   /** Takes the waiting work of every hub that says it has some. */

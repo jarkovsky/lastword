@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startHub } from '../dist/hub/server.js';
 import { DATA_NOTICE } from '../dist/mcp/guide.js';
+import { folder } from './support.js';
 
 // Claude Code is never started here: a script stands in for it.
 const claude = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
@@ -32,6 +32,10 @@ const until = async (check, what, ms = 8000) => {
   assert.fail(`timed out waiting for ${what}`);
 };
 const runs = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+/** What a run of the stand-in was started with after `name` on its command line. */
+const flag = (run, name) => run.args[run.args.indexOf(name) + 1];
+/** The work a run was handed: the JSON at the end of its prompt. */
+const workOf = (run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1));
 const plan = (value) => writeFileSync(planFile, JSON.stringify(value));
 const editOf = async (id) => (await state()).edits.find((edit) => edit.id === id);
 const settled = (id) => until(async () => ['landed', 'failed', 'applied'].includes((await editOf(id))?.status) && !(await state()).agent.own.running, `${id} to be done`);
@@ -53,7 +57,7 @@ const edit = (id, before, after, extra = {}) => ({
 });
 
 before(async () => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'lw-runner-')));
+  root = folder('runner');
   mkdirSync(join(root, 'src'));
   mkdirSync(join(root, '.lastword'));
   writeFileSync(join(root, 'src/App.tsx'), 'export function App() {\n  return <h1>Old words</h1>;\n}\n');
@@ -72,7 +76,7 @@ after(async () => {
 });
 
 test('a hub that was not asked to runs no agent of its own', async () => {
-  const bare = realpathSync(mkdtempSync(join(tmpdir(), 'lw-runner-bare-')));
+  const bare = folder('runner-bare');
   const other = await startHub(bare);
   try {
     assert.equal(other.runner, null);
@@ -101,10 +105,9 @@ test('what the person sends is made in the code by the agent the hub runs, and t
   // One run for the batch, though the hub looked for work again while it was going.
   assert.equal(runs().length, 1);
   const [run] = runs();
-  const flag = (name) => run.args[run.args.indexOf(name) + 1];
   // It may read, search and change files. Nothing lets it run a command.
-  assert.equal(flag('--tools'), 'Read,Edit,Write,Grep,Glob');
-  assert.equal(flag('--permission-mode'), 'acceptEdits');
+  assert.equal(flag(run, '--tools'), 'Read,Edit,Write,Grep,Glob');
+  assert.equal(flag(run, '--permission-mode'), 'acceptEdits');
   assert.ok(run.args.includes('--strict-mcp-config'));
   assert.ok(!run.args.includes('--resume'));
   // What the person typed reaches it as data, after the notice that says so.
@@ -129,9 +132,9 @@ test('the next batch goes on in the same conversation, with the model and the ef
   await settled('r2');
   assert.match(source(), /<h1>Newer words<\/h1>/);
   const run = runs().at(-1);
-  assert.equal(run.args[run.args.indexOf('--resume') + 1], 'stand-in-session');
-  assert.equal(run.args[run.args.indexOf('--model') + 1], 'fable');
-  assert.equal(run.args[run.args.indexOf('--effort') + 1], 'xhigh');
+  assert.equal(flag(run, '--resume'), 'stand-in-session');
+  assert.equal(flag(run, '--model'), 'fable');
+  assert.equal(flag(run, '--effort'), 'xhigh');
   assert.match(run.prompt, /^The person sent more from Last Word\./);
 });
 
@@ -218,9 +221,9 @@ test('other wordings are written without tools and shown to the person, by one r
   // Time for a run that should not have been started to show up.
   await pause(900);
   const made = runs().slice(before);
-  assert.deepEqual(made.map((run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1)).id).sort(), ['v1', 'v2']);
+  assert.deepEqual(made.map((run) => workOf(run).id).sort(), ['v1', 'v2']);
   for (const run of made) {
-    assert.equal(run.args[run.args.indexOf('--tools') + 1], '');
+    assert.equal(flag(run, '--tools'), '');
     assert.ok(run.args.includes('--no-session-persistence'));
   }
   assert.match(source(), /Newer words/);
@@ -253,8 +256,8 @@ const cardNote = (id, note) => ({
 });
 /** What the stand-in was handed for one edit in its latest run. */
 const handed = (id) => {
-  const { prompt } = runs().at(-1);
-  return { prompt, edit: JSON.parse(prompt.slice(prompt.lastIndexOf('\n{\n') + 1)).edits.find((item) => item.id === id) };
+  const run = runs().at(-1);
+  return { prompt: run.prompt, edit: workOf(run).edits.find((item) => item.id === id) };
 };
 
 test('a note is a conversation: an answer goes on from what was said, and a note that is turned down is put back by the agent', async () => {
@@ -262,8 +265,8 @@ test('a note is a conversation: an answer goes on from what was said, and a note
   plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
   await call('POST', '/api/edits', cardNote('t1', 'Make the card lighter'));
   await call('POST', '/api/send', { ids: ['t1'] });
-  let note = await settled('t1');
-  note = await editOf('t1');
+  await settled('t1');
+  let note = await editOf('t1');
   assert.equal(note.status, 'landed');
   assert.equal(note.result, 'Looked at: Make the card lighter');
   assert.match(cardFile(), /card light"/);
@@ -409,7 +412,7 @@ test('what a run replaced while it had several edits is handed back as possibly 
 });
 
 test('without Claude Code the page is told why, and what was sent waits', async () => {
-  const bare = realpathSync(mkdtempSync(join(tmpdir(), 'lw-runner-none-')));
+  const bare = folder('runner-none');
   mkdirSync(join(bare, 'src'));
   writeFileSync(join(bare, 'src/App.tsx'), 'export function App() {\n  return <h1>Old words</h1>;\n}\n');
   const other = await startHub(bare, { agent: { command: 'no-such-command-for-lastword' } });

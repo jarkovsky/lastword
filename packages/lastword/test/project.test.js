@@ -1,18 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
 import { ProjectIndex, matchTemplate } from '../dist/core/project.js';
+import { BEFORE_AFTER, folder, stampOf, writeFiles } from './support.js';
 
-function project(files) {
-  const root = mkdtempSync(join(tmpdir(), 'lw-project-'));
-  for (const [name, content] of Object.entries(files)) {
-    mkdirSync(join(root, name, '..'), { recursive: true });
-    writeFileSync(join(root, name), content);
-  }
-  return new ProjectIndex(root);
-}
+/** The index of a project of these files, on disk. */
+const project = (files) => new ProjectIndex(writeFiles(folder('project'), files));
 
 const files = {
   'src/App.tsx': [
@@ -98,29 +90,8 @@ test('does not look inside node_modules', () => {
 
 // ---- Following the code from the element to the string ----
 
-/** The stamp of the element that opens with `opening` in a file, the `nth` one of them. */
-const stampIn = (source, file, opening, nth = 0) => {
-  const code = source[file];
-  let at = -1;
-  for (let i = 0; i <= nth; i++) at = code.indexOf(opening, at + 1);
-  assert.notEqual(at, -1, `${opening} is in ${file}`);
-  const lines = code.slice(0, at).split('\n');
-  return `${file}:${lines.length}:${lines[lines.length - 1].length + 1}`;
-};
-
-const BEFORE_AFTER = [
-  'export function BeforeAfter({ rows, afterLabel }) {',
-  '  return rows.map((row) => (',
-  '    <p key={row.after}>',
-  '      <span>',
-  '        <span className="sr-only">{afterLabel}: </span>',
-  '        {row.after}',
-  '      </span>',
-  '    </p>',
-  '  ));',
-  '}',
-  '',
-].join('\n');
+/** The stamp of the element that opens with `opening` in a file of `source`, the `nth` one of them. */
+const stampIn = (source, file, opening, nth = 0) => stampOf(source[file], file, opening, nth);
 
 const traced = {
   'src/before-after.tsx': BEFORE_AFTER,

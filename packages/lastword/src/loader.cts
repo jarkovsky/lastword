@@ -1,5 +1,3 @@
-import type { HubInfo } from './hub/ensure.js';
-
 /**
  * Loader for Next.js, used by both Turbopack and webpack. It stamps JSX elements
  * with their source location and adds the editor's loading script to the root layout.
@@ -21,11 +19,11 @@ module.exports = function lastWordLoader(this: LoaderContext, source: string, in
   const resourcePath = this.resourcePath;
 
   (async () => {
-    const [{ stampSource }, { loaderSnippet, loaderExpression }, path, fs] = await Promise.all([
+    const [{ stampSource }, { loaderSnippet, loaderExpression }, { hubFile, readHubFile }, path] = await Promise.all([
       import('./core/stamp.js'),
       import('./inject.js'),
+      import('./hub/ensure.js'),
       import('node:path'),
-      import('node:fs'),
     ]);
     const file = path.relative(root, resourcePath).split(path.sep).join('/');
     if (file.startsWith('..') || file.includes('node_modules/')) return callback(null, source, inputMap);
@@ -34,15 +32,10 @@ module.exports = function lastWordLoader(this: LoaderContext, source: string, in
       ? (): string | null => {
           // Next.js keeps compiled files between runs, and the hub may come back on
           // another port. So the layout reads the hub's address each time it renders;
-          // the address known now is only what it falls back to.
-          const hubFile = path.join(root, '.lastword', 'hub.json');
-          let known = '';
-          try {
-            known = loaderSnippet(JSON.parse(fs.readFileSync(hubFile, 'utf8')) as HubInfo);
-          } catch {
-            // No hub yet: the layout finds it when it renders.
-          }
-          return `<script dangerouslySetInnerHTML={{ __html: ${loaderExpression(hubFile, known)} }} />`;
+          // the address known now is only what it falls back to. With no hub yet,
+          // the layout finds it when it renders.
+          const known = readHubFile(root);
+          return `<script dangerouslySetInnerHTML={{ __html: ${loaderExpression(hubFile(root), known ? loaderSnippet(known) : '')} }} />`;
         }
       : undefined;
 

@@ -46,7 +46,7 @@ const INHERITED = new Set([
  * properties that say a side by the direction of the text, each of which has a twin that says it by the
  * side of the page.
  */
-const SKIPPED = /^(?:animation|transition|cursor$|anchor-|position-anchor|position-try|position-visibility|view-transition|view-timeline|scroll-timeline|container-name|will-change|d$)|(?:^|-)(?:block|inline)(?:-|$)/;
+const SKIPPED_STYLES = /^(?:animation|transition|cursor$|anchor-|position-anchor|position-try|position-visibility|view-transition|view-timeline|scroll-timeline|container-name|will-change|d$)|(?:^|-)(?:block|inline)(?:-|$)/;
 
 /** Elements that are left out of a picture altogether. */
 const DROPPED = new Set(['script', 'style', 'link', 'meta', 'base', 'title', 'template', 'noscript', 'slot']);
@@ -58,10 +58,16 @@ const KEPT = new Set([
   'open', 'dir', 'lang', 'start', 'reversed', 'disabled', 'multiple', 'size',
 ]);
 
+/** An attribute that could run a script: a handler of an event, or an address that is a script. */
+function unsafe(attribute: Attr): boolean {
+  return attribute.name.startsWith('on') || /^\s*javascript:/i.test(attribute.value);
+}
+
 /** Where the browser's own styles are read: elements that no style sheet of the page reaches. */
 let bench: ShadowRoot | null = null;
 const defaults = new Map<string, Map<string, string>>();
 
+/** The styles the browser gives an element of a kind by itself, read once for each kind. */
 function defaultsFor(tag: string, svg: boolean, type: string): Map<string, string> {
   const key = `${svg ? 'svg ' : ''}${tag} ${type}`;
   const known = defaults.get(key);
@@ -95,7 +101,7 @@ function defaultsFor(tag: string, svg: boolean, type: string): Map<string, strin
 function stylesOf(style: CSSStyleDeclaration, base: Map<string, string>, parent: CSSStyleDeclaration | null): string {
   let text = '';
   for (const name of style) {
-    if (SKIPPED.test(name)) continue;
+    if (SKIPPED_STYLES.test(name)) continue;
     const value = style.getPropertyValue(name);
     // What a parent hands down is written where the child differs from it, even with the browser's own value.
     if (value === base.get(name) && !(INHERITED.has(name) && (!parent || parent.getPropertyValue(name) !== value))) continue;
@@ -106,6 +112,7 @@ function stylesOf(style: CSSStyleDeclaration, base: Map<string, string>, parent:
 
 class TooLarge extends Error {}
 
+/** How far the taking of one picture has come. */
 interface Taking {
   elements: number;
   /** About how much has been written so far. */
@@ -120,6 +127,7 @@ function written(content: string): string {
   return match ? match[1].replace(/\\([0-9a-f]{1,6}) ?|\\(.)/gi, (_, code: string, char: string) => (code ? String.fromCodePoint(parseInt(code, 16)) : char)) : '';
 }
 
+/** A span that draws what an element's `::before` or `::after` draws, or null when it draws nothing. */
 function pseudo(original: Element, which: '::before' | '::after', own: CSSStyleDeclaration, taking: Taking): HTMLElement | null {
   const style = getComputedStyle(original, which);
   const content = style.getPropertyValue('content');
@@ -132,6 +140,7 @@ function pseudo(original: Element, which: '::before' | '::after', own: CSSStyleD
   return copy;
 }
 
+/** Copies an element and what is in it for a picture, with every style written on it. Null for what a picture leaves out. */
 function copyElement(original: Element, parent: CSSStyleDeclaration | null, taking: Taking): Element | null {
   const name = original.localName;
   if (DROPPED.has(name) || inUi(original) || original.hasAttribute(CLONE_ATTR)) return null;
@@ -148,10 +157,9 @@ function copyElement(original: Element, parent: CSSStyleDeclaration | null, taki
 
   for (const attribute of [...original.attributes]) {
     const key = attribute.name;
-    if (key.startsWith('on') || key === 'style' || key === 'class' || key.startsWith('data-')) continue;
-    if (/^\s*javascript:/i.test(attribute.value)) continue;
-    // Inside a drawing, what the shapes are is in their attributes.
-    if (svg ? true : KEPT.has(key) && tag === name) copy.setAttribute(key, attribute.value);
+    if (unsafe(attribute) || key === 'style' || key === 'class' || key.startsWith('data-')) continue;
+    // Inside a drawing, what the shapes are is in their attributes. An element that stands in for another takes none of its attributes.
+    if (svg || (KEPT.has(key) && tag === name)) copy.setAttribute(key, attribute.value);
   }
   if (canvas) {
     try {
@@ -270,9 +278,7 @@ export function lookElement(look: Look): HTMLElement {
       element.remove();
       continue;
     }
-    for (const attribute of [...element.attributes]) {
-      if (attribute.name.startsWith('on') || /^\s*javascript:/i.test(attribute.value)) element.removeAttribute(attribute.name);
-    }
+    for (const attribute of [...element.attributes]) if (unsafe(attribute)) element.removeAttribute(attribute.name);
   }
   root.append(...parsed.body.childNodes);
   return holder;

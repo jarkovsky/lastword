@@ -46,12 +46,14 @@ export type EditKind = 'text' | 'block' | 'note';
 export const PAGE_TAG = 'page';
 
 /**
+ * Where an edit stands. The hub moves it from one to the next: `Store` in `hub/store.ts` says how.
  * - `pending`: made on the page, not sent.
  * - `sent`: waiting for an agent to pick it up.
  * - `working`: an agent has it.
  * - `applied`: the agent says it changed the code; not yet confirmed.
- * - `landed`: confirmed, in source or on the page.
- * - `mismatch`: the agent says it is done, but the page shows something else.
+ * - `landed`: confirmed, in source or on the page; for a note, which nothing can check, by the agent's word.
+ *   A text the dev server wrote itself is `landed` once the file is saved, and the page still proves it.
+ * - `mismatch`: the agent, or the dev server, says it is done, but the page shows something else.
  * - `failed`: the agent could not apply it; `result` says why.
  */
 export type EditStatus = 'pending' | 'sent' | 'working' | 'applied' | 'landed' | 'mismatch' | 'failed';

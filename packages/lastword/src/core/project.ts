@@ -2,17 +2,18 @@ import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, posix, relative, sep } from 'node:path';
 import type { ResolveQuery, Resolution, SourceRange, TextPart } from '../shared/protocol.js';
 import { type ElementInfo, type FileAnalysis, type Literal, analyzeSource } from './analyze.js';
-import { parseStrict } from './ast.js';
-import { analyzeMarkdown, foldTypography } from './markdown.js';
+import { normalizeText, parseStrict } from './ast.js';
+import type { Alias, Files } from './components.js';
+import { MARKDOWN_FILE, analyzeMarkdown, foldTypography } from './markdown.js';
 import { parseStamp } from './stamp.js';
-import { type Alias, type Files, type Tree, traceText, treeOf } from './trace.js';
+import { traceText } from './trace.js';
+import { type Tree, treeOf } from './tree.js';
 
 const IGNORED_DIRS = new Set([
   'node_modules', '.git', '.next', 'dist', 'build', 'out', 'coverage', 'public',
   '.lastword', '.turbo', '.vercel', '.cache', '.output', '.svelte-kit',
 ]);
 const SOURCE_FILE = /\.([cm]?[jt]sx?|mdx?|markdown)$/;
-const MARKDOWN_FILE = /\.(mdx?|markdown)$/;
 const MAX_FILE_SIZE = 512 * 1024;
 const REFRESH_INTERVAL_MS = 300;
 
@@ -20,22 +21,25 @@ interface CachedFile {
   mtimeMs: number;
   size: number;
   analysis: FileAnalysis | null;
+  /**
+   * How each of the analysis's literals is compared with a text of the page, worked out once per version
+   * of the file rather than for every text asked about: `normalizeText` of its value, and that folded
+   * as a Markdown renderer would (`foldTypography`) for Markdown, null for code.
+   */
+  reads: { plain: string; folded: string | null }[];
   /** The parsed code, read the first time a text is traced through the file. */
   tree?: Tree | null;
 }
 
 export type { ResolveQuery, Resolution, TextPart };
+export { normalizeText };
 
-export function normalizeText(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
-}
-
-/** Whether a piece of source text is what the page shows. `wanted` is already normalized. */
-function shows(literal: Literal, wanted: string): boolean {
-  const value = normalizeText(literal.value);
-  if (value === wanted) return true;
-  // A Markdown renderer may curl quotes and join dashes on the way to the page.
-  return literal.kind === 'markdown' && foldTypography(value) === foldTypography(wanted);
+function readsOf(analysis: FileAnalysis | null): CachedFile['reads'] {
+  return (analysis?.literals ?? []).map((literal) => {
+    const plain = normalizeText(literal.value);
+    // A Markdown renderer may curl quotes and join dashes on the way to the page.
+    return { plain, folded: literal.kind === 'markdown' ? foldTypography(plain) : null };
+  });
 }
 
 /**
@@ -137,7 +141,7 @@ export class ProjectIndex implements Files {
             analysis = null;
           }
         }
-        this.files.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, analysis });
+        this.files.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, analysis, reads: readsOf(analysis) });
       }
     };
     visit(this.root);
@@ -206,15 +210,20 @@ export class ProjectIndex implements Files {
   count(text: string): number {
     this.refresh();
     const wanted = normalizeText(text);
-    if (!wanted) return 0;
-    let count = 0;
+    return wanted ? this.showing(wanted).length : 0;
+  }
+
+  /** Every piece of fixed text in the project that reads as `wanted`, which is already normalized. */
+  private showing(wanted: string): Literal[] {
+    const folded = foldTypography(wanted);
+    const found: Literal[] = [];
     for (const cached of this.files.values()) {
-      if (!cached.analysis) continue;
-      for (const literal of cached.analysis.literals) {
-        if (shows(literal, wanted)) count++;
-      }
+      cached.analysis?.literals.forEach((literal, i) => {
+        const { plain, folded: shown } = cached.reads[i];
+        if (plain === wanted || shown === folded) found.push(literal);
+      });
     }
-    return count;
+    return found;
   }
 
   resolve(query: ResolveQuery): Resolution {
@@ -247,20 +256,15 @@ export class ProjectIndex implements Files {
     }
 
     // 3. Search every source file for the same text.
-    const stampFiles = new Set(stamps.map((value) => parseStamp(value)?.file));
-    const matches: { source: SourceRange; attribute?: string }[] = [];
-    for (const cached of this.files.values()) {
-      if (!cached.analysis) continue;
-      for (const literal of cached.analysis.literals) {
-        if (shows(literal, wanted)) matches.push({ source: literal.range, attribute: literal.attribute });
-      }
-    }
+    const matches = this.showing(wanted);
     if (matches.length === 1) {
-      return { kind: 'literal', confidence: 'search', source: matches[0].source, attribute: matches[0].attribute };
+      return { kind: 'literal', confidence: 'search', source: matches[0].range, attribute: matches[0].attribute };
     }
     if (matches.length > 1) {
-      matches.sort((a, b) => Number(stampFiles.has(b.source.file)) - Number(stampFiles.has(a.source.file)));
-      return { kind: 'ambiguous', candidates: matches.map((match) => match.source) };
+      // Those in the files the page named come first: the text is most likely one of them.
+      const stampFiles = new Set(stamps.map((value) => parseStamp(value)?.file));
+      matches.sort((a, b) => Number(stampFiles.has(b.range.file)) - Number(stampFiles.has(a.range.file)));
+      return { kind: 'ambiguous', candidates: matches.map((match) => match.range) };
     }
 
     // 4. Try templates such as `${count} projects`.
@@ -334,18 +338,35 @@ function parseJsonc(text: string): never {
   return JSON.parse(strict) as never;
 }
 
+/**
+ * The fixed parts of each template, as a text is matched against them, and the pattern that does it, or null
+ * for a template with too few written words to hold on to. A template's parts stay the same as long as its
+ * file does, and every text that is data is tried against every template: so each is worked out once.
+ */
+const templatePatterns = new WeakMap<string[], { pieces: string[]; pattern: RegExp } | null>();
+
+function templatePattern(quasis: string[]): { pieces: string[]; pattern: RegExp } | null {
+  let known = templatePatterns.get(quasis);
+  if (known === undefined) {
+    const fixed = quasis.map((quasi) => quasi.replace(/\s+/g, ' '));
+    if (fixed.join('').trim().length < 2) {
+      known = null;
+    } else {
+      const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const pieces = [fixed[0].replace(/^ /, ''), ...fixed.slice(1, -1), fixed[fixed.length - 1].replace(/ $/, '')];
+      known = { pieces, pattern: new RegExp(`^${pieces.map(escape).join('(.+?)')}$`, 's') };
+    }
+    templatePatterns.set(quasis, known);
+  }
+  return known;
+}
+
 /** Splits a rendered text into the fixed parts of a template and the data between them. */
 export function matchTemplate(quasis: string[], text: string): TextPart[] | null {
-  const fixed = quasis.map((quasi) => quasi.replace(/\s+/g, ' '));
-  if (fixed.join('').trim().length < 2) return null;
-  const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const first = fixed[0].replace(/^ /, '');
-  const last = fixed[fixed.length - 1].replace(/ $/, '');
-  const middle = fixed.slice(1, -1);
-  const pattern = [first, ...middle, last].map(escape).join('(.+?)');
-  const match = new RegExp(`^${pattern}$`, 's').exec(text);
-  if (!match) return null;
-  const pieces = [first, ...middle, last];
+  const template = templatePattern(quasis);
+  const match = template?.pattern.exec(text);
+  if (!template || !match) return null;
+  const { pieces } = template;
   const parts: TextPart[] = [];
   pieces.forEach((piece, index) => {
     if (piece) parts.push({ text: piece, fixed: true });

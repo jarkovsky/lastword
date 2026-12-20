@@ -32,6 +32,28 @@ const MAX_NOTE = 4000;
 const MAX_MADE = 60;
 const MAX_MADE_TEXT = 20_000;
 
+/** What an edit that waits on the page to be sent starts from: nothing of an earlier sending is left on it. */
+const UNSENT = {
+  status: 'pending',
+  result: undefined,
+  previous: undefined,
+  confirmedBy: undefined,
+  direct: undefined,
+  notWritten: undefined,
+} as const satisfies Partial<Edit>;
+
+/** An agent has the edit, or is to get it: the page cannot change it now. */
+const withAgent = (edit: Edit): boolean => edit.status === 'sent' || edit.status === 'working';
+
+/** The code is being changed for the edit, or has been: the page watches for what it shows. */
+const inCode = (edit: Edit): boolean => edit.status === 'working' || edit.status === 'applied' || edit.status === 'landed';
+
+/** A message about the page: a note pinned to nothing, which lives on in the activity, not in the list of changes. */
+const isPageMessage = (edit: Edit): boolean => edit.kind === 'note' && edit.target.tag === PAGE_TAG;
+
+/** A note pinned to an element: a conversation the person can answer back, and whose changes they can turn down. */
+const isPinnedNote = (edit: Edit): boolean => edit.kind === 'note' && edit.target.tag !== PAGE_TAG;
+
 interface Persisted {
   edits: Edit[];
   /** Other wordings that were asked for and not yet picked from or turned down. */
@@ -62,6 +84,22 @@ export interface StoreOptions {
 /**
  * Holds the edits of one project and moves them through their statuses.
  * Emits `change` whenever anything a page or an agent can see has changed.
+ *
+ * The life of an edit, and the methods that move it on:
+ * - `pending`: made on the page and not sent (`saveEdit`). It comes back here when the person takes it
+ *   from the agent (`recall`, `recallTaken`); an answer to a note that is taken back leaves the note as
+ *   it stood before (`backOff`).
+ * - `send` moves on what is `pending`, `failed` or `mismatch`. A retyped text whose place in the code is
+ *   certain is written there at once and is `landed` (`writeAll`); everything else is `sent` (`handOver`).
+ *   A note the person answers is sent again at once, its earlier turns kept (`follow`, `reject`).
+ * - `sent` becomes `working` when an agent takes it (`takeWork`), and `sent` again when that agent leaves
+ *   without a word (`returnTaken`) or the hub starts again.
+ * - `working` becomes `landed`, `applied` or `failed` by the agent's `report`, or `landed` before that,
+ *   when the code already holds the new words (`confirmTaken`) or the page shows them (`observe`).
+ * - `applied` and `landed` become `landed` or `mismatch` by what the page shows (`observe`).
+ * A finished edit is put back by a new edit that reverses it (`revert`). It is cleared by the person
+ * (`dismiss`), and landed edits beyond a number, the oldest first (`prune`). Requests for other wordings
+ * go `waiting`, `working`, then `done` or `failed`, beside the edits.
  */
 export class Store extends EventEmitter {
   readonly index: ProjectIndex;
@@ -80,11 +118,6 @@ export class Store extends EventEmitter {
   private wakers = new Set<string>();
   /** Where each edit was written that the store put into the code by itself. */
   private wrote = new Map<string, string>();
-  /**
-   * For an edit that puts another back, as it is sent: when the page's stamps it keeps were last known
-   * to name the code. They are the ones of the edit it puts back, not taken when it was made.
-   */
-  private stampsFrom = new Map<string, number>();
   /** Which agent has each edit or variation request in hand. */
   private taken = new Map<string, string>();
   /** What the hub's own agent replaced in the code for each note. Not part of what a page is told: it can be long. */
@@ -213,21 +246,9 @@ export class Store extends EventEmitter {
    */
   saveEdit(edit: Edit): Edit {
     const existing = this.edits.get(edit.id);
-    if (existing && (existing.status === 'working' || existing.status === 'applied' || existing.status === 'landed')) {
-      return existing;
-    }
+    if (existing && inCode(existing)) return existing;
     const now = Date.now();
-    const saved: Edit = {
-      ...edit,
-      status: 'pending',
-      result: undefined,
-      previous: undefined,
-      confirmedBy: undefined,
-      direct: undefined,
-      notWritten: undefined,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    };
+    const saved: Edit = { ...edit, ...UNSENT, createdAt: existing?.createdAt ?? now, updatedAt: now };
     if (saved.kind !== 'text' && !saved.target.parent && !saved.resolution) {
       // An element with no place of its own, as a Markdown file renders them: find it by its first words.
       const words = firstWords(saved.beforeHtml ?? '') || saved.before;
@@ -289,7 +310,7 @@ export class Store extends EventEmitter {
     let removed = false;
     for (const id of ids) {
       const edit = this.edits.get(id);
-      if (edit && edit.status !== 'sent' && edit.status !== 'working') removed = this.dropEdit(id) || removed;
+      if (edit && !withAgent(edit)) removed = this.dropEdit(id) || removed;
     }
     if (removed) this.changed();
   }
@@ -300,7 +321,7 @@ export class Store extends EventEmitter {
    */
   recall(id: string): Edit | null {
     const edit = this.edits.get(id);
-    if (!edit || (edit.status !== 'sent' && edit.status !== 'working')) return edit ?? null;
+    if (!edit || !withAgent(edit)) return edit ?? null;
     this.backOff(edit);
     this.taken.delete(id);
     this.countsAtSend.delete(id);
@@ -333,7 +354,7 @@ export class Store extends EventEmitter {
   /** A note the agent has answered, one way or the other: the person may answer back. */
   private answeredNote(id: string): Edit | null {
     const edit = this.edits.get(id);
-    if (!edit || edit.kind !== 'note' || edit.target.tag === PAGE_TAG) return null;
+    if (!edit || !isPinnedNote(edit)) return null;
     return edit.status === 'landed' || edit.status === 'failed' ? edit : null;
   }
 
@@ -355,10 +376,8 @@ export class Store extends EventEmitter {
       added: thread.length - before,
     });
     edit.thread = thread.slice(-MAX_TURNS);
-    edit.result = undefined;
-    edit.previous = undefined;
-    edit.confirmedBy = undefined;
-    // Sent as something new: what the agent said last is in the history, not a reason to try again.
+    // Sent as something new: what the agent said last is in the history, not a reason to try again,
+    // so `handOver` keeps no `previous` of it.
     edit.status = 'pending';
   }
 
@@ -401,17 +420,17 @@ export class Store extends EventEmitter {
    */
   addMade(ids: string[], made: Made[]): void {
     if (!made.length) return;
+    const short = (text: string | undefined): string | undefined => (text !== undefined && text.length <= MAX_MADE_TEXT ? text : undefined);
+    const kept = made.map((one) => {
+      const from = short(one.from);
+      const to = short(one.to);
+      // Half of a replacement says nothing about what to put back.
+      const whole = one.from !== undefined && from !== undefined && to !== undefined;
+      return { file: one.file, ...(whole ? { from, to } : {}), ...(one.all ? { all: true } : {}), ...(one.shared ? { shared: true } : {}) };
+    });
     for (const id of ids) {
       const edit = this.edits.get(id);
-      if (!edit || edit.kind !== 'note' || edit.target.tag === PAGE_TAG) continue;
-      const short = (text: string | undefined): string | undefined => (text !== undefined && text.length <= MAX_MADE_TEXT ? text : undefined);
-      const kept = made.map((one) => {
-        const from = short(one.from);
-        const to = short(one.to);
-        // Half of a replacement says nothing about what to put back.
-        const whole = one.from !== undefined && from !== undefined && to !== undefined;
-        return { file: one.file, ...(whole ? { from, to } : {}), ...(one.all ? { all: true } : {}), ...(one.shared ? { shared: true } : {}) };
-      });
+      if (!edit || !isPinnedNote(edit)) continue;
       const log = this.made.get(id) ?? { list: [] };
       log.list.push(...kept);
       // A list that lost its start no longer leads all the way back, and says so.
@@ -432,34 +451,39 @@ export class Store extends EventEmitter {
    * Returns how many were sent.
    */
   send(ids?: string[]): number {
+    return this.sendWith(ids);
+  }
+
+  /** `send`, with when the page's stamps last named the code, for the edits that are written directly. */
+  private sendWith(ids?: string[], stampsFrom?: number): number {
     let count = 0;
     const certain: Edit[] = [];
+    const only = ids && new Set(ids);
     for (const edit of this.edits.values()) {
       if (edit.status !== 'pending' && edit.status !== 'failed' && edit.status !== 'mismatch') continue;
-      if (ids && !ids.includes(edit.id)) continue;
+      if (only && !only.has(edit.id)) continue;
       count++;
-      // An edit that did not hold the first time needs someone who can look around: the agent.
-      if (this.options.direct && edit.status === 'pending' && edit.kind === 'text') {
-        certain.push(edit);
-        continue;
-      }
+      // Only a retyped text sent for the first time may be written directly. An edit that did not hold
+      // the first time needs someone who can look around: the agent.
       if (edit.status === 'pending' && edit.kind !== 'note') {
-        // Words retyped across several texts are never written directly. With nothing written
-        // directly at all, the person chose that, and the activity need not say it each time.
-        if (this.options.direct) {
+        if (!this.options.direct) {
+          // With nothing written directly at all, the person chose that, and the activity need not say it each time.
+          edit.notWritten = WRITES_NOTHING;
+          this.handOver(edit);
+        } else if (edit.kind === 'text') {
+          certain.push(edit);
+        } else {
+          // Words retyped across several texts are never written directly.
           this.handOver(edit, ACROSS_TEXTS);
-          continue;
         }
-        edit.notWritten = WRITES_NOTHING;
-      }
-      if (edit.direct && edit.status === 'mismatch') {
+      } else if (edit.direct && edit.status === 'mismatch') {
         this.takeBack(edit);
         this.handOver(edit, NOT_SHOWN);
-        continue;
+      } else {
+        this.handOver(edit);
       }
-      this.handOver(edit);
     }
-    if (certain.length) this.writeAll(certain);
+    if (certain.length) this.writeAll(certain, stampsFrom);
     if (count) this.changed();
     return count;
   }
@@ -496,7 +520,7 @@ export class Store extends EventEmitter {
     edit.updatedAt = Date.now();
     this.countForCheck(edit);
     // A message about the page is part of the conversation the person follows.
-    if (edit.kind === 'note' && edit.target.tag === PAGE_TAG) this.log('person', edit.note ?? '');
+    if (isPageMessage(edit)) this.log('person', edit.note ?? '');
   }
 
   /** The local packages the project uses, as they are now. Read only when a place is found by its words alone. */
@@ -511,13 +535,16 @@ export class Store extends EventEmitter {
     });
   }
 
-  /** Writes each text into its file, last place in a file first, so the places before it stay where the page said. */
-  private writeAll(edits: Edit[]): void {
+  /**
+   * Writes each text into its file, last place in a file first, so the places before it stay where the page said.
+   * `stampsFrom` is for an edit that puts another back: see `revert`.
+   */
+  private writeAll(edits: Edit[], stampsFrom?: number): void {
     this.index.refresh(true);
     let around: ProjectIndex[] | undefined;
     const outside = (): ProjectIndex[] => (around ??= this.packagesAround());
     const placed = edits.map((edit) => {
-      const place = placeFor(this.index, edit, outside, this.stampsFrom.get(edit.id));
+      const place = placeFor(this.index, edit, outside, stampsFrom);
       if ('why' in place) return { edit, place: null, file: '', start: -1, why: place.why };
       return { edit, place, file: place.source.file, start: place.source.start, why: '' };
     });
@@ -525,7 +552,7 @@ export class Store extends EventEmitter {
     // Each is written where it was placed: placing it again after the others were written would
     // read the page's stamps against code they no longer describe.
     for (const { edit, place, why } of placed) {
-      const done = place ? writeDirect(this.index, edit, outside, place) : null;
+      const done = place ? writeDirect(this.index, edit, place) : null;
       if (!done?.written) {
         this.handOver(edit, done?.why ?? why);
         continue;
@@ -549,7 +576,7 @@ export class Store extends EventEmitter {
    */
   observe(id: string, shows: string, unchanged = false): void {
     const edit = this.edits.get(id);
-    if (!edit || (edit.status !== 'applied' && edit.status !== 'landed' && edit.status !== 'working')) return;
+    if (!edit || !inCode(edit)) return;
     // A Markdown renderer may curl the quotes it is given: the page then shows the new text in its own typography.
     const reads = (text: string): string => foldTypography(normalizeText(text));
     const matches = !unchanged && reads(shows) === reads(edit.after);
@@ -582,23 +609,17 @@ export class Store extends EventEmitter {
       beforeHtml: edit.afterHtml,
       afterHtml: edit.beforeHtml,
       resolution: undefined,
-      status: 'pending',
-      result: undefined,
-      previous: undefined,
-      confirmedBy: undefined,
-      direct: undefined,
-      notWritten: undefined,
+      ...UNSENT,
       reverts: edit.id,
       createdAt: now,
       updatedAt: now,
     };
     this.edits.delete(id);
     this.edits.set(reverse.id, reverse);
-    // A text Last Word wrote itself into a place it followed the code to left every element where it was;
-    // what an agent did may have moved anything.
-    this.stampsFrom.set(reverse.id, edit.direct ? edit.updatedAt : edit.createdAt);
-    this.send([reverse.id]);
-    this.stampsFrom.delete(reverse.id);
+    // The page's stamps the reverse keeps are those of the edit it puts back: they last named the code when
+    // that one was made, or, for a text Last Word wrote itself into a place it followed the code to, when it
+    // landed, since such a write left every element where it was. What an agent did may have moved anything.
+    this.sendWith([reverse.id], edit.direct ? edit.updatedAt : edit.createdAt);
     return reverse;
   }
 
@@ -661,11 +682,13 @@ export class Store extends EventEmitter {
    * One that is found there has landed; the agent's report later does not undo that.
    */
   confirmTaken(id: string): void {
+    const held = [...this.taken].filter(([, agent]) => agent === id).map(([item]) => this.edits.get(item));
+    // Only a retyped text can be found in the code; reading the project again is of no use without one.
+    if (!held.some((edit) => edit?.status === 'working' && edit.kind === 'text')) return;
     let landed = false;
     this.index.refresh(true);
-    for (const [item, agent] of this.taken) {
-      const edit = this.edits.get(item);
-      if (agent !== id || edit?.status !== 'working' || !this.confirmedInSource(edit)) continue;
+    for (const edit of held) {
+      if (edit?.status !== 'working' || !this.confirmedInSource(edit)) continue;
       edit.status = 'landed';
       edit.confirmedBy = 'source';
       edit.updatedAt = Date.now();
@@ -741,7 +764,7 @@ export class Store extends EventEmitter {
       const edit = this.edits.get(item);
       if (edit?.status !== 'working') continue;
       this.countsAtSend.delete(item);
-      if (edit.kind === 'note' && edit.target.tag === PAGE_TAG) {
+      if (isPageMessage(edit)) {
         this.edits.delete(item);
         continue;
       }
@@ -759,36 +782,36 @@ export class Store extends EventEmitter {
    * `leftToo` false leaves out what the agent took before: an agent that knows what it has in hand
    * would otherwise be given the same thing twice and do it twice.
    */
-  takeWork(agent = 'agent', only?: 'edits' | 'variations', limit = Infinity, leftToo = true): AgentWork {
+  takeWork(agent: string, only?: 'edits' | 'variations', limit = Infinity, leftToo = true): AgentWork {
     const work: AgentWork = { edits: [], variations: [], root: this.root };
     const again: string[] = [];
     let fresh = false;
-    for (const edit of this.edits.values()) {
-      if (only === 'variations' || work.edits.length >= limit) break;
-      if (this.leftBy(agent, edit)) {
-        if (!leftToo) continue;
-        again.push(edit.id);
-      } else if (edit.status !== 'sent') continue;
-      else {
+    // Edits and requests for wordings are taken alike; each waits under its own status.
+    const take = <T extends Edit | VariationRequest>(items: Iterable<T>, into: T[], waits: T['status'], start: (item: T) => void): void => {
+      for (const item of items) {
+        if (into.length >= limit) break;
+        if (this.leftBy(agent, item)) {
+          if (!leftToo) continue;
+          again.push(item.id);
+        } else if (item.status !== waits) continue;
+        else {
+          start(item);
+          this.taken.set(item.id, agent);
+          fresh = true;
+        }
+        into.push(item);
+      }
+    };
+    if (only !== 'variations') {
+      take(this.edits.values(), work.edits, 'sent', (edit) => {
         edit.status = 'working';
         edit.updatedAt = Date.now();
-        this.taken.set(edit.id, agent);
-        fresh = true;
-      }
-      work.edits.push(edit);
+      });
     }
-    for (const request of this.variations.values()) {
-      if (only === 'edits' || work.variations.length >= limit) break;
-      if (this.leftBy(agent, request)) {
-        if (!leftToo) continue;
-        again.push(request.id);
-      } else if (request.status !== 'waiting') continue;
-      else {
+    if (only !== 'edits') {
+      take(this.variations.values(), work.variations, 'waiting', (request) => {
         request.status = 'working';
-        this.taken.set(request.id, agent);
-        fresh = true;
-      }
-      work.variations.push(request);
+      });
     }
     if (again.length) work.again = again;
     const made = work.edits.filter((edit) => this.made.has(edit.id)).map((edit) => [edit.id, this.made.get(edit.id)!] as const);
@@ -814,7 +837,7 @@ export class Store extends EventEmitter {
       }
       // A note lands by a report alone: one that has landed was taken back from the agent, and stands as it was answered before.
       if (edit.kind === 'note' && edit.status === 'landed') return { id: edit.id, status: edit.status };
-      if (edit.kind === 'note' && edit.target.tag === PAGE_TAG) {
+      if (isPageMessage(edit)) {
         // A message about the page lives on in the conversation, not in the list of changes.
         if (result.status === 'failed') this.log('failed', result.note || 'The agent could not do that.');
         else if (result.note) this.log('say', result.note);
@@ -866,14 +889,15 @@ export class Store extends EventEmitter {
   // ---- Internals ----
 
   /**
-   * True when the source now holds the new text in a place it did not before,
-   * or no longer holds the old text where it used to.
+   * Notes how often the code holds an edit's old and new words, before an agent changes it.
+   * Only a retyped text is checked against the code that way (`confirmedInSource`).
    */
-  /** Notes how often the code holds an edit's old and new words, before an agent changes it. */
   private countForCheck(edit: Edit): void {
+    if (edit.kind !== 'text') return;
     this.countsAtSend.set(edit.id, { before: this.index.count(edit.before), after: this.index.count(edit.after) });
   }
 
+  /** True when the code now holds the new words more often than when the edit was sent, and the old words less often. */
   private confirmedInSource(edit: Edit): boolean {
     if (edit.kind !== 'text') return false;
     const then = this.countsAtSend.get(edit.id);

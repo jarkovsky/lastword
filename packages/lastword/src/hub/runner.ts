@@ -1,21 +1,11 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
+import { noteOf, wordingsOf } from '../mcp/answers.js';
 import { describeEdit, describeVariation, threadSteps } from '../mcp/describe.js';
 import { runPrompt, wordingsPrompt } from '../mcp/guide.js';
-import { type Edit, type EditResult, type Made, PAGE_TAG, type VariationRequest } from '../shared/protocol.js';
+import type { Edit, EditResult, Made, VariationRequest } from '../shared/protocol.js';
 import type { Store } from './store.js';
-
-/**
- * The agent the dev server runs by itself. When the person sends edits and no
- * agent of their own is there to take them, the hub starts Claude Code without
- * a terminal, hands it the edits, and shows on the page what it is doing.
- *
- * What the hub writes into a source file by itself is in `direct.ts`, and is never
- * more than the words of one text. Everything else is changed here, by Claude Code, as
- * the person's own agent, with their sign-in and their settings. It is given the tools to read,
- * search and change files, and nothing that runs a command.
- */
 
 export interface RunnerOptions {
   /** The command that starts Claude Code. */
@@ -68,8 +58,20 @@ interface Outcome {
   /** Whether the agent got as far as answering or using a tool. */
   began: boolean;
   missing: boolean;
+  /** What the run replaced in files, in order, as its tool calls say. */
+  made: Made[];
 }
 
+/**
+ * The agent the dev server runs by itself. When the person sends edits and no
+ * agent of their own is there to take them, the hub starts Claude Code without
+ * a terminal, hands it the edits, and shows on the page what it is doing.
+ *
+ * What the hub writes into a source file by itself is in `direct.ts`, and is never
+ * more than the words of one text. Everything else is changed here, by Claude Code, as
+ * the person's own agent, with their sign-in and their settings. It is given the tools to read,
+ * search and change files, and nothing that runs a command.
+ */
 export class Runner {
   private readonly command: string;
   private readonly settingsFile: string;
@@ -79,8 +81,6 @@ export class Runner {
   private wordings = new Set<ChildProcess>();
   private timer: NodeJS.Timeout | null = null;
   private session: { id: string; turns: number } | null = null;
-  /** What the run that is going has replaced in files so far. */
-  private madeNow: Made[] = [];
   private stopping = false;
   private closed = false;
   private readonly onChange = (): void => this.schedule();
@@ -118,12 +118,13 @@ export class Runner {
       }
     });
     if (this.closed) return;
-    this.store.setOwn(
-      found
-        ? { available: true, reason: undefined }
-        : { available: false, reason: `Claude Code was not found: the command "${this.command}" did not start.` },
-    );
+    this.store.setOwn(found ? { available: true, reason: undefined } : { available: false, reason: this.notFound() });
     this.schedule();
+  }
+
+  /** Why the agent cannot run, said to the person when its command does not start. */
+  private notFound(): string {
+    return `Claude Code was not found: the command "${this.command}" did not start.`;
   }
 
   /** Changes the model, how hard it thinks, or both. They hold from the next run on. */
@@ -200,7 +201,6 @@ export class Runner {
     const described = edits.map((edit) => describeEdit(edit, this.root, this.root, store.madeFor(edit.id)));
     const work = JSON.stringify({ edits: described }, null, 1);
     const steps = threadSteps(described);
-    this.madeNow = [];
 
     const session = this.session && this.session.turns < MAX_TURNS ? this.session : null;
     let outcome = await this.claude(runPrompt(work, !!session, steps), session?.id);
@@ -212,17 +212,20 @@ export class Runner {
 
     this.child = null;
     // What was replaced for a note is kept with it, however the run ended: the code holds it either way.
-    // A run tells nothing about which of several edits a replacement was for, so each note is told that.
-    const notes = edits.filter((edit) => edit.kind === 'note' && edit.target.tag !== PAGE_TAG).map((edit) => edit.id);
-    store.addMade(notes, edits.length > 1 ? this.madeNow.map((one) => ({ ...one, shared: true })) : this.madeNow);
-    this.madeNow = [];
+    // The store keeps it for notes only. A run tells nothing about which of several edits a replacement
+    // was for, so each note is told that.
+    const made = outcome.made;
+    store.addMade(
+      edits.map((edit) => edit.id),
+      edits.length > 1 ? made.map((one) => ({ ...one, shared: true })) : made,
+    );
     const stopped = this.stopping;
     this.stopping = false;
     const seconds = Math.max(1, Math.round((Date.now() - started) / 1000));
 
     if (outcome.missing) {
       store.giveBack(AGENT);
-      store.setOwn({ running: false, available: false, reason: `Claude Code was not found: the command "${this.command}" did not start.` });
+      store.setOwn({ running: false, available: false, reason: this.notFound() });
       return;
     }
     const answer = outcome.result?.structured_output as { results?: unknown; reply?: unknown } | undefined;
@@ -235,8 +238,7 @@ export class Runner {
       const results: EditResult[] = edits.map((edit) => {
         const said = given.find((item) => item?.id === edit.id);
         if (!said) return { id: edit.id, status: 'failed', note: 'The agent did not say what it did with this.' };
-        const note = typeof said.note === 'string' && said.note.trim() ? said.note.trim().slice(0, 600) : undefined;
-        return { id: edit.id, status: said.status === 'failed' ? 'failed' : 'applied', note };
+        return { id: edit.id, status: said.status === 'failed' ? 'failed' : 'applied', note: noteOf(said.note) };
       });
       store.report(results, true);
       if (typeof answer?.reply === 'string') store.log('say', answer.reply);
@@ -267,7 +269,7 @@ export class Runner {
       ...(resume ? ['--resume', resume] : []),
     ];
     return new Promise((done) => {
-      const outcome: Outcome = { code: null, result: null, errors: '', began: false, missing: false };
+      const outcome: Outcome = { code: null, result: null, errors: '', began: false, missing: false, made: [] };
       let child: ChildProcess;
       try {
         child = spawn(this.command, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -309,7 +311,7 @@ export class Runner {
           const done = contentOf(event).filter(
             (part) => part.type === 'tool_result' && changing.has(String(part.tool_use_id)) && part.is_error !== true,
           );
-          for (const part of done) this.madeNow.push(...(changing.get(String(part.tool_use_id)) ?? []));
+          for (const part of done) outcome.made.push(...(changing.get(String(part.tool_use_id)) ?? []));
           if (done.length) this.store.confirmTaken(AGENT);
         } else if (event.type === 'result') {
           outcome.result = event;
@@ -425,12 +427,10 @@ export class Runner {
           // Not an answer.
         }
         const structured = result?.structured_output as { options?: unknown; failed?: unknown } | undefined;
-        const options = Array.isArray(structured?.options)
-          ? structured.options.filter((option): option is string => typeof option === 'string' && !!option.trim()).map((option) => option.trim())
-          : [];
+        const options = wordingsOf(structured?.options);
         if (options.length && result?.is_error !== true) return done({ options: options.slice(0, Math.max(1, request.count)) });
         const said = typeof structured?.failed === 'string' && structured.failed.trim() ? structured.failed.trim() : '';
-        done({ options: [], failure: said || failureOf({ code, result, errors, began: true, missing: false }) });
+        done({ options: [], failure: said || failureOf({ code, result, errors }) });
       });
       child.stdin?.on('error', () => undefined);
       child.stdin?.end(wordingsPrompt(described));
@@ -448,7 +448,7 @@ function contentOf(event: Record<string, unknown>): Record<string, unknown>[] {
 }
 
 /** Why a run did not end with an answer, in a sentence. */
-function failureOf(outcome: Outcome): string {
+function failureOf(outcome: Pick<Outcome, 'code' | 'result' | 'errors'>): string {
   const said = typeof outcome.result?.result === 'string' ? outcome.result.result.trim() : '';
   const errors = outcome.errors.trim().split('\n').filter(Boolean).slice(-2).join(' ');
   const reason = said || errors || (outcome.code === null ? 'it was stopped' : `it ended with code ${outcome.code}`);
