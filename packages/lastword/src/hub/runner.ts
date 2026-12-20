@@ -5,6 +5,7 @@ import { noteOf, wordingsOf } from '../mcp/answers.js';
 import { describeEdit, describeVariation, threadSteps, versionSteps } from '../mcp/describe.js';
 import { runPrompt, wordingsPrompt } from '../mcp/guide.js';
 import { type Edit, type EditResult, type Made, type VariationRequest, aboutPage } from '../shared/protocol.js';
+import { clipPicture } from './clips.js';
 import { type Call, Census, recordTurn } from './restore.js';
 import { OWN_AGENT, type Store } from './store.js';
 
@@ -383,8 +384,11 @@ export class Runner {
   private stepOf(tool: string, input: Record<string, unknown>): string {
     const file = typeof input.file_path === 'string' ? this.shown(input.file_path) : '';
     switch (tool) {
-      case 'Read':
-        return file ? `Reading ${file}` : '';
+      case 'Read': {
+        // A picture of a clip the person recorded is named for what it is, not by the hub's folder.
+        const picture = clipPicture(file);
+        return picture ? `Looking at picture ${picture.number} of the clip` : file ? `Reading ${file}` : '';
+      }
       case 'Edit':
       case 'MultiEdit':
         return file ? `Changing ${file}` : '';

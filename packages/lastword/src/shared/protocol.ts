@@ -80,6 +80,103 @@ export interface Turn {
   at: number;
   /** The person said no words: they turned down what the agent had made. */
   undo?: boolean;
+  /** What the person recorded of the page with what they said. */
+  clip?: Clip;
+}
+
+/** The most pictures a clip is kept as, and how long a recording may run, in seconds. */
+export const CLIP_FRAMES = 8;
+export const CLIP_SECONDS = 10;
+/**
+ * The most a clip's film may weigh. The page records it at 2.5 megabits a second, about 3 MB for ten seconds of steady
+ * motion and far less for a page that mostly stands still: the browser sends a frame only when the tab changes.
+ * The hub refuses a larger one; the page keeps the pictures and lets the film go.
+ */
+export const CLIP_FILM_BYTES = 6 * 1024 * 1024;
+/** How much of what moved is kept: so many movements, each with so many keyframes of so many values, each text so long. */
+export const MOTION_LIMITS = { movements: 12, keyframes: 6, values: 6, length: 80 };
+
+/** A word or value of what moved, cut to the length a clip keeps: the page cuts it, and the hub, which trusts no page, again. */
+export const cutText = (value: string): string => (value.length > MOTION_LIMITS.length ? `${value.slice(0, MOTION_LIMITS.length - 1)}…` : value);
+
+/**
+ * Where the element a note is about stood at the moment of one picture of its clip: its box in the window, in CSS
+ * pixels, and its own opacity and transform as the browser computed them. A jump that no animation made shows here.
+ */
+export interface ElementAt {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  opacity: number;
+  transform: string;
+}
+
+/** One picture of a clip: an image file the hub wrote in the project, and when it was taken, in seconds from the start. */
+export interface ClipFrame {
+  /** From the project folder: `.lastword/clips/<note>/<number>/<n>-<seconds>s.jpg`. */
+  file: string;
+  at: number;
+  /** For a clip on a note about an element: where that element stood then. */
+  element?: ElementAt;
+}
+
+/**
+ * One transition or animation the browser ran on the element a note is about, or inside it, while its clip was
+ * recorded, as the browser reports it. Durations and delays are in milliseconds; `startedAt` is on the clip's
+ * clock, in seconds, and below zero for one that was running before the recording began.
+ */
+export interface Movement {
+  kind: 'transition' | 'animation' | 'script';
+  /** The name of a CSS animation, or the id a script gave its animation. */
+  name?: string;
+  /** The property a CSS transition moves. */
+  property?: string;
+  /** The element it ran on: `noted` for the noted element itself, its `data-lw` stamp, or a selector from the noted element. */
+  element: string;
+  pseudo?: string;
+  duration: number;
+  delay: number;
+  easing: string;
+  /** How many times it plays: a number, or `infinite`. */
+  iterations: number | 'infinite';
+  direction?: string;
+  /** Its keyframes, each at an offset from 0 to 1, with the values it moves between. */
+  keyframes: { offset: number; easing?: string; values: Record<string, string> }[];
+  /** How many keyframes were left out, to keep it small. */
+  keyframesLeftOut?: number;
+  startedAt: number;
+}
+
+/** What moved on and inside the element a note is about while its clip ran. */
+export interface Motion {
+  movements: Movement[];
+  /** How many more the browser reported than are kept. */
+  leftOut?: number;
+}
+
+/**
+ * A short recording of the page that a person made to show what they mean, kept as a few pictures in order.
+ * Unlike the picture of a note's element (`Look`), it is made for the agent, which reads the pictures with its
+ * own tools. The hub writes the files and names them; a page only sends the pictures (`ClipUpload`).
+ * On a note about an element it also holds what moved there, as numbers (`motion`, and each picture's
+ * `element`). The recording itself, `film`, is kept for the person to watch again: no agent is pointed at it.
+ */
+export interface Clip {
+  frames: ClipFrame[];
+  /** How long the recording ran. */
+  seconds: number;
+  motion?: Motion;
+  /** From the project folder: `.lastword/clips/<note>/<number>/film.webm`. */
+  film?: string;
+}
+
+/** A clip as the page sends it: each picture, and the film, as a `data:` URL of what the browser made. */
+export interface ClipUpload {
+  frames: { at: number; data: string; element?: ElementAt }[];
+  seconds: number;
+  motion?: Motion;
+  film?: string;
 }
 
 /**
@@ -232,6 +329,8 @@ export interface Edit {
   undo?: boolean;
   /** For a note pinned to an element: the person asked for versions of it to compare. */
   versions?: Versions;
+  /** For a note: what the person recorded of the page with the request that stands now. Only the hub sets it. */
+  clip?: Clip;
   createdAt: number;
   updatedAt: number;
 }

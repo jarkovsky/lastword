@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -41,6 +41,30 @@ export function talkTo(hub) {
       body: body === undefined ? undefined : JSON.stringify(body),
     }).then((response) => response.json());
 }
+
+/** A small JPEG image, and the same as a page sends it with a clip: as a `data:` URL. */
+export const FRAME = readFileSync(new URL('./fixtures/frame.jpg', import.meta.url));
+export const PICTURE = `data:image/jpeg;base64,${FRAME.toString('base64')}`;
+
+/**
+ * The start of a WebM video as a browser's recorder writes it: an EBML header that names its kind, and a segment of
+ * unknown length, then bytes. The hub reads no further than that, so this stands in for a film. `size` is its length.
+ */
+export const filmOf = (size = 2048) => {
+  const head = Buffer.from([
+    0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01, 0x42, 0xf2, 0x81, 0x04, 0x42, 0xf3, 0x81, 0x08,
+    0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d, 0x42, 0x87, 0x81, 0x04, 0x42, 0x85, 0x81, 0x02,
+    0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  ]);
+  return Buffer.concat([head, Buffer.alloc(Math.max(0, size - head.length), 0x2a)]);
+};
+export const FILM = `data:video/webm;base64,${filmOf().toString('base64')}`;
+
+/** A clip as a page sends it: so many pictures, a second and a half apart. */
+export const clipOf = (count = 2) => ({
+  frames: Array.from({ length: count }, (_, index) => ({ at: index * 1.5, data: PICTURE })),
+  seconds: (count - 1) * 1.5 + 0.2,
+});
 
 /** A component that shows the rows a page hands it, each with a label only a screen reader hears. */
 export const BEFORE_AFTER = [

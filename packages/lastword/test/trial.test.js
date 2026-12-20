@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startHub } from '../dist/hub/server.js';
 import { TRIAL_GONE_MS } from '../dist/hub/store.js';
-import { folder, talkTo, writeFiles } from './support.js';
+import { CLIP_FRAMES } from '../dist/shared/protocol.js';
+import { describeEdit, workMessage } from '../dist/mcp/describe.js';
+import { FILM, clipOf, folder, talkTo, writeFiles } from './support.js';
 
 // Versions of a note that the hub takes out of the code itself, and puts in again for the person to try, from what
 // its own agent wrote for each. A script stands in for Claude Code, and the test takes the place of the page.
@@ -469,5 +471,172 @@ test('two tabs that press "Try it" on two versions of one note close together: t
   await tryIt('n12', 0, 'tab-d');
   assert.equal(holding(), 0);
   second.abort();
+  await clear();
+});
+
+/** What `.lastword` holds for a note: its clips, the pictures of its element and of its versions, and the record of what was written for it. */
+function keptFor(id) {
+  const of = (dir, mine) => (existsSync(join(root, '.lastword', dir)) ? readdirSync(join(root, '.lastword', dir)).filter(mine).map((name) => `${dir}/${name}`) : []);
+  return [...of('clips', (name) => name === id), ...of('looks', (name) => name.startsWith(`${id}.`)), ...of('wrote', (name) => name.startsWith(`${id}.`))];
+}
+
+/** Sends a note that asks for versions with a clip, and has them built and pictured. Gives the note and its clip as kept. */
+async function builtWithClip(id, count = 2) {
+  plan({ versions: VERSIONS });
+  await call('POST', '/api/edits', note(id, count));
+  const { clip } = await call('PUT', `/api/edits/${id}/clip`, { ...clipOf(2), film: FILM });
+  assert.equal(clip.frames.length, 2);
+  await call('POST', '/api/send', {});
+  await shoot(id, 1, 'grid', /cards grid/);
+  if (count > 1) await shoot(id, 2, 'row', /cards row[^]*display: flex/);
+  return { ready: await settled(id), clip };
+}
+
+/** What a run of the stand-in was told before the data, and the data. */
+const toldIn = (run) => ({ told: run.prompt.slice(0, run.prompt.lastIndexOf('\n{\n')), edit: workOf(run).edits[0] });
+const times = (text, words) => text.split(words).length - 1;
+const CLIP_SAID = 'A "clip" is what the person recorded of the page';
+
+test('a note that asks for versions with a clip: each turn that builds has the clip with the request, told once, and the turn that builds the one used has it with what was asked', async () => {
+  const from = runs().length;
+  const { ready, clip } = await builtWithClip('n13');
+  assert.equal(ready.status, 'landed');
+  asOriginal();
+  const building = runs().slice(from);
+  assert.equal(building.length, 2);
+  for (const run of building) {
+    const { told, edit } = toldIn(run);
+    assert.equal(edit.note, 'Try other layouts for the plans');
+    assert.deepEqual(edit.clip, { lastedSeconds: clip.seconds, frames: clip.frames.map((frame) => ({ file: frame.file, atSeconds: frame.at })) });
+    assert.ok(edit.clip.frames.length <= CLIP_FRAMES);
+    for (const frame of edit.clip.frames) assert.ok(existsSync(join(root, frame.file)), frame.file);
+    // What a clip is, and what a turn that builds does, are said once each, before the data.
+    assert.equal(times(told, CLIP_SAID), 1);
+    assert.equal(times(told, 'Build the one "build" numbers now'), 1);
+    assert.equal(times(told, '"putBack"'), 0);
+    // The film is the person's: no agent is told of it.
+    assert.doesNotMatch(JSON.stringify(workOf(run)), /film|webm/i);
+  }
+  // Kept with the note while its versions are compared.
+  assert.deepEqual(ready.clip.frames, clip.frames);
+  assert.ok(keptFor('n13').includes('clips/n13'));
+
+  // Used, from a version the hub cannot put in itself any more: an agent builds it again, and has the clip with the request it came with.
+  writeFileSync(join(root, 'src/styles.css'), `/* Saved meanwhile. */\n${STYLES}`);
+  const used = await call('POST', '/api/versions/use', { id: 'n13', version: 2 });
+  assert.equal(used.versions.turn, 'use');
+  const done = await settled('n13', (edit) => edit.status === 'landed' && !edit.versions.turn);
+  const { told, edit } = toldIn(runs().at(-1));
+  assert.equal(edit.note, 'Use version 2: One row that scrolls');
+  assert.equal(edit.clip, undefined);
+  assert.deepEqual(edit.earlier[0], { person: 'Try other layouts for the plans', clip: { lastedSeconds: clip.seconds, frames: clip.frames.map((frame) => ({ file: frame.file, atSeconds: frame.at })) } });
+  assert.equal(times(told, CLIP_SAID), 1);
+  assert.equal(times(told, 'Build the version "use" numbers again'), 1);
+  assert.equal(times(told, 'Build the one "build" numbers now'), 0);
+  assert.equal(done.thread[0].clip.frames.length, 2);
+
+  // Rejected, the hub puts back what its agent wrote: the clip shows code that is gone, and goes, with the record of what was written.
+  const rejected = await call('POST', '/api/reject', { id: 'n13' });
+  assert.equal(rejected.direct, true);
+  assert.equal(readFileSync(join(root, 'src/styles.css'), 'utf8'), `/* Saved meanwhile. */\n${STYLES}`);
+  assert.equal(source(), ORIGINAL);
+  const left = keptFor('n13');
+  assert.ok(!left.some((file) => file.startsWith('clips/') || file.startsWith('wrote/')), left.join(', '));
+  // Resolved, nothing of the note is left.
+  await call('POST', '/api/dismiss', { ids: ['n13'] });
+  assert.deepEqual(keptFor('n13'), []);
+  await clear();
+});
+
+test('a turn of a note with a clip that puts a version back is handed neither the request nor the clip, and is not told what a clip is', async () => {
+  const bridge = (method, path, body) => call(method, `${path}${path.includes('?') ? '&' : '?'}agent=bridge`, body);
+  /** What an agent of the person's own reads for its next work: the bridge's own message. */
+  const work = async () => {
+    const got = await bridge('GET', '/agent/work?wait=5');
+    const edits = got.edits.map((edit) => describeEdit(edit, root, root, got.made?.[edit.id]));
+    return { edit: edits[0], told: workMessage({ edits, variations: [] }, 0).split('\n{')[0] };
+  };
+  const report = (result) => bridge('POST', '/agent/results', { results: [result] });
+  await bridge('POST', '/agent/hello');
+  const first = work();
+  await pause(200);
+  await call('POST', '/api/edits', note('n14', 2));
+  const { clip } = await call('PUT', '/api/edits/n14/clip', { ...clipOf(1), film: FILM });
+  await call('POST', '/api/send', { ids: ['n14'] });
+  for (const [number, says, to] of [[1, 'Cards in a 2×2 grid', 'className="cards grid"'], [2, 'One row that scrolls', 'className="cards row"']]) {
+    const build = number === 1 ? await first : await work();
+    assert.equal(build.edit.versions.build, number);
+    assert.equal(build.edit.note, 'Try other layouts for the plans');
+    assert.equal(build.edit.clip.frames[0].file, clip.frames[0].file);
+    assert.equal(times(build.told, CLIP_SAID), 1);
+    writeFileSync(join(root, 'src/App.tsx'), source().replace('className="cards"', to));
+    const reported = report({ id: 'n14', status: 'applied', note: says });
+    await until(async () => (await editOf('n14')).versions.waiting === number, 'the picture to be asked for');
+    await call('PUT', `/api/edits/n14/versions/${number}`, { look: look(`v${number}`) });
+    await reported;
+    const back = await work();
+    assert.deepEqual(back.edit.versions, { putBack: true });
+    assert.equal('note' in back.edit, false);
+    assert.equal('clip' in back.edit, false);
+    assert.equal(times(back.told, CLIP_SAID), 0);
+    assert.equal(times(back.told, 'A note with "putBack"'), 1);
+    writeFileSync(join(root, 'src/App.tsx'), ORIGINAL);
+    await report({ id: 'n14', status: 'applied' });
+  }
+  const ready = await settled('n14');
+  // The note is ready to compare, and keeps its clip.
+  assert.equal(ready.clip.frames[0].file, clip.frames[0].file);
+  await bridge('POST', '/agent/bye');
+  // Kept as it was, the original leaves nothing of the note: no clip, no picture of a version, no record.
+  assert.deepEqual(await call('POST', '/api/versions/keep', { id: 'n14' }), { gone: true });
+  assert.deepEqual(keptFor('n14'), []);
+  await clear();
+});
+
+test('keeping the original, or clearing a note whose versions are done, leaves no clip, picture or record of it in .lastword', async () => {
+  await builtWithClip('n15');
+  const before = keptFor('n15');
+  assert.ok(['clips/n15', 'looks/n15.1.json', 'looks/n15.2.json', 'wrote/n15.json'].every((file) => before.includes(file)), before.join(', '));
+  // Tried, then kept as it was: the version comes out, and the note goes with all it kept.
+  await tryIt('n15', 2);
+  await call('POST', '/api/versions/keep', { id: 'n15' });
+  asOriginal();
+  assert.deepEqual(keptFor('n15'), []);
+
+  // A version used, then cleared as done.
+  await builtWithClip('n16');
+  await call('POST', '/api/versions/use', { id: 'n16', version: 1 });
+  assert.match(source(), /cards grid/);
+  assert.ok(keptFor('n16').includes('clips/n16'), 'the clip stays while the note does');
+  await call('POST', '/api/dismiss', { ids: ['n16'] });
+  assert.deepEqual(keptFor('n16'), []);
+  await clear();
+});
+
+test('a message about the page with a clip, sent while a version is tried, waits, and is handed over with its clip once the version is out', async () => {
+  await built('n17', 2);
+  assert.equal((await tryIt('n17', 1)).versions.live, 1);
+  const from = runs().length;
+  const words = 'The band flickers when the page scrolls';
+  await call('POST', '/api/edits', { ...note('m17', 0), note: words, versions: undefined, before: '', target: { callers: [], tag: 'page' } });
+  const { clip } = await call('PUT', '/api/edits/m17/clip', { ...clipOf(2), film: FILM });
+  await call('POST', '/api/send', {});
+  // Nothing is handed out while a version may be in the code, to the hub's agent or to one of the person's own.
+  await pause(1200);
+  assert.equal(runs().length, from);
+  assert.equal((await editOf('m17')).status, 'sent');
+  assert.deepEqual((await call('GET', '/agent/work?agent=bridge&wait=0')).edits, []);
+  assert.match(source(), /cards grid/);
+  // Taken out, the trial is over, and the message goes with its clip.
+  await tryIt('n17', 0);
+  asOriginal();
+  const run = await until(() => runs().slice(from).find((one) => one.prompt.includes(words)), 'the message to be handed over');
+  const { told, edit } = toldIn(run);
+  assert.equal(edit.about, 'the whole page');
+  assert.deepEqual(edit.clip.frames.map((frame) => frame.file), clip.frames.map((frame) => frame.file));
+  assert.equal(times(told, CLIP_SAID), 1);
+  // Answered, a message is over, and its clip goes with it.
+  await until(async () => !(await editOf('m17')), 'the message to be answered');
+  assert.deepEqual(keptFor('m17'), []);
   await clear();
 });

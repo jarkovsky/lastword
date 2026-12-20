@@ -29,6 +29,7 @@ import {
   wordsOf,
 } from './dom.js';
 import { looksLike, takeLook } from './look.js';
+import { type Taken, toUpload } from './record.js';
 import { type Atom, type Change, atomsOf, keepEdgeSpace, lockAtom, textChanges, unlock } from './retype.js';
 import { Shots } from './shots.js';
 import { type SetAside, putBack, setUnseenAside } from './unseen.js';
@@ -820,8 +821,10 @@ export class Session {
    * Pins a request in words to an element, or rewords one that is already there.
    * `quote` holds the words the person had selected, when the note is about those.
    * Without an element the note is a message about the page as a whole.
+   * `versions` is how many versions of the element it asks for, if it does.
+   * `clip` is what the person recorded of the page for it: null takes away the clip it had, and nothing leaves it.
    */
-  setNote(block: HTMLElement | null, note: string, existingId?: string, quote?: string, versions?: number): string {
+  setNote(block: HTMLElement | null, note: string, existingId?: string, quote?: string, versions?: number, clip?: Taken | null): string {
     const previous = existingId ? this.edit(existingId) : undefined;
     const target = block ? (this.previewOf(block)?.[1].block ?? block) : null;
     const now = Date.now();
@@ -838,11 +841,17 @@ export class Session {
       versions: versions && block ? { count: versions, list: [] } : undefined,
       reach: 0,
       status: 'pending',
+      clip: clip === undefined ? previous?.clip : undefined,
       createdAt: previous?.createdAt ?? now,
       updatedAt: now,
     };
     this.putEdit(edit);
-    this.save(edit);
+    // The clip goes once the note is there to take it, and before a send: a send waits for it.
+    const upload = clip && toUpload(clip);
+    this.save(edit, () => {
+      if (clip === null) return this.api.removeClip(edit.id);
+      return upload ? upload.then((pictures) => this.api.saveClip(edit.id, pictures)) : Promise.resolve();
+    });
     this.hooks.changed();
     return edit.id;
   }
@@ -997,7 +1006,7 @@ export class Session {
    * Answers what the agent made of a note with another request, such as "even lighter".
    * The note goes to the agent again, with everything that was said about it before.
    */
-  async follow(id: string, note: string): Promise<void> {
+  async follow(id: string, note: string, clip?: Taken): Promise<void> {
     const edit = this.edit(id);
     const text = note.trim();
     if (!edit || !text) return;
@@ -1007,7 +1016,11 @@ export class Session {
     // An answer to versions asks for new ones, as the hub will say: none are made yet.
     const versions = edit.versions && !edit.versions.chosen ? { ...edit.versions, list: [], stopped: undefined } : edit.versions;
     this.answer(edit, { note: text, undo: undefined, before: shows ?? edit.before, versions });
-    await this.api.follow(id, text, shows).catch(() => this.unanswer(edit, 'Could not send. Is the dev server still running?'));
+    try {
+      await this.api.follow(id, text, shows, clip && (await toUpload(clip)));
+    } catch {
+      this.unanswer(edit, 'Could not send. Is the dev server still running?');
+    }
   }
 
   /**
@@ -1026,11 +1039,12 @@ export class Session {
     const now = Date.now();
     const thread = [...(edit.thread ?? [])];
     if (edit.undo) thread.push({ by: 'person', text: '', at: edit.updatedAt, undo: true });
-    else if (edit.note) thread.push({ by: 'person', text: edit.note, at: edit.updatedAt });
+    else if (edit.note) thread.push({ by: 'person', text: edit.note, at: edit.updatedAt, ...(edit.clip ? { clip: edit.clip } : {}) });
     if (edit.result) thread.push({ by: 'agent', text: edit.result, at: now });
     this.reported.delete(edit.id);
     this.likeness.delete(edit.id);
-    this.putEdit({ ...edit, ...next, thread, result: undefined, confirmedBy: undefined, status: 'sent', updatedAt: now });
+    // A clip that comes with the answer is known once the hub has it.
+    this.putEdit({ ...edit, ...next, thread, clip: undefined, result: undefined, confirmedBy: undefined, status: 'sent', updatedAt: now });
     this.refresh();
   }
 
@@ -1277,9 +1291,13 @@ export class Session {
 
   // ---- Keeping the page in step ----
 
-  private save(edit: Edit): void {
+  /** Saves an edit with the hub, and does `then` once it is saved. A send waits for both. */
+  private save(edit: Edit, then?: () => Promise<unknown>): void {
     this.track(
-      this.api.saveEdit(edit).catch(() => this.hooks.notify('Could not save the edit. Is the dev server still running?')),
+      this.api.saveEdit(edit).then(
+        () => then?.().catch(() => this.hooks.notify('Could not keep the clip. Is the dev server still running?')),
+        () => this.hooks.notify('Could not save the edit. Is the dev server still running?'),
+      ),
     );
   }
 

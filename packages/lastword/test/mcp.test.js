@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -12,6 +12,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ErrorCode, ListResourcesResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { startHub } from '../dist/hub/server.js';
+import { FILM, clipOf } from './support.js';
 import { CHANNEL_INSTRUCTIONS, CHANNEL_MESSAGE, INSTRUCTIONS } from '../dist/mcp/guide.js';
 import { Hubs } from '../dist/mcp/hubs.js';
 
@@ -346,6 +347,45 @@ test('an answer to a note reaches the agent with what was said before, and a not
   assert.equal(kept.thread.length, 4);
 });
 
+test("a clip reaches the person's own agent as pictures it can open from where it works, earlier ones with what was asked then", async () => {
+  const note = { ...edit('m9', 'Old words', ''), kind: 'note', note: 'The heading jumps when the page loads' };
+  await page('POST', '/api/edits', note);
+  const recorded = (await page('PUT', '/api/edits/m9/clip', { ...clipOf(2), film: FILM })).clip;
+  assert.ok(recorded.film);
+  await page('POST', '/api/send', { ids: ['m9'] });
+  const take = async () => {
+    const message = await waitForEdits(5);
+    return { message, note: JSON.parse(message.match(/\{[\s\S]*\}/)[0]).edits.find((item) => item.id === 'm9') };
+  };
+  let got = await take();
+  // The agent works at the top of the monorepo: the pictures are named from there, and are there.
+  assert.deepEqual(got.note.clip, {
+    lastedSeconds: 1.7,
+    frames: recorded.frames.map((frame) => ({ file: `apps/web/${frame.file}`, atSeconds: frame.at })),
+  });
+  for (const frame of got.note.clip.frames) assert.ok(existsSync(join(root, frame.file)), frame.file);
+  assert.match(got.message, /A "clip" is what the person recorded of the page/);
+  assert.ok(got.message.indexOf('A "clip" is what') < got.message.indexOf('"clip": {'));
+  // The film the page keeps for the person is not named to the agent.
+  assert.doesNotMatch(got.message, /film|webm/i);
+  await reportEdits([{ id: 'm9', status: 'applied', note: 'Gave the heading its height.' }]);
+
+  await page('POST', '/api/follow', { id: 'm9', note: 'Better, but the button still moves', clip: clipOf(1) });
+  got = await take();
+  assert.equal(got.note.clip.frames.length, 1);
+  assert.deepEqual(got.note.earlier[0], { person: 'The heading jumps when the page loads', clip: { lastedSeconds: 1.7, frames: [
+    { file: `apps/web/${recorded.frames[0].file}`, atSeconds: 0 },
+    { file: `apps/web/${recorded.frames[1].file}`, atSeconds: 1.5 },
+  ] } });
+  // Turned down, the note is about the code as it was: the clips stay with what was asked, and none is asked about.
+  await reportEdits([{ id: 'm9', status: 'applied', note: 'Held the button still.' }]);
+  await page('POST', '/api/reject', { id: 'm9' });
+  got = await take();
+  assert.equal(got.note.clip, undefined);
+  await reportEdits([{ id: 'm9', status: 'applied', note: 'It reads as before.' }]);
+  assert.equal(existsSync(join(app, '.lastword/clips/m9')), false);
+});
+
 test('a wait the agent cancels stops at once, and the bridge goes on answering', async () => {
   // Earlier tests left edits that were taken and never reported. Finish them, so that there is nothing to hand over.
   for (;;) {
@@ -369,13 +409,13 @@ test('a wait the agent cancels stops at once, and the bridge goes on answering',
 });
 
 test('versions of a note are built one at a time: a report is answered once the page has the picture, and each is put back', async () => {
-  await page('POST', '/api/edits', { ...edit('m9', 'Old words', ''), kind: 'note', note: 'Try other layouts', versions: { count: 2 } });
-  await page('POST', '/api/send', { ids: ['m9'] });
+  await page('POST', '/api/edits', { ...edit('m10', 'Old words', ''), kind: 'note', note: 'Try other layouts', versions: { count: 2 } });
+  await page('POST', '/api/send', { ids: ['m10'] });
   const take = async () => {
     const message = await waitForEdits(5);
-    return { message, note: JSON.parse(message.match(/\{[\s\S]*\}/)[0]).edits.find((item) => item.id === 'm9') };
+    return { message, note: JSON.parse(message.match(/\{[\s\S]*\}/)[0]).edits.find((item) => item.id === 'm10') };
   };
-  const versionsOf = async () => (await hubState()).edits.find((item) => item.id === 'm9').versions;
+  const versionsOf = async () => (await hubState()).edits.find((item) => item.id === 'm10').versions;
 
   let got = await take();
   assert.equal(got.note.note, 'Try other layouts');
@@ -384,10 +424,10 @@ test('versions of a note are built one at a time: a report is answered once the 
   assert.match(got.message, /report_edits answers once the page has taken its picture/);
   // What the agent is told to do comes before the data.
   assert.ok(got.message.indexOf('Build the one') < got.message.indexOf('"build": 1'));
-  const reported = reportEdits([{ id: 'm9', status: 'applied', note: 'A grid of two' }]);
+  const reported = reportEdits([{ id: 'm10', status: 'applied', note: 'A grid of two' }]);
   await soon(async () => (await versionsOf()).waiting === 1, 100, 40);
-  await page('PUT', '/api/edits/m9/versions/1', { look: { html: '<div>grid</div>', width: 20, height: 10, mark: 'grid' } });
-  assert.match(await reported, /m9: the page has taken the picture of this version\. Its next step, putting it back, is waiting for you\./);
+  await page('PUT', '/api/edits/m10/versions/1', { look: { html: '<div>grid</div>', width: 20, height: 10, mark: 'grid' } });
+  assert.match(await reported, /m10: the page has taken the picture of this version\. Its next step, putting it back, is waiting for you\./);
 
   got = await take();
   assert.deepEqual(got.note.versions, { putBack: true });
@@ -396,17 +436,17 @@ test('versions of a note are built one at a time: a report is answered once the 
   assert.equal(got.note.madeIsIncomplete, true);
   assert.match(got.message, /A note with "putBack" holds one of its versions in the code: put the code back exactly as it was before the note/);
   assert.doesNotMatch(got.message, /Build the one "build"/);
-  assert.match(await reportEdits([{ id: 'm9', status: 'applied' }]), /m9: recorded\. Its next step is waiting for you\./);
+  assert.match(await reportEdits([{ id: 'm10', status: 'applied' }]), /m10: recorded\. Its next step is waiting for you\./);
 
   got = await take();
   assert.deepEqual(got.note.versions, { count: 2, build: 2, built: ['A grid of two'] });
   // No page is open to take this one: the hub says so after a moment, and no more are built.
-  assert.match(await reportEdits([{ id: 'm9', status: 'applied', note: 'One long column' }]), /m9: no page took a picture of this version/);
+  assert.match(await reportEdits([{ id: 'm10', status: 'applied', note: 'One long column' }]), /m10: no page took a picture of this version/);
   got = await take();
   assert.deepEqual(got.note.versions, { putBack: true });
-  assert.match(await reportEdits([{ id: 'm9', status: 'applied' }]), /m9: the code is as it was, and the versions are ready for the person to compare\./);
+  assert.match(await reportEdits([{ id: 'm10', status: 'applied' }]), /m10: the code is as it was, and the versions are ready for the person to compare\./);
 
-  const kept = (await hubState()).edits.find((item) => item.id === 'm9');
+  const kept = (await hubState()).edits.find((item) => item.id === 'm10');
   assert.equal(kept.status, 'landed');
   assert.deepEqual(kept.versions.list.map((version) => [version.says, version.seen]), [['A grid of two', 'shown'], ['One long column', 'unseen']]);
   assert.equal(kept.versions.dirty, undefined);

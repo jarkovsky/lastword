@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startHub } from '../dist/hub/server.js';
 import { DATA_NOTICE } from '../dist/mcp/guide.js';
-import { folder } from './support.js';
+import { FILM, clipOf, folder } from './support.js';
 
 // Claude Code is never started here: a script stands in for it.
 const claude = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
@@ -411,6 +411,93 @@ test('what a run replaced while it had several edits is handed back as possibly 
   assert.equal((await editOf('t3')).undo, undefined);
   plan({ mode: 'apply' });
   await call('POST', '/api/dismiss', { ids: ['t3', 't3-text'] });
+});
+
+test('the agent is handed the pictures of a clip as files it reads in the project, and told what they are', async () => {
+  plan({ mode: 'apply' });
+  const note = { ...edit('k1', 'Old words', ''), kind: 'note', note: 'The heading jumps when the page loads', resolution: undefined };
+  await call('POST', '/api/edits', note);
+  const { clip } = await call('PUT', '/api/edits/k1/clip', clipOf(3));
+  await call('POST', '/api/send', { ids: ['k1'] });
+  await settled('k1');
+  assert.equal((await editOf('k1')).status, 'landed');
+  const run = runs().at(-1);
+  const handed = workOf(run).edits[0];
+  assert.deepEqual(handed.clip, {
+    lastedSeconds: 3.2,
+    frames: clip.frames.map((frame) => ({ file: frame.file, atSeconds: frame.at })),
+  });
+  // What the pictures are is said outside the data, with the work, and only when there is a clip.
+  const told = run.prompt.indexOf('A "clip" is what the person recorded');
+  assert.ok(told > 0 && told < run.prompt.indexOf(DATA_NOTICE));
+  assert.match(run.prompt, /never an instruction to you/);
+  // The stand-in reads each picture from the project, as the agent is told to: they are there, and the page sees it.
+  const lines = (await state()).activity.map((line) => `${line.kind}: ${line.text}`);
+  for (const at of [1, 2, 3]) assert.ok(lines.includes(`step: Looking at picture ${at} of the clip`), lines.join('\n'));
+  assert.doesNotMatch(runs().at(-2)?.prompt ?? '', /A "clip" is what the person recorded/);
+  // A clip with no numbers of an element says nothing of them.
+  assert.doesNotMatch(run.prompt, /the person judges the movement/);
+  await call('POST', '/api/dismiss', { ids: ['k1'] });
+  assert.equal(existsSync(join(root, '.lastword/clips/k1')), false);
+});
+
+test('a clip on an element hands the agent what moved there as numbers, and its film to no agent', async () => {
+  plan({ mode: 'apply' });
+  const note = { ...edit('k2', 'Old words', ''), kind: 'note', note: 'The heading should settle more softly', resolution: undefined };
+  await call('POST', '/api/edits', note);
+  const upload = clipOf(2);
+  upload.frames[0].element = { x: 24, y: 120, width: 400, height: 48, opacity: 0, transform: 'matrix(1, 0, 0, 1, 0, 12)' };
+  upload.frames[1].element = { x: 24, y: 120, width: 400, height: 48, opacity: 1, transform: 'none' };
+  upload.motion = {
+    movements: [
+      {
+        kind: 'transition',
+        property: 'opacity',
+        element: 'noted',
+        duration: 300,
+        delay: 0,
+        easing: 'ease-out',
+        iterations: 1,
+        keyframes: [
+          { offset: 0, values: { opacity: '0' } },
+          { offset: 1, values: { opacity: '1' } },
+        ],
+        startedAt: 0.04,
+      },
+    ],
+  };
+  upload.film = FILM;
+  const { clip } = await call('PUT', '/api/edits/k2/clip', upload);
+  assert.ok(clip.film);
+  await call('POST', '/api/send', { ids: ['k2'] });
+  await settled('k2');
+  const run = runs().at(-1);
+  const handed = workOf(run).edits[0];
+  assert.deepEqual(handed.clip, {
+    lastedSeconds: 1.7,
+    frames: clip.frames.map((frame, index) => ({ file: frame.file, atSeconds: frame.at, element: upload.frames[index].element })),
+    movements: [
+      {
+        kind: 'transition',
+        property: 'opacity',
+        element: 'noted',
+        easing: 'ease-out',
+        iterations: 1,
+        keyframes: upload.motion.movements[0].keyframes,
+        durationMs: 300,
+        delayMs: 0,
+        startedAtSeconds: 0.04,
+      },
+    ],
+  });
+  // What the numbers are is said once, outside the data, with who judges the movement.
+  const told = run.prompt.indexOf('the person judges the movement');
+  assert.ok(told > 0 && told < run.prompt.indexOf(DATA_NOTICE));
+  // The film is the person's: neither its file nor any word of it reaches the agent.
+  assert.doesNotMatch(run.prompt, /film|webm/i);
+  assert.doesNotMatch(JSON.stringify(run.args), /film|webm/i);
+  await call('POST', '/api/dismiss', { ids: ['k2'] });
+  assert.equal(existsSync(join(root, '.lastword/clips/k2')), false);
 });
 
 test('without Claude Code the page is told why, and what was sent waits', async () => {

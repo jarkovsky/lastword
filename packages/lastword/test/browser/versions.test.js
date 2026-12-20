@@ -89,6 +89,27 @@ const look = (page) =>
     };
   });
 
+/**
+ * On the card of the note: whether each of its buttons lies wholly inside what its list shows at once, and how many
+ * lines the placeholder of its box to answer in takes, as measured by the box: an empty box is as tall as its placeholder.
+ */
+const inSight = (page) =>
+  page.evaluate(() => {
+    const card = [...document.querySelectorAll('last-word-pin')].map((pin) => pin.shadowRoot.querySelector('.popover')).find(Boolean);
+    const list = card.querySelector('.items');
+    const top = list.getBoundingClientRect().top + list.clientTop;
+    const bottom = top + list.clientHeight;
+    const seen = {};
+    for (const button of card.querySelectorAll('.btn')) {
+      const box = button.getBoundingClientRect();
+      seen[button.textContent.trim()] = box.top >= top && box.bottom <= bottom;
+    }
+    const field = card.querySelector('.answer textarea');
+    const style = getComputedStyle(field);
+    const words = field.scrollHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    return { ...seen, placeholderLines: field.value ? null : Math.round(words / parseFloat(style.lineHeight)) };
+  });
+
 test('versions of an element are made one after another and flipped through in place, by pointer and keys, and the one used is built for good', { skip, timeout: TIMEOUT }, async () => {
   // Slow enough that the first can be looked at well before the last is made.
   plan({ mode: 'apply', delay: 800, versions: VERSIONS });
@@ -186,6 +207,18 @@ test('versions of an element are made one after another and flipped through in p
     assert.doesNotMatch(read(source), /repeat\(2, 1fr\)|get paid on time/);
     await until(async () => (await features.evaluate((element) => getComputedStyle(element).backgroundColor)) === 'rgb(254, 243, 199)', 'the page to show it');
     await cardButton(page, 'Resolve').waitFor();
+    // What finishes the note is in sight without scrolling the card, and the placeholder of the box to answer in
+    // takes one line.
+    let last = '';
+    const finish = await until(async () => {
+      const now = await inSight(page);
+      // Twice the same: the card has settled.
+      const still = JSON.stringify(now) === last;
+      last = JSON.stringify(now);
+      return still && now;
+    }, 'the card to settle');
+    assert.deepEqual([finish.Resolve, finish.Reject], [true, true], 'Resolve and Reject lie inside what the card shows at once');
+    assert.equal(finish.placeholderLines, 1, 'the placeholder of the box to answer in takes one line');
     await click(page, cardButton(page, 'Resolve'));
     await until(async () => (await edits()).length === 0, 'the note to be done');
   } finally {

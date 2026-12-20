@@ -3,12 +3,14 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { foldTypography } from '../core/markdown.js';
 import { ProjectIndex, linkedPackages, normalizeText } from '../core/project.js';
+import { Clips, type Recorded } from './clips.js';
 import { NOT_THE_SOURCE, placeFor, writeDirect } from './direct.js';
 import { NOT_COMPLETE, NO_RECORD, OWN_ONLY, type Restored, SHARED, TOO_MUCH, type Wrote, incomplete, planAgain, planBack, recover, standing, writePlan } from './restore.js';
 import {
   type AgentActivity,
   type AgentPresence,
   type AgentWork,
+  type Clip,
   type Edit,
   type EditResult,
   type HubState,
@@ -59,6 +61,8 @@ const MAX_SAYS = 160;
 export const TRIAL_GONE_MS = 8_000;
 /** Why a version is not tried while an agent is at work, in the dev server's words. */
 const AGENT_AT_WORK = 'an agent is at work in the code';
+/** How many clips of one note are kept: the latest. An older turn of its conversation is handed over without its pictures. */
+const MAX_CLIPS = 4;
 
 /** What an edit that waits on the page to be sent starts from: nothing of an earlier sending is left on it. */
 const UNSENT = {
@@ -113,6 +117,7 @@ interface Answered {
   direct: boolean | undefined;
   /** The note's versions as they stood: an answer starts a new round, and a choice ends one. */
   versions: Versions | undefined;
+  clip: Clip | undefined;
   /** How many turns the answer added to the note's history. */
   added: number;
 }
@@ -194,6 +199,8 @@ export class Store extends EventEmitter {
   private readonly looks: string;
   /** Where what the hub's own agent wrote for each note is kept, one file for each. */
   private readonly records: string;
+  /** The pictures of what the person recorded for notes. */
+  private readonly clips: Clips;
 
   constructor(
     readonly root: string,
@@ -213,6 +220,7 @@ export class Store extends EventEmitter {
     this.file = join(dir, 'state.json');
     this.looks = join(dir, 'looks');
     this.records = join(dir, 'wrote');
+    this.clips = new Clips(root);
     // Notes whose turn of versions was cut off by the hub stopping. What the agent changed in it may not have been heard.
     const cut: string[] = [];
     try {
@@ -268,6 +276,7 @@ export class Store extends EventEmitter {
     // A version that was being tried when the hub stopped without taking it out is taken out first thing.
     for (const edit of this.edits.values()) if (edit.versions?.live && inRound(edit)) this.leftLive(edit);
     for (const edit of this.edits.values()) if (edit.status === 'working' && edit.versions?.waiting) this.awaitPicture(edit);
+    this.clips.keep(this.heldClips());
   }
 
   state(): HubState {
@@ -339,6 +348,9 @@ export class Store extends EventEmitter {
     if (existing && (inCode(existing) || holdsVersion(existing))) return existing;
     const now = Date.now();
     const saved: Edit = { ...edit, ...UNSENT, versions: askedVersions(edit), createdAt: existing?.createdAt ?? now, updatedAt: now };
+    // The hub alone says which clips there are: it wrote them, and an agent is pointed at them.
+    saved.clip = existing?.clip;
+    if (saved.thread) saved.thread = saved.thread.map(({ clip: _, ...turn }) => turn);
     if (saved.kind !== 'text' && !saved.target.parent && !saved.resolution) {
       // An element with no place of its own, as a Markdown file renders them: find it by its first words.
       const words = firstWords(saved.beforeHtml ?? '') || saved.before;
@@ -356,7 +368,7 @@ export class Store extends EventEmitter {
     if (this.dropEdit(id)) this.changed();
   }
 
-  /** Drops an edit, and everything kept with it: its pictures first of all. Every edit that goes, goes through here. */
+  /** Drops an edit, and everything kept with it: its pictures first of all, and its clips with the next change. Every edit that goes, goes through here. */
   private dropEdit(id: string): boolean {
     const versions = this.edits.get(id)?.versions ? MOST_VERSIONS : 0;
     for (let version = 0; version <= versions; version++) {
@@ -412,6 +424,48 @@ export class Store extends EventEmitter {
     }
   }
 
+  /**
+   * Gives a note that waits to be sent what the person recorded of the page for it, in place of what was
+   * recorded before, or takes its clip off with null. A clip that comes with an answer to a note is kept by
+   * `follow`. Null when there is no such note, or the pictures cannot be written.
+   */
+  setClip(id: string, recorded: Recorded | null): Edit | null {
+    const edit = this.edits.get(id);
+    if (edit?.kind !== 'note' || edit.status !== 'pending') return null;
+    const clip = recorded && this.clips.save(id, recorded);
+    if (recorded && !clip) return null;
+    edit.clip = clip ?? undefined;
+    edit.updatedAt = Date.now();
+    this.changed();
+    return edit;
+  }
+
+  /** Where a picture of a clip is, by its path under `.lastword/clips`, when the name is one the hub makes. */
+  clipFile(path: string): { dir: string; name: string } | null {
+    return this.clips.file(path);
+  }
+
+  /** Every clip a note holds, with the one an answer took the place of. Clips held by none are removed in `changed`. */
+  private *heldClips(): Iterable<Clip> {
+    for (const edit of this.edits.values()) {
+      if (edit.clip) yield edit.clip;
+      for (const turn of edit.thread ?? []) if (turn.clip) yield turn.clip;
+    }
+    for (const stood of this.answered.values()) if (stood.clip) yield stood.clip;
+  }
+
+  /** Keeps a note's latest clips only: an older turn is handed over without its pictures. */
+  private fewerClips(edit: Edit): void {
+    const held = [...(edit.thread ?? []).filter((turn) => turn.clip), ...(edit.clip ? [edit] : [])];
+    for (const old of held.slice(0, Math.max(0, held.length - MAX_CLIPS))) old.clip = undefined;
+  }
+
+  /** Lets go of every clip of a note whose code is as it was before it: what was recorded shows what is gone. Removed in `changed`. */
+  private forgetClips(edit: Edit): void {
+    edit.clip = undefined;
+    for (const turn of edit.thread ?? []) turn.clip = undefined;
+  }
+
   /** Clears edits that are finished, so the page stops showing them. A note whose version may be in the code stays. */
   dismiss(ids: string[]): void {
     let removed = false;
@@ -453,6 +507,8 @@ export class Store extends EventEmitter {
       edit.notWritten = undefined;
       return;
     }
+    // A clip that came with the answer goes with it.
+    edit.clip = stood.clip;
     edit.note = stood.note;
     edit.result = stood.result;
     edit.status = stood.status;
@@ -480,8 +536,10 @@ export class Store extends EventEmitter {
     const thread = [...(edit.thread ?? [])];
     const before = thread.length;
     // What the person asked last. A note that was turned down asked for nothing in words.
+    // A clip belongs to the request it was recorded with, and goes into the history with it.
+    const clip = edit.clip ? { clip: edit.clip } : {};
     if (edit.undo) thread.push({ by: 'person', text: '', at: edit.updatedAt, undo: true });
-    else if (edit.note) thread.push({ by: 'person', text: edit.note, at: edit.updatedAt });
+    else if (edit.note) thread.push({ by: 'person', text: edit.note, at: edit.updatedAt, ...clip });
     // What answered it last: the agent, or Last Word itself when it put the code back.
     if (edit.result) thread.push({ by: edit.direct ? 'lastword' : 'agent', text: edit.result, at: now });
     this.answered.set(edit.id, {
@@ -492,9 +550,11 @@ export class Store extends EventEmitter {
       undo: edit.undo,
       direct: edit.direct,
       versions: edit.versions && structuredClone(edit.versions),
+      clip: edit.clip,
       added: thread.length - before,
     });
     edit.notWritten = undefined;
+    edit.clip = undefined;
     edit.thread = thread.slice(-MAX_TURNS);
     // Sent as something new: what the agent said last is in the history, not a reason to try again,
     // so `handOver` keeps no `previous` of it.
@@ -503,16 +563,21 @@ export class Store extends EventEmitter {
 
   /**
    * The person answers what the agent made of a note with another request: "even lighter".
-   * It goes to the agent with everything said before. `shows` is what the element reads now.
+   * It goes to the agent with everything said before. `shows` is what the element reads now,
+   * and `upload` what the person recorded of the page with the answer, if they did.
    */
-  follow(id: string, note: string, shows?: string): Edit | null {
+  follow(id: string, note: string, shows?: string, recorded?: Recorded): Edit | null {
     const edit = this.answeredNote(id);
     const text = String(note ?? '').trim().slice(0, MAX_NOTE);
     // Versions are answered by choosing one, or the original: there is no second round of them.
     if (!edit || !text || inRound(edit)) return null;
+    const clip = recorded ? this.clips.save(id, recorded) : undefined;
+    if (clip === null) return null;
     this.turnOver(edit);
     edit.note = text;
     edit.undo = undefined;
+    edit.clip = clip;
+    this.fewerClips(edit);
     if (typeof shows === 'string' && shows.trim()) edit.before = shows.slice(0, 400);
     this.handOver(edit);
     this.changed();
@@ -534,9 +599,10 @@ export class Store extends EventEmitter {
     const back = this.options.direct ? this.putBack(id) : null;
     if (back?.ok) {
       this.answered.delete(id);
-      // The code is as it was before the note: there is nothing left to put back.
+      // The code is as it was before the note: there is nothing left to put back, and nothing recorded for it to show.
       this.made.delete(id);
       this.forgetWrote(id);
+      this.forgetClips(edit);
       edit.status = 'landed';
       edit.confirmedBy = 'source';
       edit.direct = true;
@@ -1569,10 +1635,11 @@ export class Store extends EventEmitter {
       // Answered: there is no going back to how it stood before.
       this.answered.delete(edit.id);
       if (edit.kind === 'note') {
-        // The code is as it was before the note, so there is nothing left to put back.
+        // The code is as it was before the note, so there is nothing left to put back, and what was recorded for it shows what is gone.
         if (edit.undo && result.status !== 'failed') {
           this.made.delete(edit.id);
           this.forgetWrote(edit.id);
+          this.forgetClips(edit);
         } else if (!seen) {
           this.markPartial(edit.id);
           this.addWrote([edit.id], incomplete(OWN_ONLY));
@@ -1686,6 +1753,7 @@ export class Store extends EventEmitter {
 
   private changed(): void {
     this.prune();
+    this.clips.keep(this.heldClips());
     this.emit('change');
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {

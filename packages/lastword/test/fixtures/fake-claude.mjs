@@ -12,7 +12,9 @@
 //                   For a note that asks for versions: "versions": [{ "says", "changes" }], one for each version it
 //                   builds, and "breakAt" or "hangAt": the version it makes its changes for and then fails or hangs on.
 //                   "failBack": true fails to put a version back.
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+// A note that comes with a clip has the pictures of the clip read first, each with a Read call, as the agent is
+// told to, whatever the turn is for; a picture that is not there fails the note.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 
 const args = process.argv.slice(2);
@@ -88,6 +90,18 @@ const write = async (file, content) => {
   say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `w${step}`, content: 'written' }] } });
 };
 for (const edit of data.edits) {
+  if (edit.clip) {
+    // The pictures of a clip are read first, as the agent is told, from the folder it works in.
+    const missing = edit.clip.frames.find((frame) => !existsSync(fileOf(frame.file)));
+    for (const frame of edit.clip.frames) {
+      say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `r${++step}`, name: 'Read', input: { file_path: fileOf(frame.file) } }] } });
+      say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `r${step}`, content: 'a picture' }] } });
+    }
+    if (missing) {
+      results.push({ id: edit.id, status: 'failed', note: `A picture of the clip is not there: ${missing.file}` });
+      continue;
+    }
+  }
   const build = edit.versions?.build ?? edit.versions?.use;
   if (build) {
     // One version of a note: its changes, and a line that says what it is.

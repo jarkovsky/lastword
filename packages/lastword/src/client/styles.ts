@@ -276,14 +276,54 @@ button.field:hover { border-color: var(--edge-on); }
 .item .reply + .compare { margin-top: 7px; }
 .item .turn { margin: 7px 2px 0; color: var(--muted); font-size: 12px; }
 .item .turn + .compare, .item .compare + .turn { margin-top: 7px; }
-.answer { display: flex; align-items: flex-end; gap: 4px; margin-top: 9px; padding: 3px; background: var(--paper); border: 1px solid var(--line-strong); border-radius: 12px; }
+.answer { display: flex; align-items: flex-end; margin-top: 9px; padding: 3px; background: var(--paper); border: 1px solid var(--line-strong); border-radius: 12px; }
 .answer:focus-within { border-color: var(--edge-on); }
+/* The words run up to the round controls beside them, which keep room around their marks: so the longest of the
+   box's prompts takes one line with the control that records a clip in the row as well. */
 .answer textarea {
-  display: block; flex: 1; min-width: 0; height: 30px; min-height: 30px; max-height: 110px; padding: 6px 7px; border: 0; background: none; outline: none; resize: none;
+  display: block; flex: 1; min-width: 0; height: 30px; min-height: 30px; max-height: 110px; padding: 6px 0 6px 7px; border: 0; background: none; outline: none; resize: none;
   font: inherit; font-size: 13px; line-height: 1.4; color: var(--text);
 }
-.answer .plane { width: 28px; height: 28px; border-radius: 14px; }
+.answer .plane { width: 28px; height: 28px; border-radius: 14px; margin-left: 4px; }
 .actions { display: flex; gap: 6px; margin-top: 10px; justify-content: flex-end; align-items: center; }
+
+/* A clip: the pictures the agent gets, in order, each with its time. It lies inside a card, so it is plain fills, never glass. */
+.clip { margin: 6px 0 0; }
+.card .clip-slot, .composer .clip-slot { padding: 0 12px; }
+.card .clip-slot:not(:empty) { padding-bottom: 6px; }
+.composer .clip-slot:not(:empty) { padding-top: 10px; }
+.clip .cap { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+.clip .said { color: var(--muted); font-size: 12px; margin: -2px 0 6px; }
+.clip .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 5px; }
+.clip figure { position: relative; margin: 0; border-radius: 8px; overflow: hidden; background: var(--well); box-shadow: 0 0 0 1px var(--line); }
+.clip img { display: block; width: 100%; height: auto; }
+/* A time lies over a picture of any page: ink, like what the editor draws on the page itself. */
+.clip figcaption { position: absolute; right: 3px; bottom: 3px; padding: 0 4px; border-radius: 4px; background: var(--ink); color: var(--ink-text); font-size: 10.5px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.clip .do-clip { display: flex; gap: 2px; margin: 4px -7px 0; }
+.clip-note { color: var(--muted); font-size: 12px; padding: 6px 0 2px; }
+.item .clip { margin-top: 6px; }
+/* On a note's card, smaller: a conversation can hold several clips, and the box to answer in comes after them. */
+.item .clip .shots { grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); }
+/* The control that starts a recording is as quiet as the other controls beside it, and like them only its fill changes. */
+.rec { height: 28px; min-width: 28px; border-radius: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex: none; color: var(--soft); transition: background-color .12s, color .12s; }
+.rec:hover { background: var(--fill-hover); color: var(--text); }
+.rec[hidden] { display: none; }
+.rec.worded { padding: 0 9px 0 7px; font-size: 12.5px; font-weight: 500; }
+.answering .clip-slot:not(:empty) { margin-top: 9px; }
+
+/* While the page is recorded, all there is of the editor: glass where the round button waits, with the time and Stop.
+   No red: the browser shows its own sign that the tab is shared, and red is for what failed. */
+.recording {
+  position: fixed; right: 14px; bottom: 14px; z-index: 103; display: none; pointer-events: auto; align-items: center; gap: 8px; height: 34px; padding: 0 12px 0 11px; border-radius: 17px;
+  background: var(--glass); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); color: var(--text); box-shadow: var(--rim), var(--shadow-small);
+  font-size: 12.5px; font-weight: 500; white-space: nowrap; transition: background-color .12s;
+}
+.recording.on { display: inline-flex; }
+.recording:hover { background: linear-gradient(var(--fill), var(--fill)), var(--glass); }
+.recording:active { background: linear-gradient(var(--fill-hover), var(--fill-hover)), var(--glass); }
+.recording .mark { width: 9px; height: 9px; border-radius: 2px; background: var(--ink); flex: none; }
+.recording .time { font-variant-numeric: tabular-nums; color: var(--soft); }
+
 /* "Hold to see before" has a line of its own under what changed, the same in the card of a note and of a text: it changes nothing. */
 .item .peek { display: flex; margin-top: 8px; }
 .item .btn.held, .item .btn.held:hover { background: var(--ink); color: var(--ink-text); transform: none; }
@@ -471,7 +511,7 @@ button.field:hover { border-color: var(--edge-on); }
 @keyframes fade { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .sheet, .popover, .menu.fresh, .toast.on, .dock.open .thread { animation-name: fade; }
-  .rail, .switch i::after, .btn { transition: none; }
+  .rail, .switch i::after, .btn, .rec, .recording { transition: none; }
   .btn:active, .send:active { transform: none; }
 }
 /* Less transparency: the glass is frosted nearly through. */
@@ -526,6 +566,7 @@ const paths: Record<string, string> = {
   hide: '<path d="M2.2 8s2.1-3.8 5.8-3.8S13.8 8 13.8 8s-2.1 3.8-5.8 3.8S2.2 8 2.2 8z"/><path d="M3.2 12.8l9.6-9.6"/>',
   eye: '<path d="M2.2 8s2.1-3.8 5.8-3.8S13.8 8 13.8 8s-2.1 3.8-5.8 3.8S2.2 8 2.2 8z"/><circle cx="8" cy="8" r="1.8"/>',
   clock: '<circle cx="8" cy="8" r="5.4"/><path d="M8 5.2V8l1.9 1.4"/>',
+  record: '<circle cx="8" cy="8" r="5"/><circle cx="8" cy="8" r="1.6"/>',
 };
 
 export function icon(name: string): string {

@@ -1,4 +1,4 @@
-import { type ClientConfig, type Edit, type HubState, type Look, type OpenResult, type ResolveQuery, type Resolution, TOKEN_HEADER, type VariationRequest } from '../shared/protocol.js';
+import { type Clip, type ClientConfig, type ClipUpload, type Edit, type HubState, type Look, type OpenResult, type ResolveQuery, type Resolution, TOKEN_HEADER, type VariationRequest } from '../shared/protocol.js';
 
 const editPath = (id: string): string => `/api/edits/${encodeURIComponent(id)}`;
 
@@ -65,6 +65,32 @@ export class HubClient {
     return this.call('POST', '/api/versions/keep', { id });
   }
 
+  /** Keeps what the person recorded of the page for a note that waits to be sent, in place of what it had. */
+  saveClip(id: string, clip: ClipUpload): Promise<{ clip: Clip }> {
+    return this.call('PUT', `${editPath(id)}/clip`, clip);
+  }
+
+  removeClip(id: string): Promise<unknown> {
+    return this.call('DELETE', `${editPath(id)}/clip`);
+  }
+
+  /** A picture of a clip the hub keeps, got with the token in a header: an image's own address would have to hold it. */
+  async clipPicture(file: string): Promise<Blob> {
+    const path = `/api/clips/${file.replace(/^\.lastword\/clips\//, '')}`;
+    const response = await fetch(this.config.hub + path, { headers: { [TOKEN_HEADER]: this.config.token } });
+    if (!response.ok) throw new Error(`Last Word: the hub answered ${response.status} for ${path}.`);
+    return response.blob();
+  }
+
+  /**
+   * An address that opens a film in a tab, good for that film alone and for a few minutes. The page asks for it
+   * with the token, as for everything else; the address holds none, since a tab shows its address, keeps it in
+   * its history and hands it on when it is copied.
+   */
+  async watchFilm(film: string): Promise<string> {
+    return this.config.hub + (await this.call<{ url: string }>('POST', '/api/watch', { film })).url;
+  }
+
   send(ids?: string[]): Promise<{ sent: number; handed?: number; agent: HubState['agent'] }> {
     return this.call('POST', '/api/send', { ids });
   }
@@ -82,9 +108,12 @@ export class HubClient {
     return this.call('POST', '/api/recall', { id });
   }
 
-  /** Answers what an agent made of a note with another request. `shows` is what the note's element reads now. */
-  follow(id: string, note: string, shows?: string): Promise<Edit> {
-    return this.call('POST', '/api/follow', { id, note, shows });
+  /**
+   * Answers what an agent made of a note with another request. `shows` is what the note's element reads now,
+   * and `clip` what the person recorded of the page with the answer.
+   */
+  follow(id: string, note: string, shows?: string, clip?: ClipUpload): Promise<Edit> {
+    return this.call('POST', '/api/follow', { id, note, shows, clip });
   }
 
   /** Turns down what an agent made of a note: an agent is asked to put the code back. */

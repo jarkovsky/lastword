@@ -1,7 +1,8 @@
-import { type AgentActivity, type ClientConfig, type Edit, type HubState, type VariationRequest, aboutPage, inRound } from '../shared/protocol.js';
+import { type AgentActivity, CLIP_SECONDS, type ClientConfig, type Clip, type Edit, type HubState, type VariationRequest, aboutPage, inRound } from '../shared/protocol.js';
 import { agentWhy, plainBack } from '../shared/why.js';
 import { HubClient } from './api.js';
 import { ALT, type Child, MOD, button, counter, glyph, grow, h, isMac, keepCaret, line, onEnter, sendButton, solid, tool } from './build.js';
+import { type ClipHost, ClipRecorder, ClipSlot } from './clip.js';
 import { DockPlace } from './dock-place.js';
 import {
   CLONE_ATTR,
@@ -30,6 +31,8 @@ import { type Mode, Rail } from './rail.js';
 import { wrapsTo } from './ring.js';
 import { Session, UNREACHABLE, inHand } from './session.js';
 import { Spots, apart } from './spots.js';
+import { ClipPictures } from './pictures.js';
+import { keptStrip } from './strip.js';
 import { css, pageCss } from './styles.js';
 import { EXPLAIN_ATTR, Tips } from './tip.js';
 import { watchTone } from './tone.js';
@@ -487,10 +490,23 @@ class Editor {
   private readonly agentPane = h('div', { class: 'pane' }, this.feed, this.help);
   private readonly thread = h('div', { class: 'thread' }, this.changesPane, this.agentPane);
   private readonly sendAll = h('div');
+  /** Records the page for a clip, and stops it: one recording at a time, from whichever box asked. */
+  private readonly recorder = new ClipRecorder();
+  /** A clip recorded for the message about the page, until it is sent with it. */
+  private readonly messageClip = new ClipSlot(
+    this.recorder,
+    this.clipHost(() => this.message.focus({ preventScroll: true })),
+  );
   private readonly message = h('textarea', { placeholder: 'Ask for a change on this page…', rows: 2, 'aria-label': 'Message for the agent' });
   private readonly controls = h('div', { class: 'controls' });
   private readonly plane = sendButton(() => this.sendMessage());
-  private readonly composer = h('div', { class: 'composer' }, this.message, h('div', { class: 'under' }, this.controls, this.plane));
+  private readonly composer = h(
+    'div',
+    { class: 'composer' },
+    this.messageClip.el,
+    this.message,
+    h('div', { class: 'under' }, this.controls, this.messageClip.control(true), this.plane),
+  );
   private readonly dock = h('div', { class: 'dock' }, this.head, this.thread, this.sendAll, this.composer);
   /** Where the agent's card sits on the bottom edge, and moving it there by its head. */
   private readonly dockPlace = new DockPlace(
@@ -530,6 +546,13 @@ class Editor {
   private revealed = new Set<string>();
   /** What the person has typed in answer to a note and not sent, by the note. It outlasts the card it was typed in. */
   private drafts = new Map<string, string>();
+  /** What the person has recorded to go with an answer to a note, by the note. It outlasts the card, like the words. */
+  private answerClips = new Map<string, ClipSlot>();
+  /** The mode that was on when a recording began, to be on again when it ends. */
+  private modeBeforeClip: Mode = 'off';
+  /** Where the editor gets the pictures of a clip the hub keeps. */
+  private readonly api: HubClient;
+  private readonly pictures: ClipPictures;
   private fadeTimer = 0;
   /** Whether each change goes to the agent as soon as it is made. */
   private live = false;
@@ -571,6 +594,8 @@ class Editor {
 
   constructor(config: ClientConfig) {
     const api = new HubClient(config);
+    this.api = api;
+    this.pictures = new ClipPictures((file) => api.clipPicture(file));
     this.session = new Session(api, { changed: () => this.render(), notify: (message) => this.toast(message) });
 
     this.root = this.host.attachShadow({ mode: 'open' });
@@ -585,7 +610,7 @@ class Editor {
     );
     this.pins.style(this.root);
     // Pins are children of the editor's element, and show through this slot.
-    this.root.append(h('slot'), this.dock, this.toastBox, this.rail.el, this.launcher, this.tips.el);
+    this.root.append(h('slot'), this.dock, this.toastBox, this.rail.el, this.launcher, this.recorder.el, this.tips.el);
     this.hoverPin = this.pins.create(1, true);
     this.activePin = this.pins.create(2, true);
     this.tagPin = this.pins.create(3, true);
@@ -746,16 +771,21 @@ class Editor {
       this.session.endTrials();
       // A note that was being written is kept, as when the person clicks on.
       this.pop?.leave?.();
-      this.setMode('off');
-      this.closePopover();
-      this.tips.hide();
-      this.panelOpen = false;
-      this.pickerOpen = false;
-      this.revealed.clear();
-      const focused = this.root.activeElement;
-      if (focused instanceof HTMLElement) focused.blur();
+      this.putAway();
     }
     this.render();
+  }
+
+  /** Closes everything of the editor that lies over the page, and switches its mode off: what hiding it does. */
+  private putAway(): void {
+    this.setMode('off');
+    this.closePopover();
+    this.tips.hide();
+    this.panelOpen = false;
+    this.pickerOpen = false;
+    this.revealed.clear();
+    const focused = this.root.activeElement;
+    if (focused instanceof HTMLElement) focused.blur();
   }
 
   private setMode(mode: Mode): void {
@@ -921,6 +951,15 @@ class Editor {
   // ---- Keys ----
 
   private onKey(event: KeyboardEvent): void {
+    if (this.recorder.on) {
+      // While the page is recorded it hears every key, but the one that stops the recording.
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.recorder.stop();
+      }
+      return;
+    }
     // Whether this keyboard types with the key that shows and hides the editor: a letter, or an accent for the next one.
     const typesWithL = event.key === 'Dead' || /^\p{L}$/u.test(event.key.replace(/^l$/i, ''));
     if (inUi(event.target as Node)) {
@@ -1159,6 +1198,14 @@ class Editor {
 
   /** What the editor says about one of its buttons, named by its `data-explain`. */
   private explain(name: string): Node | null {
+    if (name === 'clip') {
+      return h(
+        'div',
+        null,
+        h('strong', null, 'Record a clip'),
+        h('p', null, `Show the agent what happens: use the page for up to ${CLIP_SECONDS} seconds. The agent gets a few still pictures of it, and for a note on an element, how that element moved, in numbers. You see the pictures before they are sent.`),
+      );
+    }
     if (name !== 'live') return null;
     const mode = (on: boolean, text: string): HTMLElement => h('div', { class: `mode ${this.live === on ? 'now' : ''}` }, h('b', null, on ? 'On' : 'Off'), h('span', null, text));
     return h(
@@ -1187,13 +1234,14 @@ class Editor {
   /** Writes to the agent about the page as a whole. */
   private sendMessage(): void {
     const text = this.message.value.trim();
-    if (!text) return;
+    if (this.messageClip.waitsForWords(text) || !text) return;
     this.message.value = '';
     this.fitMessage();
     // The answer is worth watching come in.
     this.tab = 'agent';
     this.panelOpen = true;
-    const id = this.session.setNote(null, text);
+    const id = this.session.setNote(null, text, undefined, undefined, undefined, this.messageClip.change());
+    this.messageClip.clear();
     void this.session.send([id]).then(() => this.render());
     this.render();
   }
@@ -1207,6 +1255,57 @@ class Editor {
     const written = !!this.message.value.trim();
     this.plane.classList.toggle('ready', written);
     this.dock.classList.toggle('writing', written);
+  }
+
+  /**
+   * What a box that records a clip needs of the editor. While the person records, the page is theirs as it is
+   * without the editor: everything of the editor's goes, as when it is hidden, but the control that stops the
+   * recording, and no mode is on. The box is put aside unsaved; `back` brings it back when the recording ends.
+   */
+  private clipHost(back: () => void): ClipHost {
+    return {
+      leave: () => {
+        this.modeBeforeClip = this.mode;
+        this.putAway();
+        // Not remembered: a page loaded meanwhile shows the editor as the person left it.
+        this.open = false;
+        // The control that stops it takes the round button's place.
+        this.stepAside();
+        this.render();
+      },
+      back: () => {
+        this.open = true;
+        this.setMode(this.modeBeforeClip);
+        back();
+        this.render();
+      },
+      show: (image, file) => this.pictures.show(image, file),
+    };
+  }
+
+  /** The strip of a clip that went with a note, on the note's card. */
+  private clipOn(clip: Clip | undefined, earlier = false): HTMLElement | null {
+    if (!clip) return null;
+    const shown = keptStrip(
+      clip,
+      (image, file) => this.pictures.show(image, file),
+      (film) => void this.watch(film),
+    );
+    if (earlier) shown.classList.add('was');
+    return shown;
+  }
+
+  /**
+   * Opens a film in a tab of its own, at an address the hub makes for it alone, never at one that holds the
+   * token. The tab is opened once the hub has answered: a browser lets a page open one for a few seconds after
+   * the click. It gets no hold on this page, and is not told where it was opened from.
+   */
+  private async watch(film: string): Promise<void> {
+    try {
+      window.open(await this.api.watchFilm(film), '_blank', 'noopener,noreferrer');
+    } catch {
+      this.toast('Could not open the recording. Is the dev server still running?');
+    }
   }
 
   private openInEditor(target: Text | Element | Edit): void {
@@ -1262,11 +1361,13 @@ class Editor {
 
   /**
    * A page loaded again while it tried a version, as a swap of the code may cause, goes on with the trial: the card
-   * opens again on its element, once. Hidden, the editor shows no version, and the version comes out.
+   * opens again on its element, once. Hidden, the editor shows no version, and the version comes out. Put away for a
+   * recording, it is not hidden: the version stays in to be recorded, and the card opens again after.
    */
   private resumeTrial(): void {
     const edit = this.session.state.edits.find((one) => this.session.triesHere(one));
     if (!edit?.versions?.live) return;
+    if (this.recorder.on) return;
     if (!this.open) return this.session.endTrials();
     if (this.pop || this.resumed.has(edit.id)) return;
     const marker = [...this.markers.values()].find((item) => item.ids.includes(edit.id));
@@ -1293,14 +1394,34 @@ class Editor {
       if (kept) return kept;
       const field = h('textarea', { rows: 1, 'aria-label': 'Answer to the agent' });
       field.value = this.drafts.get(id) ?? '';
+      // A clip recorded for the answer comes back with the note's card when the recording ends.
+      const recorded =
+        this.answerClips.get(id) ??
+        new ClipSlot(
+          this.recorder,
+          this.clipHost(() => {
+            const edit = this.session.edit(id);
+            // Going to another page would load it, and what was recorded is kept in this one only.
+            if (edit?.page === this.session.page) this.reveal(edit);
+            else if (edit) this.toast(`What you recorded waits in the answer to the note on ${edit.page}.`);
+          }),
+          undefined,
+          () => {
+            const edit = this.session.edit(id);
+            const [element] = edit ? this.session.anchors(edit) : [];
+            return element instanceof Element ? element : null;
+          },
+        );
+      this.answerClips.set(id, recorded);
       const go = (): void => {
         const text = field.value.trim();
         const edit = this.session.edit(id);
-        if (!text || !edit || !answered(edit)) return;
+        if (!edit || !answered(edit) || recorded.waitsForWords(text) || !text) return;
         field.value = '';
         this.drafts.delete(id);
         fit();
-        void this.session.follow(id, text);
+        void this.session.follow(id, text, recorded.change() ?? undefined);
+        recorded.clear();
         this.render();
       };
       const plane = sendButton(go);
@@ -1314,7 +1435,7 @@ class Editor {
         fit();
       });
       onEnter(field, go);
-      const box = h('div', { class: 'answer' }, field, plane);
+      const box = h('div', { class: 'answering' }, recorded.el, h('div', { class: 'answer' }, field, recorded.control(), plane));
       answers.set(id, box);
       // Measured once it is on the page.
       requestAnimationFrame(fit);
@@ -1371,7 +1492,7 @@ class Editor {
       this.popover.replaceChildren(...parts);
       for (const slot of this.popover.querySelectorAll<HTMLElement>('[data-answer]')) {
         const box = answerTo(slot.dataset.answer ?? '');
-        (box.firstElementChild as HTMLTextAreaElement).placeholder = slot.dataset.asks ?? '';
+        box.querySelector('textarea')!.placeholder = slot.dataset.asks ?? '';
         slot.replaceWith(box);
       }
       // Taken out and put back, a box loses the keyboard.
@@ -1404,14 +1525,20 @@ class Editor {
           this.flip.clear();
           this.peek.showBefore(null);
           // A version is tried only while its card is there: closed by the person, the card takes it out of the code.
+          // Put away for a recording, it is not: the person records the version they try, and the card comes back after.
           for (const id of ids) {
             const edit = this.session.edit(id);
             if (!edit || !this.session.triesHere(edit)) continue;
-            if (this.redrawn) this.resumed.delete(id);
+            if (this.redrawn || this.recorder.on) this.resumed.delete(id);
             else void this.session.tryVersion(id, 0);
           }
-          // An answer that was begun is kept for as long as its note is.
-          for (const id of ids) if (!this.session.edit(id)) this.drafts.delete(id);
+          // An answer that was begun is kept for as long as its note is, and what was recorded for it too.
+          for (const id of new Set([...this.drafts.keys(), ...this.answerClips.keys()])) {
+            if (this.session.edit(id)) continue;
+            this.drafts.delete(id);
+            this.answerClips.get(id)?.clear();
+            this.answerClips.delete(id);
+          }
         },
       },
       'popover',
@@ -1439,11 +1566,12 @@ class Editor {
     if (edit.kind === 'note') {
       if (edit.quote) item.append(h('div', { class: 'quote' }, `“${clip(edit.quote, 160)}”`));
       // A note is a conversation: what was said before, oldest first, then what is asked now.
+      // What the person recorded of the page goes with what they said then.
       for (const turn of edit.thread ?? []) {
         if (turn.by !== 'person') item.append(h('div', { class: 'reply was' }, h('span', { class: 'cap' }, turn.by === 'lastword' ? 'Last Word' : 'Agent'), turn.text));
-        else item.append(turn.undo ? turnedDown() : h('div', { class: 'compare was' }, turn.text));
+        else item.append(...solid([turn.undo ? turnedDown() : h('div', { class: 'compare was' }, turn.text), this.clipOn(turn.clip, true)]));
       }
-      item.append(edit.undo ? turnedDown() : h('div', { class: 'compare' }, edit.note ?? ''));
+      item.append(...solid([edit.undo ? turnedDown() : h('div', { class: 'compare' }, edit.note ?? ''), this.clipOn(edit.clip)]));
     } else {
       const wordings = wordDiff(normalize(edit.before), normalize(edit.after));
       item.append(
@@ -1487,6 +1615,7 @@ class Editor {
       if (why) meta.append(h('span', { class: 'why' }, why));
     }
     if (round?.versions.live && round.status === 'landed') {
+      // Two tabs that try versions of one note share one code: the one that pressed last holds it, and the other says so.
       const elsewhere = round.versions.liveIn && round.versions.liveIn !== this.session.tab;
       meta.append(
         h(
@@ -1736,24 +1865,35 @@ class Editor {
     if (tabs) this.peek.hold(tabs, by);
   }
 
-  /** Writes a note for the agent, pinned to an element. `quote` holds the words the person had selected. */
-  private openNote(block: HTMLElement, existing?: Edit, quote?: string): void {
+  /**
+   * Writes a note for the agent, pinned to an element. `quote` holds the words the person had selected.
+   * `resumed` is the box as it was when the person began to record a clip for it: its words, the clip, and how many
+   * versions it asked for.
+   */
+  private openNote(block: HTMLElement, existing?: Edit, quote?: string, resumed?: { text: string; recorded: ClipSlot; versions: number | undefined }): void {
     const input = h('textarea', { placeholder: 'What should change here?', rows: 2, 'aria-label': 'Note for the agent' });
-    input.value = existing?.note ?? '';
+    input.value = resumed?.text ?? existing?.note ?? '';
     const fit = (): void => grow(input, 60, 180);
     input.addEventListener('input', fit);
-    const ask = askVersions(existing?.versions?.count);
+    const ask = askVersions(resumed ? resumed.versions : existing?.versions?.count);
+    // After a recording the box comes back as it was, and with what was recorded.
+    const host = this.clipHost(() => this.openNote(block, existing, quote, { text: input.value, recorded, versions: ask.count() }));
+    const recorded = resumed?.recorded ?? new ClipSlot(this.recorder, host, existing?.clip, () => (block.isConnected ? block : null));
+    recorded.host = host;
     let done = false;
-    const save = (sendNow: boolean): void => {
+    const save = (sendNow: boolean, leaving = false): void => {
       if (done) return;
-      done = true;
       const note = input.value.trim();
+      // A box that is left with a clip and no words goes, like an empty note.
+      if (!leaving && recorded.waitsForWords(note)) return;
+      done = true;
+      const clip = recorded.change();
       this.closePopover();
-      if (!note || (existing && note === existing.note && ask.count() === existing.versions?.count)) {
+      if (!note || (existing && note === existing.note && clip === undefined && ask.count() === existing.versions?.count)) {
         this.render();
         return;
       }
-      const id = this.session.setNote(block, note, existing?.id, quote, ask.count());
+      const id = this.session.setNote(block, note, existing?.id, quote, ask.count(), clip);
       this.selected = null;
       if (sendNow) void this.send([id]);
       this.render();
@@ -1771,10 +1911,13 @@ class Editor {
       {
         kind: 'note',
         element: block,
-        rect: () => (block.isConnected ? rectOf(block) : null),
+        // What was recorded is not lost when the element went meanwhile: the box waits over the agent's card.
+        rect: () => (block.isConnected ? rectOf(block) : resumed ? this.dock.getBoundingClientRect() : null),
         wide: fillsLine(block),
         // A note that was written is kept when the person clicks on.
-        leave: () => save(false),
+        leave: () => save(false, true),
+        // What was recorded goes with the box, unless the box was put aside for a recording.
+        close: () => this.recorder.on || recorded.clear(),
       },
       'sheet note',
       h(
@@ -1783,6 +1926,7 @@ class Editor {
         said ? h('div', { class: 'quote' }, `“${clip(said, 160)}”`) : null,
         input,
         ask.element,
+        recorded.el,
         h(
           'div',
           { class: 'under' },
@@ -1791,6 +1935,7 @@ class Editor {
             this.closePopover();
             this.render();
           }, 'quiet'),
+          recorded.control(),
           h('span', { class: 'grow' }),
           ...ways,
         ),
@@ -2012,6 +2157,8 @@ class Editor {
   }
 
   private render(): void {
+    // A strip that is no longer drawn lets go of its pictures.
+    this.pictures.changed();
     if (this.selected && !this.selected.isConnected) this.selected = null;
     if (this.focusText && !this.focusText.isConnected) this.focusText = null;
     if (this.pressed || this.peek.held) {
@@ -2081,23 +2228,27 @@ class Editor {
    */
   private stepAside(): void {
     if (this.open) return;
-    const size = 34;
+    // While the page is recorded, the control that stops it stands there instead, by the same rule.
+    const placed = this.recorder.on ? this.recorder.el : this.launcher;
+    const size = placed.offsetWidth || 34;
     const margin = 14;
     const spot = this.dockPlace.at();
     // In the right corner the button keeps to the right edge, elsewhere to the left one.
     const fromRight = spot === 'right';
     let at = spot === 'middle' ? Math.round((document.documentElement.clientWidth - size) / 2) : margin;
+    // Another tool's button is looked for at the end nearer the corner, the width of the round button.
+    const round = 34;
     for (let tries = 0; tries < 3; tries++) {
-      const x = fromRight ? window.innerWidth - at - size / 2 : at + size / 2;
-      const other = floatingAt(x, window.innerHeight - margin - size / 2, this.host);
+      const x = fromRight ? window.innerWidth - at - round / 2 : at + round / 2;
+      const other = floatingAt(x, window.innerHeight - margin - round / 2, this.host);
       if (!other) break;
       at = Math.round(fromRight ? window.innerWidth - other.left + 8 : other.right + 8);
     }
-    const place = `${spot} ${at}`;
+    const place = `${placed.className} ${spot} ${at}`;
     if (place === this.launcherAt) return;
     this.launcherAt = place;
-    this.launcher.style.right = fromRight ? `${at}px` : 'auto';
-    this.launcher.style.left = fromRight ? '' : `${at}px`;
+    placed.style.right = fromRight ? `${at}px` : 'auto';
+    placed.style.left = fromRight ? '' : `${at}px`;
   }
 
   /** The button that is left while the editor is hidden. It says when something waits, is being done, or went wrong. */
@@ -2105,8 +2256,10 @@ class Editor {
     const { pending, sent, moving, bad, toPick, decide } = this.tally();
     const waiting = pending + decide + toPick;
     const busy = this.agentStatus().state === 'busy' || sent + moving > 0;
-    if (!this.changed('launcher', this.open, waiting, bad, busy)) return;
-    this.launcher.className = `launcher ${this.open ? '' : 'on'} ${bad ? 'bad' : ''}`;
+    // While the page is recorded, the control that stops it is all there is of the editor.
+    const hidden = this.open || this.recorder.on;
+    if (!this.changed('launcher', hidden, waiting, bad, busy)) return;
+    this.launcher.className = `launcher ${hidden ? '' : 'on'} ${bad ? 'bad' : ''}`;
     const says = bad
       ? `${bad} ${bad === 1 ? 'change' : 'changes'} could not be done`
       : busy

@@ -29,7 +29,7 @@ export const CHANNEL_MESSAGE =
 /** What each kind of edit asks for. */
 const KINDS = `- text: change the words "from" into "to", and nothing else.
 - block: the words of one element were retyped across the elements inside it. Make the code render afterHtml where it rendered beforeHtml.
-- note: a request in the person's own words. It is about the element it names, about the words in "quote" when it has one, or, when "about" says so, about the whole page. Do it if it is a change to this project's code; otherwise report it as failed and say why. Your note in the report is shown to the person as your answer.`;
+- note: a request in the person's own words. It is about the element it names, about the words in "quote" when it has one, or, when "about" says so, about the whole page. A "clip" holds pictures of the page the person recorded for it. Do it if it is a change to this project's code; otherwise report it as failed and say why. Your note in the report is shown to the person as your answer.`;
 
 /** How an edit says where its text is written. */
 const WHERE = `- source: file:line:column where the text is written. sourceFoundBy "element" means it was traced through the element that shows it; "search" means the words were found by searching the project, so check that it is the right place. null means the words are written nowhere in the code: they are data.

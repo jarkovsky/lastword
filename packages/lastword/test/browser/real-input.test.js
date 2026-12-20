@@ -775,7 +775,8 @@ test('what the agent made of a note is seen against how it was: while a button i
 test('the note box keeps a note for later with Live off, and with Live on has one way on, to send it, which Enter takes', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'hang' });
   const page = await open();
-  const ways = () => ui(page, '.sheet.note .under button').allTextContents();
+  // The ways on that are said in words. The box's small control for a clip has no words of its own.
+  const ways = () => ui(page, '.sheet.note .under .btn').allTextContents();
   const statusOf = async (note) => (await edits()).find((edit) => edit.note === note)?.status;
   try {
     // Live off: kept for later, or sent at once if asked.
@@ -871,6 +872,9 @@ test('the Live switch is explained in the editor itself, on pointing and from th
     assert.ok(await ui(page, '.dock .switch').evaluate((element) => element.matches(':focus')), 'the keyboard is still on the switch');
     await page.keyboard.press(' ');
     await until(async () => (await said()).heading === 'Live is off', 'Space to switch it off again');
+    // The next control, the one that records a clip, has an explanation of its own; past it, none is shown.
+    await page.keyboard.press('Tab');
+    await until(async () => (await tip.locator('strong').textContent()) === 'Record a clip', 'the next control to be explained');
     await page.keyboard.press('Tab');
     await tip.waitFor({ state: 'hidden' });
 

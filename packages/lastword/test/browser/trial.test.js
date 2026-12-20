@@ -277,6 +277,64 @@ const keepOriginals = async () => {
   for (const edit of await edits()) if (edit.versions) await api('/api/versions/keep', { method: 'POST', body: JSON.stringify({ id: edit.id }) });
 };
 
+test('a version being tried stays in the code while a clip is recorded, its card comes back on it after, and a message with that clip waits until the trial is over', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
+  const page = await open();
+  const words = 'The warm band hides the cards when they are hovered';
+  try {
+    await ready(page, 2);
+    await tryIt(page, 2);
+    await until(async () => (await real(page)).band === BAND, 'the page to show the second version itself');
+    // A message about the page, written on the agent's card, with a clip of the version as it is used.
+    const composer = ui(page, '.composer textarea');
+    if (!(await composer.isVisible())) await click(page, ui(page, '.dock .head'));
+    await click(page, composer);
+    await page.keyboard.type(words);
+    await click(page, ui(page, '.composer .rec'));
+    await ui(page, '.recording').waitFor();
+    // Recording: the card goes with the rest of the editor, and the version stays in the code and on the page.
+    assert.equal(await ui(page, '.popover .versions').count(), 0);
+    const card = await point(page.locator('section.features .grid > *').first());
+    await page.mouse.move(card.x, card.y, { steps: 5 });
+    await page.waitForTimeout(1200);
+    assert.ok(holds[2](read(source)), 'the version is in the code while it is recorded');
+    assert.equal((await real(page)).band, BAND);
+    assert.equal((await note()).versions.live, 2);
+    await click(page, ui(page, '.recording'));
+    await ui(page, '.recording').waitFor({ state: 'hidden' });
+
+    // Stopped: the trial is as it was, its card open on the version again, and the box holds the words and the clip.
+    await until(async () => (await head(page).catch(() => '')).includes('Version 2 is in the code now'), 'the card to come back on the version');
+    assert.equal(await ui(page, '.popover .versions .tab.live').textContent(), '2');
+    assert.equal(await ui(page, '.popover .versions .tab.on').textContent(), '2');
+    assert.ok(holds[2](read(source)));
+    assert.equal(await composer.inputValue(), words);
+    await ui(page, '.composer .clip img').first().waitFor();
+
+    // Sent while the version is in the code, the message waits: nothing is handed out during a trial.
+    const runs = demo.lines('claude.jsonl').length;
+    await click(page, ui(page, '.composer .plane'));
+    const message = await until(async () => (await edits()).find((edit) => edit.target.tag === 'page' && edit.status === 'sent'), 'the message to wait');
+    assert.ok(message.clip.frames.length >= 1);
+    await page.waitForTimeout(2500);
+    assert.equal(demo.lines('claude.jsonl').length, runs, 'no agent is started while a version is tried');
+    assert.equal((await edits()).find((edit) => edit.id === message.id).status, 'sent');
+
+    // The version comes out, and then the message goes to the agent with its clip.
+    await click(page, tab(page, 'Original'));
+    await until(() => read(source) === demo.original[source], 'the version to come out');
+    const run = await until(() => demo.lines('claude.jsonl').slice(runs).find((one) => one.prompt.includes(words)), 'the message to reach the agent');
+    const handed = JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1)).edits.find((edit) => edit.id === message.id);
+    assert.deepEqual(handed.clip.frames.map((frame) => frame.file), message.clip.frames.map((frame) => frame.file));
+    assert.match(run.prompt, /A "clip" is what the person recorded of the page/);
+    await click(page, cardButton(page, 'Keep the original'));
+    await until(async () => !(await edits()).some((edit) => edit.id !== message.id && edit.versions), 'the note to be done');
+  } finally {
+    await keepOriginals();
+    await tidy(page);
+  }
+});
+
 test('two tabs that try versions of one note: the one that pressed last has its version in the code, and the other says so in words and leaves it in', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply', delay: 100, versions: VERSIONS });
   const first = await open();

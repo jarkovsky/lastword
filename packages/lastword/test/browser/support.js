@@ -26,6 +26,13 @@ import { findHub } from '../../dist/hub/ensure.js';
 
 const fixtures = fileURLToPath(new URL('../fixtures/', import.meta.url));
 
+/**
+ * A browser that a program drives shows its question about recording the tab, for a clip, to nobody: this
+ * one says yes by itself. Its counterpart that says no, `--auto-reject-this-tab-capture`, did not answer
+ * reliably when this was written, so a test of a refusal stands in for the browser's answer.
+ */
+const CAPTURE = '--auto-accept-this-tab-capture';
+
 async function launch() {
   let chromium;
   try {
@@ -35,7 +42,7 @@ async function launch() {
   }
   for (const options of [{}, { channel: 'chrome' }]) {
     try {
-      return await chromium.launch(options);
+      return await chromium.launch({ ...options, args: [CAPTURE] });
     } catch {
       // Try the next browser.
     }
