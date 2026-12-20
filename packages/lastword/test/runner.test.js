@@ -146,6 +146,8 @@ test('a message about the page is answered in the conversation and is not kept a
   await until(async () => !(await editOf('r3')), 'the message to leave the list');
   const lines = (await state()).activity.map((line) => `${line.kind}: ${line.text}`);
   assert.ok(lines.includes('person: Make the tone warmer'));
+  // What the agent started on is said as it is: a message, not a change.
+  assert.equal(lines.findLast((line) => line.startsWith('start: ')), 'start: Started on your message.');
   assert.ok(lines.includes('say: Looked at: Make the tone warmer'));
   assert.match(runs().at(-1).prompt, /"about": "the whole page"/);
 });

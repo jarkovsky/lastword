@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, holdDown, markerOn, markers, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDown, keepsData, markerOn, markers, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until, wentRound } from './support.js';
 
 /**
  * Drives the Vite demo in a real browser, with a real mouse and keyboard.
@@ -270,6 +271,15 @@ test('words hidden from the eye are kept, however the words around them are sele
   await tidy(page);
 });
 
+test('data beside the words is kept where it is, whatever is typed, pasted, cut or deleted next to it', { skip, timeout: TIMEOUT * 2 }, async () => {
+  const page = await open();
+  try {
+    await keepsData(demo, page, { line: page.locator('.dashboard h2:visible'), data: 'Sam', start: page.locator('.dashboard p.muted:visible'), first: '7', run: ' invoices are due this week', typing: ' invoices wait' });
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('words hidden from the eye that keep their room in the text are kept as well', { skip, timeout: TIMEOUT * 2 }, async () => {
   const page = await open();
   // Clipped away where they stand, so that a gap the size of the words is left.
@@ -392,6 +402,92 @@ test('what is sent is made in the code by the agent, and the page shows it happe
   }
 });
 
+test('a change the agent made in another place that holds the same words is not landed: the page that never shows it calls it a mismatch', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  // The same words in two lists of the app's own data. The stand-in changes the first place it finds them,
+  // which is not the one retyped, and the hub then finds the new words in the code.
+  const lists = [
+    '      <ol className="steps">',
+    '        {steps.map((step) => (',
+    '          <li key={step.id}>{step.label}</li>',
+    '        ))}',
+    '      </ol>',
+    '      <ul className="tips">',
+    '        {tips.map((tip) => (',
+    '          <li key={tip.label}>{tip.label}</li>',
+    '        ))}',
+    '      </ul>',
+    '',
+    '      <section className="activity" id="activity">',
+  ].join('\n');
+  writeFileSync(
+    join(demo.root, source),
+    read(source)
+      .replace(
+        "import { features } from './data';\n",
+        "import { features } from './data';\n\nconst steps = [\n  { id: 1, label: 'Send your first invoice' },\n  { id: 2, label: 'Get paid on time' },\n];\nlet tips = [{ label: 'Get paid on time' }, { label: 'Chase late payers' }];\n",
+      )
+      .replace('      <section className="activity" id="activity">', lists),
+  );
+  const page = await open();
+  try {
+    const tip = page.locator('ul.tips li').first();
+    await tip.waitFor();
+    await retype(page, tip, 'Get paid sooner');
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the hub to find the new words in the code');
+    assert.match(read(source), /label: 'Get paid sooner' \}/);
+    assert.match(read(source), /let tips = \[\{ label: 'Get paid on time' \}/);
+    // The element that was retyped never reads the new way by itself.
+    const mismatch = await until(async () => {
+      const [edit] = await edits();
+      return edit.status === 'mismatch' ? edit : null;
+    }, 'the page to call it a mismatch', 30_000);
+    assert.equal(mismatch.result, 'The agent reported this as done, but the page did not change.');
+    await until(async () => (await tip.textContent()) === 'Get paid on time', 'the element to read as the code has it');
+    assert.equal(await page.locator('ol.steps li').nth(1).textContent(), 'Get paid sooner');
+    // Loaded again, it is still a mismatch.
+    await page.reload();
+    await tip.waitFor();
+    await page.waitForTimeout(500);
+    assert.equal((await edits())[0].status, 'mismatch');
+    assert.equal(await tip.textContent(), 'Get paid on time');
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a change sent after its code was changed by hand is not counted as with the agent once the agent is done, and ends with a marker on its element', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  try {
+    const line = page.locator('.activity-list li').nth(1);
+    await retype(page, line, 'A reminder was sent to Northwind');
+    await recorded();
+    // The code under the text is changed by hand before the change is sent.
+    writeFileSync(join(demo.root, source), read(source).replace('<li>A reminder went out to Northwind</li>', '<li>A reminder went out to Northwind today</li>'));
+    await until(async () => (await line.textContent()) === 'A reminder went out to Northwind today', 'the page to show the code changed by hand');
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'applied', 'the agent to report it done');
+    assert.match(read(source), /<li>A reminder was sent to Northwind today<\/li>/);
+    await until(async () => !(await api('/api/state')).agent.own?.running, 'the agent to finish');
+    const count = () => ui(page, '.dock .changes .count').textContent();
+    await until(async () => !/with the agent/.test(await count()), 'the head to stop saying the agent has it');
+    assert.equal(await count(), '1 being checked');
+    // The element reads neither way: the page says what it does read.
+    const mismatch = await until(async () => {
+      const [edit] = await edits();
+      return edit.status === 'mismatch' ? edit : null;
+    }, 'the page to call it a mismatch', 30_000);
+    assert.equal(mismatch.result, 'The agent reported this as done, but the page shows "A reminder was sent to Northwind today".');
+    await until(async () => (await count()) === '1 could not be done', 'the head to say it could not be done');
+    await until(async () => (await markerOn(page, 'li'))?.tone === 'failed', 'a marker on the element');
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('with Live on, a change goes to the agent as soon as it is made', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply' });
   const page = await open();
@@ -432,7 +528,8 @@ test('a message written in the page is answered there, and the agent can be stop
     const said = () => ui(page, '.feed .line.person, .feed .line.say').allTextContents();
     await until(async () => (await said()).at(-1) === 'Looked at: Make the tone warmer', 'the answer');
     assert.deepEqual((await said()).slice(-2), ['Make the tone warmer', 'Looked at: Make the tone warmer']);
-    // It is a conversation, not a change to keep track of.
+    // It is a conversation, not a change to keep track of: the activity says what the agent started on.
+    assert.equal(await ui(page, '.feed .line.start').last().textContent(), 'Started on your message.');
     assert.equal((await edits()).length, 0);
     assert.equal(await box.inputValue(), '');
 
@@ -752,6 +849,78 @@ test('the Live switch is explained in the editor itself, on pointing and from th
   }
 });
 
+test('Tab and Shift+Tab go round the editor from every card and box that takes the keyboard, and never into the page', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  const round = async (...parts) => {
+    for (const key of ['Shift+Tab', 'Tab']) wentRound(await goRound(page, key), ...parts);
+  };
+  try {
+    // The note box, from its field.
+    await switchOn(page, 'note');
+    await click(page, page.locator('main h1'));
+    await noteField(page).waitFor();
+    await round('sheet', 'dock', 'rail');
+    await page.keyboard.press('Escape');
+    await noteField(page).waitFor({ state: 'detached' });
+    await switchOn(page, 'edit');
+
+    // The agent's card, from the box for a message: alone, with the list of changes, and with the conversation.
+    await retype(page, page.locator('main h1'), 'Invoices that send themselves');
+    await recorded();
+    const message = ui(page, '.dock textarea[aria-label="Message for the agent"]');
+    await click(page, message);
+    await round('dock', 'rail');
+    await click(page, ui(page, '.dock > .head .changes'));
+    await ui(page, '.dock .list .row').waitFor();
+    await click(page, message);
+    await round('list', 'dock', 'rail');
+    await click(page, ui(page, '.dock > .head .agent'));
+    await ui(page, '.dock .list .row').waitFor({ state: 'hidden' });
+    await click(page, message);
+    await round('dock', 'rail');
+    await page.keyboard.press('Escape');
+
+    // The card of an element, from where its marker leaves the keyboard.
+    await clickMarker(page, page.locator('main h1:visible'), 'A text change');
+    await ui(page, '.popover .item').waitFor();
+    await round('popover', 'dock', 'rail');
+    await page.keyboard.press('Escape');
+
+    // The card of other wordings, from its field.
+    await click(page, page.locator('main .lead'));
+    await typed(page).waitFor();
+    await click(page, tool(page, 'See variations'));
+    await until(async () => (await ui(page, '.wordings .where').textContent().catch(() => '')) === '1 / 4', 'the wordings');
+    await click(page, ui(page, '.wordings input'));
+    await round('wordings', 'dock', 'rail');
+    await page.keyboard.press('Escape');
+
+    // Hidden, the editor is its button alone, and the keyboard passes it either way like any of the page's.
+    await page.keyboard.press('Alt+L');
+    const launcher = ui(page, '.launcher.on');
+    await launcher.waitFor();
+    const onLauncher = () => page.evaluate(() => document.querySelector('last-word-root').shadowRoot.activeElement?.classList.contains('launcher') ?? false);
+    for (const key of ['Tab', 'Shift+Tab']) {
+      await launcher.focus();
+      assert.ok(await onLauncher(), 'the button has the keyboard');
+      await page.keyboard.press(key);
+      assert.equal(await onLauncher(), false, `${key} goes on past the button`);
+    }
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a button is explained when the pointer comes to it from elsewhere in the editor, on its card or on a pin, and the explanation goes when the pointer moves on', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    await explainedAcross(page, page.locator('main h1'));
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('a picture taller than its element is held in sight for as long as the button is down, and nothing the editor drew moves meanwhile', { skip, timeout: TIMEOUT }, async () => {
   // Three lines before the agent's change, one after it.
   plan({ mode: 'apply', delay: 300, changes: [{ file: data, from: `body: '${LONG}'`, to: `body: '${SHORT}'` }], reply: 'Shorter now.' });
@@ -808,6 +977,47 @@ test('a picture taller than its element is held in sight for as long as the butt
     await page.evaluate(() => window.dispatchEvent(new Event('blur')));
     await until(async () => !(await look(page, at)).picture && !(await look(page, at)).veiled, 'the picture to go with the focus');
     await page.keyboard.up(' ');
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a long new text that does not fit its box in the card shows that there is more, at the edge where the rest is', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    const body = page.locator('.card p').first();
+    await retype(page, body, `${LONG} `.repeat(8).trim());
+    await recorded();
+    await clickMarker(page, page.locator('.card p:visible').first(), 'A text change');
+    const box = ui(page, '.popover .item .compare').nth(1);
+    await box.waitFor();
+    assert.ok(await box.evaluate((element) => element.scrollHeight > element.clientHeight + 40), 'the new text does not fit');
+    /** How light the box is at its left edge, inside its padding where no word is: near its top or its bottom. */
+    const light = async (edge) => {
+      const at = await box.boundingBox();
+      const png = await page.screenshot({ clip: { x: Math.round(at.x + 4), y: Math.round(edge === 'top' ? at.y + 2 : at.y + at.height - 4), width: 1, height: 1 } });
+      return page.evaluate(async (data) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${data}`;
+        await image.decode();
+        const canvas = new OffscreenCanvas(1, 1);
+        const context = canvas.getContext('2d');
+        context.drawImage(image, 0, 0);
+        const [red, green, blue] = context.getImageData(0, 0, 1, 1).data;
+        return (red + green + blue) / 3;
+      }, png.toString('base64'));
+    };
+    // At the start of the text, the bottom edge is shaded and the top one is not.
+    const start = { top: await light('top'), bottom: await light('bottom') };
+    assert.ok(start.bottom < start.top - 8, `more below: ${JSON.stringify(start)}`);
+    // Scrolled to its end with the wheel, the other way round.
+    const at = await point(box);
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.wheel(0, 2000);
+    await until(() => box.evaluate((element) => element.scrollTop + element.clientHeight >= element.scrollHeight - 1), 'the box to scroll to its end');
+    await page.waitForTimeout(100);
+    const end = { top: await light('top'), bottom: await light('bottom') };
+    assert.ok(end.top < end.bottom - 8, `more above: ${JSON.stringify(end)}`);
   } finally {
     await tidy(page);
   }
@@ -1330,6 +1540,8 @@ test("the head of the agent's card cuts no word, in any state, in each of its pl
     'working with one change': { summary: '1 with the agent', edits: changes(1, 'working'), agent: working, activity: reading },
     'working with nine changes': { summary: '9 with the agent', edits: changes(9, 'working'), agent: working, activity: searching },
     'an agent of the person working': { summary: '3 with the agent', edits: changes(3, 'working'), agent: { connected: true, waiting: false } },
+    // The agent is done with these, and the page has yet to show them.
+    'being checked': { summary: '1 with the agent · 2 being checked', edits: [...changes(1, 'working'), ...changes(2, 'applied')], agent: working, activity: reading },
     'to decide': { summary: '1 to decide', edits: changes(1, 'landed', decided), agent: ready },
     failed: { summary: '1 could not be done', edits: changes(1, 'failed'), agent: ready },
     'failed while working': {

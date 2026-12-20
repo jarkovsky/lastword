@@ -180,7 +180,17 @@ button.field:hover { border-color: var(--faint); }
 .item .head svg { width: 14px; height: 14px; }
 .item .head .state { color: var(--muted); font-weight: 400; }
 .item .meta { color: var(--muted); font-size: 12px; margin: 7px 0 0; display: flex; flex-direction: column; gap: 3px; }
-.compare { background: var(--bg-raised); border-radius: 8px; padding: 7px 10px; font-size: 13px; line-height: 1.5; max-height: 160px; overflow: auto; word-break: break-word; }
+/* A long text scrolls in its box. A shade at the edge says there is more that way: what covers it moves with the text,
+   and leaves it once the text goes on past that edge. */
+.compare {
+  border-radius: 8px; padding: 7px 10px; font-size: 13px; line-height: 1.5; max-height: 160px; overflow: auto; word-break: break-word;
+  background:
+    linear-gradient(var(--bg-raised) 40%, transparent) top / 100% 28px no-repeat local,
+    linear-gradient(transparent, var(--bg-raised) 60%) bottom / 100% 28px no-repeat local,
+    linear-gradient(rgba(24,24,27,.14), transparent) top / 100% 12px no-repeat scroll,
+    linear-gradient(transparent, rgba(24,24,27,.14)) bottom / 100% 12px no-repeat scroll,
+    var(--bg-raised);
+}
 .compare + .compare { margin-top: 5px; }
 .compare .cap { display: block; font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
 .compare del { color: #b42318; background: rgba(220,38,38,.12); text-decoration: line-through; border-radius: 2px; }
@@ -333,7 +343,7 @@ button.field:hover { border-color: var(--faint); }
 .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); padding: 8px 12px; border-radius: 10px; font-size: 12.5px; max-width: 440px; display: none; z-index: 101; background: var(--ink); color: var(--ink-text); }
 .toast.on { display: block; animation: rise .14s ease-out; }
 /* An explanation of one of the editor's buttons. It takes no click and no focus. */
-.tip { position: fixed; z-index: 102; width: max-content; max-width: 288px; padding: 9px 11px; border-radius: 10px; background: var(--ink); color: var(--ink-text); font-size: 12px; line-height: 1.45; pointer-events: none; box-shadow: var(--shadow); }
+.tip { position: fixed; z-index: 300; width: max-content; max-width: 288px; padding: 9px 11px; border-radius: 10px; background: var(--ink); color: var(--ink-text); font-size: 12px; line-height: 1.45; pointer-events: none; box-shadow: var(--shadow); }
 .tip[hidden] { display: none; }
 .tip strong { display: block; font-weight: 600; margin-bottom: 5px; }
 .tip .mode { display: flex; gap: 8px; padding: 1px 0; color: rgba(255,255,255,.55); }

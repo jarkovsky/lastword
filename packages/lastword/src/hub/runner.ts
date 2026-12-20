@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { noteOf, wordingsOf } from '../mcp/answers.js';
 import { describeEdit, describeVariation, threadSteps } from '../mcp/describe.js';
 import { runPrompt, wordingsPrompt } from '../mcp/guide.js';
-import type { Edit, EditResult, Made, VariationRequest } from '../shared/protocol.js';
+import { type Edit, type EditResult, type Made, type VariationRequest, aboutPage } from '../shared/protocol.js';
 import type { Store } from './store.js';
 
 export interface RunnerOptions {
@@ -194,9 +194,15 @@ export class Runner {
 
   private async runEdits(edits: Edit[]): Promise<void> {
     const store = this.store;
-    const count = edits.length;
     store.setOwn({ running: true });
-    store.log('start', `Started on ${count} ${count === 1 ? 'change' : 'changes'}.`);
+    // A message about the page is not a change, and is not counted as one.
+    const messages = edits.filter(aboutPage).length;
+    const changes = edits.length - messages;
+    const what = [
+      changes ? `${changes} ${changes === 1 ? 'change' : 'changes'}` : '',
+      messages ? (messages === 1 ? 'your message' : `${messages} messages`) : '',
+    ].filter(Boolean);
+    store.log('start', `Started on ${what.join(' and ')}.`);
     const started = Date.now();
     const described = edits.map((edit) => describeEdit(edit, this.root, this.root, store.madeFor(edit.id)));
     const work = JSON.stringify({ edits: described }, null, 1);

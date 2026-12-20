@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -129,6 +130,272 @@ export async function pinNote(page, locator, text, fx = 0.5, fy = 0.5) {
   await page.keyboard.type(text);
   await page.keyboard.press('Enter');
   await noteField(page).waitFor({ state: 'detached' });
+}
+
+/**
+ * Moves the real pointer from one part of the editor to another without passing over the page, and checks that a
+ * button that explains itself is explained once the pointer is on it, and no longer once the pointer has moved on.
+ * A pointer that goes from element to element inside a shadow root is heard in that root only. On a pin, a button
+ * of the card beside a retyped text (`text`) is made to ask for the Live switch's explanation, since none there
+ * asks for one of its own yet.
+ */
+export async function explainedAcross(page, text) {
+  const tip = ui(page, '.tip');
+  const shown = (yes, what) => until(async () => (await tip.isVisible()) === yes, what, 3000);
+  const glide = async (from, to) => {
+    const one = await point(from);
+    const two = await point(to);
+    await page.mouse.move(one.x, one.y, { steps: 2 });
+    await page.mouse.move(two.x, two.y, { steps: 10 });
+  };
+  const live = ui(page, '.dock .switch');
+  // From the card's first line down to the switch, then away to the box under it.
+  await glide(ui(page, '.dock > .head .changes'), live);
+  await shown(true, 'the switch to be explained, coming from the head of the card');
+  await glide(live, ui(page, '.dock textarea[aria-label="Message for the agent"]'));
+  await shown(false, 'the explanation to go, the pointer on the box for a message');
+  // From the model's button across to the switch.
+  await glide(ui(page, '.dock .picker .choice'), live);
+  await shown(true, "the switch to be explained, coming from the model's button");
+  await glide(live, ui(page, '.dock .picker .choice'));
+  await shown(false, "the explanation to go, the pointer back on the model's button");
+
+  // On a pin: the card beside a text that is being retyped.
+  await click(page, text);
+  await typed(page).waitFor();
+  const asks = ui(page, '.sheet.edit .do > .go');
+  await asks.evaluate((button) => button.setAttribute('data-explain', 'live'));
+  await glide(ui(page, '.sheet.edit .field'), asks);
+  await shown(true, 'a button on a pin to be explained');
+  // Drawn with the card it is on, beside the button and not over it, and found by the button that it explains.
+  const [over, beside] = await Promise.all([rectOf(asks), rectOf(tip)]);
+  assert.ok(beside.bottom <= over.top || beside.top >= over.bottom, 'the explanation is above or below the button');
+  assert.equal(await asks.evaluate((button) => button.getRootNode().getElementById(button.getAttribute('aria-describedby'))?.textContent.length > 0), true);
+  await glide(asks, ui(page, '.sheet.edit .field'));
+  await shown(false, 'the explanation to go, the pointer on the next button of the card');
+  await page.keyboard.press('Escape');
+}
+
+const rectOf = (locator) => locator.evaluate((element) => element.getBoundingClientRect().toJSON());
+
+/** The keys that take the caret to the end and the start of a line. On a Mac, End and Home scroll the page instead. */
+const LINE_END = process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End';
+const LINE_START = process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home';
+
+/**
+ * Types, pastes, cuts and deletes beside a piece of data in each way a person can, and checks after each that the
+ * data is still there, in its place, and that what was recorded is a change of the words. `line` reads "Welcome back, "
+ * and then `data`. `start` begins with data, `first`, followed by the words `run`, which are typed over with `typing`.
+ */
+export async function keepsData(demo, page, { line, data, start, first, run, typing }) {
+  const text = `Welcome back, ${data}`;
+  assert.equal(await line.textContent(), text);
+  const reads = (of, expected, what) => until(async () => (await of.textContent()) === expected, what);
+  const begin = async (of) => {
+    await click(page, of, 0.05);
+    await typed(page).waitFor();
+    // What is data is known a moment after the text is clicked.
+    await typed(page).locator('[data-lw-locked]').first().waitFor();
+  };
+  /** The point at the start, or the end, of some words of the text being retyped. */
+  const spot = (words, end) =>
+    typed(page).evaluate(
+      (clone, [words, end]) => {
+        const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const index = node.data.indexOf(words);
+          if (index < 0 || node.parentElement.closest('[data-lw-locked]')) continue;
+          // Inside the first or the last letter, on its outer side: a point between the words and data could be taken for either.
+          const range = document.createRange();
+          const letter = end ? index + words.length - 1 : index;
+          range.setStart(node, letter);
+          range.setEnd(node, letter + 1);
+          const at = range.getBoundingClientRect();
+          return { x: at.left + at.width * (end ? 0.75 : 0.25), y: at.top + at.height / 2 };
+        }
+        return null;
+      },
+      [words, end],
+    );
+  const caret = async (words, end = true) => {
+    const at = await spot(words, end);
+    await page.mouse.click(at.x, at.y);
+  };
+  /** Ends the retyping, and checks what the text reads, and that a change of the kind given was recorded, or nothing at all. */
+  const ends = async (of, before, expected, way, kind = 'text') => {
+    await page.keyboard.press('Enter');
+    await typed(page).waitFor({ state: 'detached' });
+    if (expected === before) {
+      assert.deepEqual((await demo.edits()).map((edit) => `"${edit.before}" made "${edit.after}"`), [], way);
+    } else {
+      const [edit] = await demo.recorded();
+      assert.equal(edit.kind, kind, `${way}: "${edit.before}" made "${edit.after}"`);
+    }
+    assert.equal(await of.textContent(), expected, way);
+    await demo.discardEdits();
+    await reads(of, before, `the text to read as before after ${way}`);
+  };
+
+  // The space that joins the words to the data is kept, as at either end of any retyped text.
+  const ways = {
+    // What is shown selected is ", ". Chrome's selection takes in the data after it as well.
+    'the comma and space selected to the end of the line': [
+      async () => {
+        await caret('back');
+        await page.keyboard.press(`Shift+${LINE_END}`);
+      },
+      '!',
+      `Welcome back! ${data}`,
+    ],
+    'the comma and space selected with the mouse, dragged on over the data': [
+      async () => {
+        const from = await spot('back', true);
+        const to = await typed(page).locator('[data-lw-locked]').boundingBox();
+        await page.mouse.move(from.x, from.y);
+        await page.mouse.down();
+        await page.mouse.move(to.x + to.width - 1, from.y, { steps: 6 });
+        await page.mouse.up();
+      },
+      '!',
+      `Welcome back! ${data}`,
+    ],
+    'the caret right before the data': [() => caret(', '), 'dear ', `Welcome back, dear ${data}`],
+    // Words typed where there were none change the element, not one of its texts: the agent makes that change.
+    'the caret right after the data': [
+      async () => {
+        await caret('back');
+        await page.keyboard.press(LINE_END);
+      },
+      '!',
+      `Welcome back, ${data}!`,
+      'block',
+    ],
+    'everything selected': [() => page.keyboard.press('ControlOrMeta+A'), 'Hello ', `Hello ${data}`],
+    'everything selected from the end of the line to its start': [
+      async () => {
+        await caret('back');
+        await page.keyboard.press(LINE_END);
+        await page.keyboard.press(`Shift+${LINE_START}`);
+      },
+      'Hi ',
+      `Hi ${data}`,
+    ],
+    'Backspace right before the data': [
+      async () => {
+        await caret(', ');
+        await page.keyboard.press('Backspace');
+        await page.keyboard.press('Backspace');
+      },
+      '',
+      `Welcome back ${data}`,
+    ],
+    // Backspace takes nothing of the data: it steps over it, and goes on with the words before it.
+    'Backspace right after the data': [
+      async () => {
+        await caret('back');
+        await page.keyboard.press(LINE_END);
+        for (let i = 0; i < 3; i++) await page.keyboard.press('Backspace');
+      },
+      '',
+      `Welcome back ${data}`,
+    ],
+    'Delete right before the data': [
+      async () => {
+        await caret(', ');
+        await page.keyboard.press('Delete');
+        await page.keyboard.press('Delete');
+      },
+      '',
+      text,
+    ],
+    'a cut of the comma and space': [
+      async () => {
+        await caret('back');
+        await page.keyboard.press(`Shift+${LINE_END}`);
+        await page.keyboard.press('ControlOrMeta+X');
+      },
+      ' ',
+      `Welcome back ${data}`,
+    ],
+    'a paste over the comma and space': [
+      async () => {
+        await caret('Welcome', false);
+        for (let i = 0; i < 'Welcome'.length; i++) await page.keyboard.press('Shift+ArrowRight');
+        await page.keyboard.press('ControlOrMeta+C');
+        await caret('back');
+        await page.keyboard.press(`Shift+${LINE_END}`);
+        await page.keyboard.press('ControlOrMeta+V');
+      },
+      '',
+      `Welcome backWelcome ${data}`,
+    ],
+  };
+  for (const [way, [select, words, expected, kind]] of Object.entries(ways)) {
+    await begin(line);
+    await select();
+    await page.keyboard.type(words);
+    await ends(line, text, expected, way, kind);
+  }
+
+  // Data at the start of a text.
+  const opening = await start.textContent();
+  assert.ok(opening.startsWith(`${first}${run}`));
+  await begin(start);
+  await caret(run);
+  await page.keyboard.press(`Shift+${LINE_START}`);
+  await page.keyboard.type(typing);
+  await ends(start, opening, opening.replace(`${first}${run}`, `${first}${typing}`), 'the words after data at the start selected to the start of the line');
+  await begin(start);
+  await caret(run);
+  await page.keyboard.press(LINE_START);
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Backspace');
+  await ends(start, opening, opening, 'Delete right before data at the start, and Backspace right after it');
+}
+
+/**
+ * Presses a key, Tab or Shift+Tab, until the keyboard is back where it started, and says where it was after each
+ * press: in which part of the editor, by the class of that part and the words of what has the keyboard, or in the
+ * page. Also how far the page scrolled meanwhile. Stops after `most` presses.
+ */
+export async function goRound(page, key, most = 40) {
+  const where = () =>
+    page.evaluate(() => {
+      let element = document.activeElement;
+      while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+      window.__lwStart ??= element;
+      const back = element === window.__lwStart;
+      if (!element || element === document.body) return { at: 'nothing', back };
+      const words = (element.getAttribute('aria-label') ?? element.textContent ?? '').trim().slice(0, 30);
+      if (!(element.getRootNode() instanceof ShadowRoot)) return { at: `page: ${element.localName} ${words}`, back };
+      const part = ['wordings', 'popover', 'sheet', 'rail', 'list', 'feed', 'dock', 'launcher', 'toast', 'marker'].find((name) => element.closest(`.${name}`));
+      return { at: `${part ?? element.localName}: ${words}`, back };
+    });
+  const top = await page.evaluate(() => {
+    delete window.__lwStart;
+    return scrollY;
+  });
+  const seen = [(await where()).at];
+  for (let presses = 0; presses < most; presses++) {
+    await page.keyboard.press(key);
+    const { at, back } = await where();
+    seen.push(at);
+    if (back) break;
+  }
+  return { seen, back: seen.length > 1 && seen.at(-1) === seen[0], scrolled: (await page.evaluate(() => scrollY)) - top };
+}
+
+/** Checks that the keyboard went round the editor and came back, never into the page, with the page left where it was. */
+export function wentRound({ seen, back, scrolled }, ...parts) {
+  assert.deepEqual(
+    seen.filter((at) => at.startsWith('page') || at === 'nothing'),
+    [],
+    `the page never has the keyboard: ${seen.join(' | ')}`,
+  );
+  assert.ok(back, `the keyboard comes back where it started: ${seen.join(' | ')}`);
+  assert.equal(scrolled, 0, 'the page does not scroll');
+  for (const part of parts) assert.ok(seen.some((at) => at.startsWith(`${part}:`)), `the keyboard goes through ${part}: ${seen.join(' | ')}`);
 }
 
 /**

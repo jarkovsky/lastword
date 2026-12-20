@@ -26,6 +26,7 @@ import { Peek } from './peek.js';
 import { modelPicker } from './picker.js';
 import { type Pin, Pins } from './pins.js';
 import { type Mode, Rail } from './rail.js';
+import { wrapsTo } from './ring.js';
 import { Session, UNREACHABLE, inHand } from './session.js';
 import { Spots } from './spots.js';
 import { css, pageCss } from './styles.js';
@@ -464,13 +465,18 @@ class Editor {
     this.session = new Session(api, { changed: () => this.render(), notify: (message) => this.toast(message) });
 
     this.root = this.host.attachShadow({ mode: 'open' });
+    this.tips = new Tips(this.root, (name) => this.explain(name));
     // An element the editor made is its own to name. One of the page's is, once React has it.
-    this.pins = new Pins(this.host, css, (element) => !!cloneOf(element) || this.session.settledFor(element));
+    // A button on a pin is explained like one in this root.
+    this.pins = new Pins(
+      this.host,
+      css,
+      (element) => !!cloneOf(element) || this.session.settledFor(element),
+      (root) => this.tips.watch(root),
+    );
     this.pins.style(this.root);
     // Pins are children of the editor's element, and show through this slot.
-    this.root.append(h('slot'), this.dock, this.toastBox, this.rail.el, this.launcher);
-    this.tips = new Tips(this.root, (name) => this.explain(name));
-    this.root.append(this.tips.el);
+    this.root.append(h('slot'), this.dock, this.toastBox, this.rail.el, this.launcher, this.tips.el);
     this.hoverPin = this.pins.create(1, true);
     this.activePin = this.pins.create(2, true);
     this.tagPin = this.pins.create(3, true);
@@ -901,6 +907,16 @@ class Editor {
   }
 
   private onUiKey(event: KeyboardEvent): void {
+    if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      // Past either end of the editor's interface, the keyboard goes round to the other end rather than into the page.
+      // Hidden, the editor is its button alone, which the keyboard passes like any other of the page's.
+      const to = this.open ? wrapsTo(this.root, event.composedPath()[0], event.shiftKey) : null;
+      if (to) {
+        event.preventDefault();
+        to.focus({ preventScroll: true });
+      }
+      return;
+    }
     if (event.key !== 'Escape') {
       // A button of the editor's that has the focus still lets the arrow keys step through what a popover shows.
       // Enter and Space are left to the button.
@@ -970,14 +986,16 @@ class Editor {
   }
 
   /** How many changes stand where, and how many wait for the person: the button and the agent's card each say it their way. */
-  private tally(): { edits: Edit[]; pending: number; sent: number; moving: number; bad: number; toPick: number; decide: number } {
+  private tally(): { edits: Edit[]; pending: number; sent: number; moving: number; checking: number; bad: number; toPick: number; decide: number } {
     const edits = this.changes();
     const count = (...statuses: Edit['status'][]): number => edits.filter((edit) => statuses.includes(edit.status)).length;
     return {
       edits,
       pending: count('pending'),
       sent: count('sent'),
-      moving: count('working', 'applied'),
+      moving: count('working'),
+      // The agent is done with these: the page has yet to show them.
+      checking: count('applied'),
       bad: count('failed', 'mismatch'),
       toPick: this.session.state.variations.filter((request) => request.status === 'done').length,
       // What an agent made of a note waits for the person like a wording that is there to pick.
@@ -1852,22 +1870,23 @@ class Editor {
 
   /** The agent's card: what it is doing, what waits to be sent, the conversation when it is open, and a place to write. */
   private renderDock(): void {
-    const { edits, pending, sent: waiting, moving, bad, toPick, decide } = this.tally();
+    const { edits, pending, sent: waiting, moving, checking, bad, toPick, decide } = this.tally();
     const status = this.agentStatus();
     const own = this.session.state.agent.own;
     // When all that is left is what has landed, the card's first line has the one button that clears it.
-    const clears = !!edits.length && !(bad || pending || waiting || moving || toPick || decide);
+    const clears = !!edits.length && !(bad || pending || waiting || moving || checking || toPick || decide);
     this.dockPlace.place();
     this.dock.classList.toggle('on', this.open);
     this.dock.classList.toggle('open', this.panelOpen);
 
-    if (this.changed('head', pending, waiting, moving, bad, edits.length, toPick, decide, status, this.panelOpen, this.tab, own?.running)) {
+    if (this.changed('head', pending, waiting, moving, checking, bad, edits.length, toPick, decide, status, this.panelOpen, this.tab, own?.running)) {
       // The changes come first: what went wrong, what waits for the person, what is on its way.
       const parts = [
         { count: bad, text: `${bad} could not be done` },
         { count: pending, text: `${pending} to send` },
         { count: waiting, text: `${waiting} waiting` },
         { count: moving, text: `${moving} with the agent` },
+        { count: checking, text: `${checking} being checked` },
         { count: toPick, text: `${toPick} to pick` },
         { count: decide, text: `${decide} to decide` },
       ].filter((part) => part.count);
@@ -1875,7 +1894,7 @@ class Editor {
       const landed = edits.filter(done).length;
       // Asked at the press, not when the button was drawn: the list may have changed under the same count.
       const clear = (): void => this.session.dismiss(this.changes().filter(done).map((edit) => edit.id));
-      const tone = bad ? 'failed' : moving || waiting ? 'working' : pending || toPick || decide ? 'pending' : landed ? 'landed' : 'none';
+      const tone = bad ? 'failed' : moving || checking || waiting ? 'working' : pending || toPick || decide ? 'pending' : landed ? 'landed' : 'none';
       // Each of the two opens its own part of the card and closes it again: the one that is open looks pressed.
       const open = (tab: 'changes' | 'agent'): boolean => this.panelOpen && this.tab === tab;
       // A note that was rejected did not land: its change was put back.

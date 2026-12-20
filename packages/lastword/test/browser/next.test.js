@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, holdDown, markerOn, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDown, keepsData, markerOn, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until, wentRound } from './support.js';
 
 /**
  * Drives the Next.js demo in a real browser, with a real mouse and keyboard.
@@ -254,6 +254,49 @@ test('words that come from data are not retyped: they take a note, or open where
   assert.equal(edit.target.tag, 'li');
   assert.equal(edit.before, 'Dana Whitfield');
   await tidy(page);
+});
+
+test('data beside the words is kept where it is, whatever is typed, pasted, cut or deleted next to it', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open('dashboard');
+  try {
+    await keepsData(demo, page, { line: page.locator('main h1:visible'), data: 'Dana', start: page.locator('.invite p.muted:visible'), first: '12', run: ' of ', typing: ' out of ' });
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('Tab and Shift+Tab go round the editor from a card, and never into the page', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  const round = async (...parts) => {
+    for (const key of ['Shift+Tab', 'Tab']) wentRound(await goRound(page, key), ...parts);
+  };
+  try {
+    await switchOn(page, 'note');
+    await click(page, page.locator('main h1'));
+    await noteField(page).waitFor();
+    await round('sheet', 'dock', 'rail');
+    await page.keyboard.press('Escape');
+    await noteField(page).waitFor({ state: 'detached' });
+
+    await switchOn(page, 'edit');
+    await retype(page, page.locator('main h1'), 'Get paid sooner');
+    await recorded();
+    await clickMarker(page, page.locator('main h1:visible'), 'A text change');
+    await ui(page, '.popover .item').waitFor();
+    await round('popover', 'dock', 'rail');
+    await page.keyboard.press('Escape');
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a button is explained when the pointer comes to it from elsewhere in the editor, on its card or on a pin, and the explanation goes when the pointer moves on', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    await explainedAcross(page, page.locator('main h1'));
+  } finally {
+    await tidy(page);
+  }
 });
 
 test('going from page to page inside the app keeps every change, and a page written in Markdown is retyped like any other', { skip, timeout: TIMEOUT }, async () => {

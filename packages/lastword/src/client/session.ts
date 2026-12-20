@@ -81,11 +81,12 @@ export const inHand = (edit: Edit): boolean => edit.status === 'working' || edit
 const gaveUp = (edit: Edit): boolean => edit.status === 'failed' || edit.status === 'mismatch';
 /**
  * Whether the code is said to hold an edit while this page has yet to show it by itself:
- * an agent reported it done, or Last Word wrote it into the file. Either way the page is
- * the proof, and the edit is watched until the framework renders the new text.
+ * an agent reported it done, the hub found its words in the code, or Last Word wrote it into
+ * the file. Either way the page is the proof, and the edit is watched until the framework
+ * renders the new text. Words found in the code may be another copy of them, in another place.
  */
 const unproven = (edit: Edit | undefined): boolean =>
-  !!edit && (edit.status === 'applied' || (edit.status === 'landed' && !!edit.direct && edit.confirmedBy === 'source'));
+  !!edit && (edit.status === 'applied' || (edit.status === 'landed' && edit.confirmedBy === 'source'));
 /** How long the page waits for a code change to show after the code is said to hold it (`unproven`). */
 const APPLIED_GRACE_MS = 8000;
 /** How long the page is given to change by itself before the server is asked what it sends now. */
@@ -381,6 +382,12 @@ export class Session {
     );
   }
 
+  /** The one element a text was retyped in, when its stamps still find exactly that one. */
+  private elementOf(edit: Edit): HTMLElement | null {
+    const { elements, loose } = this.elementsFor(edit.target);
+    return !loose && elements.length === 1 ? elements[0] : null;
+  }
+
   /** The framework's text nodes an edit applies to: every place on the page fed by the same source. */
   private locate(edit: Edit): Text[] {
     const before = normalize(edit.before);
@@ -418,7 +425,11 @@ export class Session {
     const preview = this.previews.get(edit.id);
     if (preview?.clone.isConnected) return [preview.clone];
     if (edit.kind === 'text') {
-      return this.locate(edit).filter((node) => !hiddenBlock(node));
+      const nodes = this.locate(edit);
+      if (nodes.length) return nodes.filter((node) => !hiddenBlock(node));
+      // Neither wording is on the page, as when the code under the text was changed by hand: its element carries the marker.
+      const element = this.elementOf(edit);
+      return element && !element.closest(`[${HIDDEN_ATTR}]`) ? [element] : [];
     }
     const block = this.findBlock(edit);
     if (!block) return [];
@@ -1427,13 +1438,16 @@ export class Session {
       if (edit.status === 'pending' || edit.status === 'sent') return;
       // An agent has it, or the code is said to hold it. A text that reads the new way by itself is the proof.
       const after = normalize(edit.after);
-      for (const node of this.locate(edit)) {
+      const nodes = this.locate(edit);
+      for (const node of nodes) {
         if (!this.overrides.has(node) && normalize(node.data) === after) this.report(edit.id, node.data);
       }
-      if (shown > 0 && this.overdue(edit)) {
+      // Neither wording is on the page, but the element the text was retyped in is: it reads some other way.
+      const other = nodes.length ? null : this.elementOf(edit);
+      if ((shown > 0 || (other && this.settledFor(other))) && this.overdue(edit)) {
         // The code is said to hold it, but the framework never rendered the new text.
         this.release(edit.id, true);
-        this.report(edit.id, edit.before);
+        this.report(edit.id, other ? normalize(this.truthText(other)) : edit.before);
       }
       return;
     }

@@ -1,9 +1,12 @@
 /**
- * Words that are in the page but hidden from the eye, such as a label that only a screen reader reads.
+ * Words that are in the page but hidden from the eye, such as a label that only a screen reader reads, and
+ * what else in a text cannot be typed into: data, such as the name in "Welcome back, Sam".
  *
  * A person cannot mean to change words they cannot see. In the copy they type into, such words are kept
  * as they are and where they are, whatever is selected around them, and the words that are seen are typed
- * over as in any other text.
+ * over as in any other text. Data is kept the same way: it is not written in the code, so it cannot be
+ * retyped, and it is never shown selected. Chrome takes it with the words beside it when those are typed
+ * over or deleted, even when the selection it shows stops short of it.
  *
  * Hidden words that take no room on the page, as a screen-reader-only label does, are taken out of the copy
  * while it is typed into and put back in their place when it is done: the browser then edits what is seen
@@ -13,7 +16,7 @@
  * edges of a text, so that way is kept for what cannot be taken out.
  */
 
-import { UNSEEN_ATTR, isSkipped, normalize } from './dom.js';
+import { LOCKED_ATTR, UNSEEN_ATTR, isSkipped, normalize } from './dom.js';
 
 /**
  * Whether an element of the page is hidden from the eye. This is the one place that decides it.
@@ -114,11 +117,12 @@ export function putBack(aside: SetAside[]): void {
   aside.length = 0;
 }
 
-const unseenIn = (copy: HTMLElement): Element[] => [...copy.querySelectorAll(`[${UNSEEN_ATTR}]`)];
+/** What in a copy cannot be typed into: hidden words that keep their room, and data. */
+const keptIn = (copy: HTMLElement): Element[] => [...copy.querySelectorAll(`[${UNSEEN_ATTR}], [${LOCKED_ATTR}]`)];
 
-/** Whether a change of a range would reach words that are hidden: it holds some of them, or it is a caret among them. */
+/** Whether a change of a range would reach what cannot be typed into: it holds some of it, or it is a caret in it. */
 function reaches(copy: HTMLElement, range: Range): boolean {
-  return unseenIn(copy).some((unseen) => (range.collapsed ? unseen.contains(range.startContainer) : range.intersectsNode(unseen)));
+  return keptIn(copy).some((kept) => (range.collapsed ? kept.contains(range.startContainer) : range.intersectsNode(kept)));
 }
 
 /** The part of the copy that keeps a text from being typed into, if any: words hidden from the eye, or data. */
@@ -149,7 +153,7 @@ function piecesOf(copy: HTMLElement, range: Range): Piece[] {
 
 /**
  * Replaces what a range holds of the words that can be typed into with `text`, and leaves the caret after it.
- * What else the range holds stays where it is. Text that has nowhere else to go is put right after the hidden words.
+ * What else the range holds stays where it is. Text that has nowhere else to go is put right after what cannot be typed into.
  */
 function typeOver(copy: HTMLElement, range: Range, text: string): void {
   const [first, ...rest] = piecesOf(copy, range);
@@ -165,10 +169,10 @@ function typeOver(copy: HTMLElement, range: Range, text: string): void {
     return;
   }
   if (!text) return;
-  const unseen = unseenIn(copy).find((element) => element.contains(range.startContainer) || range.intersectsNode(element));
-  if (!unseen) return;
-  const next = unseen.nextSibling;
-  const node = next instanceof Text ? next : unseen.parentNode?.insertBefore(document.createTextNode(''), next);
+  const kept = keptIn(copy).find((element) => element.contains(range.startContainer) || range.intersectsNode(element));
+  if (!kept) return;
+  const next = kept.nextSibling;
+  const node = next instanceof Text ? next : kept.parentNode?.insertBefore(document.createTextNode(''), next);
   if (!node) return;
   node.insertData(0, text);
   selection.collapse(node, text.length);
@@ -182,7 +186,7 @@ function selected(copy: HTMLElement): Range | null {
 }
 
 /**
- * Keeps a change the browser is about to make in a copy from reaching words that are hidden from the eye.
+ * Keeps a change the browser is about to make in a copy from reaching words that are hidden from the eye, or data.
  * Called with every `beforeinput` of the copy. A change that would reach them is made here instead.
  */
 export function keepUnseen(copy: HTMLElement | null, event: InputEvent): void {
@@ -211,7 +215,7 @@ export function oneLine(text: string): string {
 /**
  * Types text in place of what is selected in a copy, as a key would. The browser's own command is used where it
  * can be, which keeps the step on its list of what can be undone; it does not ask the page first, so a selection
- * that holds hidden words is typed over here.
+ * that holds hidden words or data is typed over here.
  */
 export function typeInto(copy: HTMLElement, text: string): void {
   const range = selected(copy);
@@ -220,8 +224,9 @@ export function typeInto(copy: HTMLElement, text: string): void {
 }
 
 /**
- * Cuts what is selected in a copy. The browser cuts nothing at all from some selections that hold hidden words, so
- * such a selection is cut here: the words that are seen go to the clipboard and out of the copy, the hidden ones stay.
+ * Cuts what is selected in a copy. The browser cuts nothing at all from some selections that hold hidden words, and
+ * cuts data with the words beside it, so such a selection is cut here: the words that can be typed into go to the
+ * clipboard and out of the copy, the hidden words and the data stay.
  */
 export function cutFrom(copy: HTMLElement | null, event: ClipboardEvent): void {
   const range = copy && selected(copy);
@@ -233,12 +238,12 @@ export function cutFrom(copy: HTMLElement | null, event: ClipboardEvent): void {
 
 /**
  * Makes way for a word that is put together from several keys, as for Japanese or Chinese. The browser does not let
- * the page stop that, takes hidden words with a selection that holds them, and puts nothing in place of a selection
- * beside them. So in a copy with hidden words, what is selected is taken out before the word is begun at the caret.
+ * the page stop that, takes hidden words and data with a selection that holds them, and puts nothing in place of a
+ * selection beside them. So in a copy with either, what is selected is taken out before the word is begun at the caret.
  */
 export function beforeComposing(copy: HTMLElement | null): void {
   const range = copy && selected(copy);
-  if (copy && range && !range.collapsed && unseenIn(copy).length) typeOver(copy, range, '');
+  if (copy && range && !range.collapsed && keptIn(copy).length) typeOver(copy, range, '');
 }
 
 /**
@@ -247,7 +252,7 @@ export function beforeComposing(copy: HTMLElement | null): void {
  * them in at either end cannot be deleted. Returns false for a copy without hidden words, which the browser selects.
  */
 export function selectAllOf(copy: HTMLElement): boolean {
-  if (!unseenIn(copy).length) return false;
+  if (!copy.querySelector(`[${UNSEEN_ATTR}]`)) return false;
   const seen: Text[] = [];
   const walker = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {

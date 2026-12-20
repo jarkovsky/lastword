@@ -145,11 +145,13 @@ export class Pins {
    * @param host The editor's own element. Pins are its children, so the page's styles and scripts leave them alone.
    * @param css The editor's styles, shared by every pin.
    * @param mayName Whether an element of the page may be given a name yet.
+   * @param made Told of the shadow root of each pin that is made, for what has to be heard in it.
    */
   constructor(
     private readonly host: HTMLElement,
     private readonly css: string,
     private readonly mayName: (element: Element) => boolean,
+    private readonly made: (root: ShadowRoot) => void = () => {},
   ) {
     if (SHEETS) {
       this.sheet = new CSSStyleSheet();
@@ -181,6 +183,7 @@ export class Pins {
     el.style.cssText = `z-index:${layer};display:none;${clipped ? `position-visibility:${VISIBLE};` : ''}`;
     const root = el.attachShadow({ mode: 'open' });
     this.style(root);
+    this.made(root);
     this.host.append(el);
     return new Pin(el, root);
   }
