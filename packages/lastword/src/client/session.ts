@@ -30,6 +30,7 @@ import {
 } from './dom.js';
 import { looksLike, takeLook } from './look.js';
 import { type Atom, type Change, atomsOf, keepEdgeSpace, lockAtom, textChanges, unlock } from './retype.js';
+import { Shots } from './shots.js';
 import { type SetAside, putBack, setUnseenAside } from './unseen.js';
 
 /** A text node that shows an edit instead of what the framework last rendered. */
@@ -185,6 +186,12 @@ export class Session {
    * done on every redraw: `wait` is how long until it is done again, longer for an element that is slow to compare.
    */
   private likeness = new Map<string, { at: number; like: boolean; wait: number }>();
+  /** The pictures of notes' versions, by note and number, with when each was taken. Null while it is on its way. */
+  private versionLooks = new Map<string, { at: number | undefined; look: Look | null }>();
+  /** The element each note with versions was last found on. A version may give it other words and move it in the code. */
+  private noteBlocks = new Map<string, HTMLElement>();
+  /** Takes the picture of each version of a note while the code holds it. */
+  private readonly shots: Shots;
 
   constructor(
     private readonly api: HubClient,
@@ -192,6 +199,12 @@ export class Session {
   ) {
     this.observer = new MutationObserver((records) => this.observed(records));
     this.observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+    this.shots = new Shots(
+      api,
+      (edit) => this.findBlock(edit),
+      (edit) => this.lookOf(edit),
+      (id) => this.edit(id),
+    );
     const settle = (): void => {
       window.setTimeout(() => {
         this.settled = true;
@@ -256,7 +269,17 @@ export class Session {
 
   private refresh(): void {
     this.reconcile();
+    this.shots.update(this.pageEdits());
+    this.forgetVersions();
+    // A page that moved on to another page of the app has left the version it tried.
+    for (const edit of this.state.edits) if (this.triesHere(edit) && edit.page !== this.page) void this.tryVersion(edit.id, 0);
     this.hooks.changed();
+  }
+
+  /** Lets go of the pictures and elements kept for notes' versions that are gone. */
+  private forgetVersions(): void {
+    for (const key of this.versionLooks.keys()) if (!this.edit(key.slice(0, key.lastIndexOf(':')))?.versions) this.versionLooks.delete(key);
+    for (const [id, block] of this.noteBlocks) if (!this.edit(id)?.versions || !block.isConnected) this.noteBlocks.delete(id);
   }
 
   // ---- Looking things up ----
@@ -440,8 +463,20 @@ export class Session {
     return [block];
   }
 
-  /** The framework's block a block-level edit or a note points at. */
+  /**
+   * The framework's block a block-level edit or a note points at. While versions of a note are built, its element
+   * may lose the words and the place in the code it is found by: React keeps the same element across such a change,
+   * so the one it was last found on stands in.
+   */
   private findBlock(edit: Edit): HTMLElement | null {
+    const found = this.lookUpBlock(edit);
+    if (!edit.versions) return found;
+    if (found) this.noteBlocks.set(edit.id, found);
+    const kept = this.noteBlocks.get(edit.id);
+    return found ?? (kept?.isConnected ? kept : null);
+  }
+
+  private lookUpBlock(edit: Edit): HTMLElement | null {
     const { elements, loose } = this.elementsFor(edit.target);
     if (!elements.length) return null;
     const wanted = wordsFor(edit);
@@ -786,7 +821,7 @@ export class Session {
    * `quote` holds the words the person had selected, when the note is about those.
    * Without an element the note is a message about the page as a whole.
    */
-  setNote(block: HTMLElement | null, note: string, existingId?: string, quote?: string): string {
+  setNote(block: HTMLElement | null, note: string, existingId?: string, quote?: string, versions?: number): string {
     const previous = existingId ? this.edit(existingId) : undefined;
     const target = block ? (this.previewOf(block)?.[1].block ?? block) : null;
     const now = Date.now();
@@ -799,6 +834,8 @@ export class Session {
       after: '',
       note,
       quote: previous?.quote ?? (quote ? normalize(quote).slice(0, NOTE_WORDS) : undefined),
+      // Asked for: how many. The hub keeps what becomes of them.
+      versions: versions && block ? { count: versions, list: [] } : undefined,
       reach: 0,
       status: 'pending',
       createdAt: previous?.createdAt ?? now,
@@ -967,7 +1004,9 @@ export class Session {
     // What the element reads now: the agent may have given it other words, and it is found by its words.
     const block = edit.page === this.page ? this.findBlock(edit) : null;
     const shows = block ? this.noteWords(block) : undefined;
-    this.answer(edit, { note: text, undo: undefined, before: shows ?? edit.before });
+    // An answer to versions asks for new ones, as the hub will say: none are made yet.
+    const versions = edit.versions && !edit.versions.chosen ? { ...edit.versions, list: [], stopped: undefined } : edit.versions;
+    this.answer(edit, { note: text, undo: undefined, before: shows ?? edit.before, versions });
     await this.api.follow(id, text, shows).catch(() => this.unanswer(edit, 'Could not send. Is the dev server still running?'));
   }
 
@@ -1023,7 +1062,8 @@ export class Session {
   private picture(edit: Edit): void {
     if (edit.kind !== 'note' || edit.page !== this.page || aboutPage(edit)) return;
     // A note that was answered has its picture: "before" stays what was there before the first answer.
-    if (edit.thread?.length) return;
+    // So does one whose version may still be in the code: what the page shows is not how it was.
+    if (edit.thread?.length || edit.versions?.dirty) return;
     // Found by what it reads now, not by where an earlier picture had it.
     this.looks.delete(edit.id);
     const block = this.findBlock(edit);
@@ -1047,7 +1087,7 @@ export class Session {
    * The picture taken of a note's element when the note was sent, once it is known. A page that was
    * loaded since, or another tab, asks the hub for it once, and the editor is told when it is there.
    */
-  private lookOf(edit: Edit): Look | null {
+  lookOf(edit: Edit): Look | null {
     if (edit.kind !== 'note' || edit.status === 'pending' || edit.page !== this.page || aboutPage(edit)) return null;
     if (!this.looks.has(edit.id)) {
       this.looks.set(edit.id, null);
@@ -1105,9 +1145,99 @@ export class Session {
    */
   pictureOf(edit: Edit): Pick<Before, 'look' | 'block'> | null {
     if (edit.status !== 'landed' && !(edit.status === 'failed' && edit.thread?.length)) return null;
-    const look = this.lookOf(edit);
+    return this.original(edit);
+  }
+
+  /**
+   * How a note's element looked when the note was sent, and the element now, whatever the note's state: the "original"
+   * among its versions. Null when either is not there, or the picture is not known yet.
+   */
+  original(edit: Edit): Pick<Before, 'look' | 'block'> | null {
+    return this.over(edit, this.lookOf(edit));
+  }
+
+  /** The picture of a version of a note, and the element to lay it over. Null until the picture is there. */
+  version(edit: Edit, number: number): Pick<Before, 'look' | 'block'> | null {
+    return this.over(edit, this.versionLook(edit, number));
+  }
+
+  /** A picture of a note's element, with the element to lay it over while that is on the page. */
+  private over(edit: Edit, look: Look | null): Pick<Before, 'look' | 'block'> | null {
     const block = look ? this.findBlock(edit) : null;
     return look && block?.isConnected ? { look, block } : null;
+  }
+
+  /**
+   * The picture of a version of a note. The hub is asked for it once, and again for the same number in a new round;
+   * the editor is told when it is there. Null until then, and when the page did not take one.
+   */
+  versionLook(edit: Edit, number: number): Look | null {
+    const version = edit.versions?.list[number - 1];
+    if (version?.seen !== 'shown' || edit.page !== this.page) return null;
+    const key = `${edit.id}:${number}`;
+    if (this.versionLooks.get(key)?.at !== version.at) {
+      this.versionLooks.set(key, { at: version.at, look: null });
+      void this.api.look(edit.id, number).then((look) => {
+        if (!look || this.versionLooks.get(key)?.at !== version.at) return;
+        this.versionLooks.set(key, { at: version.at, look });
+        this.hooks.changed();
+      });
+    }
+    return this.versionLooks.get(key)?.look ?? null;
+  }
+
+  /** Keeps the version the person chose: the hub leaves it in the code or puts it in, or else the agent builds it again. */
+  async useVersion(id: string, number: number): Promise<void> {
+    await this.api.useVersion(id, number).catch(() => this.hooks.notify('Could not send. Is the dev server still running?'));
+  }
+
+  /**
+   * The tab this page is in, by a name kept in it for as long as it is open: a page loaded again in it has the same.
+   * The hub ends a trial when the tab that tries a version is gone, or has gone to another page.
+   */
+  readonly tab = ((): string => {
+    try {
+      const kept = sessionStorage.getItem('lastword:tab');
+      if (kept) return kept;
+      const made = Math.random().toString(36).slice(2, 12);
+      sessionStorage.setItem('lastword:tab', made);
+      return made;
+    } catch {
+      return Math.random().toString(36).slice(2, 12);
+    }
+  })();
+
+  /** Whether this page tries a version of a note in the code now. */
+  triesHere(edit: Edit): boolean {
+    return !!edit.versions?.live && !edit.versions.chosen && edit.status === 'landed' && edit.versions.liveIn === this.tab;
+  }
+
+  /** Puts a version of a note in the code for this page to try; 0 takes it out. */
+  async tryVersion(id: string, number: number): Promise<void> {
+    // Asked once to take it out: the page draws again many times before the hub's answer comes.
+    const now = Date.now();
+    if (!number && now - (this.ending.get(id) ?? 0) < 2000) return;
+    if (number) this.ending.delete(id);
+    else this.ending.set(id, now);
+    await this.api.tryVersion(id, number, this.tab, this.page).catch(() => this.hooks.notify('Could not reach the dev server. Is it still running?'));
+  }
+
+  /** When this page last asked for the version of each note to come out of the code. */
+  private ending = new Map<string, number>();
+
+  /** Takes out of the code every version this page tries. */
+  endTrials(): void {
+    for (const edit of this.state.edits) if (this.triesHere(edit)) void this.tryVersion(edit.id, 0);
+  }
+
+  /** Keeps the original of a note's versions: one in the code comes out, and the note goes. */
+  async keepOriginal(id: string): Promise<void> {
+    await this.api.keepOriginal(id).catch(() => this.hooks.notify('Could not reach the dev server. Is it still running?'));
+  }
+
+  /** Stops the making of a note's versions. What the agent built is put back, and what was pictured is kept. */
+  async stopVersions(id: string): Promise<void> {
+    await this.api.recall(id).catch(() => this.hooks.notify('Could not stop it. Is the dev server still running?'));
   }
 
   /** Asks the agent to put back what an edit replaced. */

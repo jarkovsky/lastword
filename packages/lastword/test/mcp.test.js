@@ -368,6 +368,51 @@ test('a wait the agent cancels stops at once, and the bridge goes on answering',
   assert.match(await waitForEdits(0), /Nothing is waiting/);
 });
 
+test('versions of a note are built one at a time: a report is answered once the page has the picture, and each is put back', async () => {
+  await page('POST', '/api/edits', { ...edit('m9', 'Old words', ''), kind: 'note', note: 'Try other layouts', versions: { count: 2 } });
+  await page('POST', '/api/send', { ids: ['m9'] });
+  const take = async () => {
+    const message = await waitForEdits(5);
+    return { message, note: JSON.parse(message.match(/\{[\s\S]*\}/)[0]).edits.find((item) => item.id === 'm9') };
+  };
+  const versionsOf = async () => (await hubState()).edits.find((item) => item.id === 'm9').versions;
+
+  let got = await take();
+  assert.equal(got.note.note, 'Try other layouts');
+  assert.deepEqual(got.note.versions, { count: 2, build: 1 });
+  assert.match(got.message, /Build the one "build" numbers now/);
+  assert.match(got.message, /report_edits answers once the page has taken its picture/);
+  // What the agent is told to do comes before the data.
+  assert.ok(got.message.indexOf('Build the one') < got.message.indexOf('"build": 1'));
+  const reported = reportEdits([{ id: 'm9', status: 'applied', note: 'A grid of two' }]);
+  await soon(async () => (await versionsOf()).waiting === 1, 100, 40);
+  await page('PUT', '/api/edits/m9/versions/1', { look: { html: '<div>grid</div>', width: 20, height: 10, mark: 'grid' } });
+  assert.match(await reported, /m9: the page has taken the picture of this version\. Its next step, putting it back, is waiting for you\./);
+
+  got = await take();
+  assert.deepEqual(got.note.versions, { putBack: true });
+  assert.equal('note' in got.note, false);
+  // The hub did not see what this agent changed: it goes by what it did itself.
+  assert.equal(got.note.madeIsIncomplete, true);
+  assert.match(got.message, /A note with "putBack" holds one of its versions in the code: put the code back exactly as it was before the note/);
+  assert.doesNotMatch(got.message, /Build the one "build"/);
+  assert.match(await reportEdits([{ id: 'm9', status: 'applied' }]), /m9: recorded\. Its next step is waiting for you\./);
+
+  got = await take();
+  assert.deepEqual(got.note.versions, { count: 2, build: 2, built: ['A grid of two'] });
+  // No page is open to take this one: the hub says so after a moment, and no more are built.
+  assert.match(await reportEdits([{ id: 'm9', status: 'applied', note: 'One long column' }]), /m9: no page took a picture of this version/);
+  got = await take();
+  assert.deepEqual(got.note.versions, { putBack: true });
+  assert.match(await reportEdits([{ id: 'm9', status: 'applied' }]), /m9: the code is as it was, and the versions are ready for the person to compare\./);
+
+  const kept = (await hubState()).edits.find((item) => item.id === 'm9');
+  assert.equal(kept.status, 'landed');
+  assert.deepEqual(kept.versions.list.map((version) => [version.says, version.seen]), [['A grid of two', 'shown'], ['One long column', 'unseen']]);
+  assert.equal(kept.versions.dirty, undefined);
+  assert.match(await waitForEdits(0), /Nothing is waiting/);
+});
+
 test('the bridge answers a ping, and says so when it is asked for something it does not do', async () => {
   await client.ping();
   await assert.rejects(client.request({ method: 'resources/list' }, ListResourcesResultSchema), (error) => error.code === ErrorCode.MethodNotFound);

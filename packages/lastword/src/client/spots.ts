@@ -46,8 +46,19 @@ export class Spots {
    * what it is about.
    * `drop` is how far down a card next to its part starts, to leave that part's corner free, and
    * `around` is the box such a card keeps clear of: the element, when `rect` is only what it holds.
+   * `keep` is what the card is to leave in sight before all else, such as versions of an element being compared:
+   * the places under it, over it and next to it come first, and the others only when none of those is free.
    */
-  beside(part: string, subject: unknown, rect: DOMRect, box: DOMRect, wide: boolean, drop = 0, around: DOMRect = rect): { left: number; top: number } {
+  beside(
+    part: string,
+    subject: unknown,
+    rect: DOMRect,
+    box: DOMRect,
+    wide: boolean,
+    drop = 0,
+    around: DOMRect = rect,
+    keep?: DOMRect,
+  ): { left: number; top: number } {
     const gap = 10;
     const edge = 8;
     const width = window.innerWidth;
@@ -57,7 +68,7 @@ export class Spots {
       if (spot.side === 'left') return { left: rect.left + spot.dx - gap - box.width, top: rect.top - 4 + drop + spot.dy };
       if (spot.side === 'over') return { left: rect.left + spot.dx, top: rect.top + spot.dy };
       const left = Math.min(Math.max(edge, rect.left - 4), width - box.width - edge);
-      return { left, top: spot.side === 'above' ? rect.top - box.height - gap : rect.bottom + gap };
+      return { left, top: (spot.side === 'above' ? rect.top - box.height - gap : rect.bottom + gap) + spot.dy };
     };
     const spot = this.decide(part, subject, (): Spot => {
       const lowest = Math.max(edge, height - box.height - edge);
@@ -65,6 +76,12 @@ export class Spots {
       // Beside something near the bottom of the window, the card moves up to stay in view.
       const level = Math.min(Math.max(rect.top - 4 + drop, edge), lowest) - (rect.top - 4 + drop);
       const places: Spot[] = [];
+      if (keep) {
+        if (keep.bottom + gap + box.height <= height - edge) places.push({ side: 'below', dx: 0, dy: keep.bottom - rect.bottom });
+        if (keep.top - gap - box.height >= edge) places.push({ side: 'above', dx: 0, dy: keep.top - rect.top });
+        if (keep.right + gap + box.width <= width - edge) places.push({ side: 'right', dx: keep.right - rect.right, dy: level });
+        if (keep.left - gap - box.width >= edge) places.push({ side: 'left', dx: keep.left - rect.left, dy: level });
+      }
       if (wide && rect.right + gap + box.width <= width - edge) places.push({ side: 'right', dx: 0, dy: level });
       if (rect.bottom + gap + box.height <= height - edge) places.push({ side: 'below', dx: 0, dy: 0 });
       if (rect.top - gap - box.height >= edge) places.push({ side: 'above', dx: 0, dy: 0 });
@@ -93,3 +110,6 @@ export class Spots {
     return at(spot);
   }
 }
+
+/** Whether two boxes have no part in common. */
+export const apart = (one: DOMRect, other: DOMRect): boolean => one.right <= other.left || one.left >= other.right || one.bottom <= other.top || one.top >= other.bottom;

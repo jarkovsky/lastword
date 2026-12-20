@@ -5,6 +5,9 @@ import { groundOf, lookElement } from './look.js';
 import type { Pin, Pins } from './pins.js';
 import type { Before } from './session.js';
 
+/** The edge of a picture of a version: where it ends, over what is around the element. */
+const EDGE = '0 0 0 1px rgba(24,24,27,.3), 0 10px 30px rgba(24,24,27,.22)';
+
 /**
  * "Hold to see before", on the card of a change: the page shows how it was for as long as the button is held,
  * and the editor holds still meanwhile. What a note changed is shown with a picture of how its element looked
@@ -81,7 +84,16 @@ export class Peek {
   private peek(held: HTMLButtonElement, show: () => (() => void) | null, by: string): void {
     if (this.ending) return;
     const undo = show();
-    if (!undo) return;
+    if (undo) this.hold(held, by, undo);
+  }
+
+  /**
+   * Makes way for the page for as long as `by`, the mouse or a key, is held: the card stays where it is and steps
+   * back but for `held`, and the rest of what the editor drew steps back. `undo` is done when it is let go, and
+   * `held` losing the keyboard lets go as well.
+   */
+  hold(held: HTMLElement, by: string, undo: () => void = () => undefined): void {
+    if (this.ending) return;
     // Where the card is now is where it stays, whatever the page does under it: it no longer follows its element.
     const at = this.card.getBoundingClientRect();
     if (this.cardPin.shown) this.cardPin.free(at.left, at.top);
@@ -136,9 +148,13 @@ export class Peek {
   /**
    * Lays the picture of how an element looked before the agent's change over that element, which is
    * not drawn meanwhile. Null takes the picture away. Nothing of the page is moved or replaced for it.
-   * Returns whether the picture is shown.
+   * `edged` draws its edge: a version of an element may be larger or smaller than the element, and lies
+   * over what is around it at its own size. Returns whether the picture is shown.
    */
-  showBefore(was: Pick<Before, 'look' | 'block'> | null): boolean {
+  showBefore(was: Pick<Before, 'look' | 'block'> | null, edged = false): boolean {
+    // Already there, as it is drawn again with the card: nothing is laid again.
+    const shown = this.lookBox.firstElementChild;
+    if (was && this.looking === was.block && shown && shown === this.pictures.get(was.look) && !!(shown as HTMLElement).style.boxShadow === edged) return true;
     if (this.looking) {
       this.looking.removeAttribute(VEILED_ATTR);
       this.looking = null;
@@ -150,6 +166,7 @@ export class Peek {
     if (!box.width || !box.height) return false;
     const picture = this.pictureFor(was.look);
     picture.style.backgroundColor = groundOf(was.block);
+    picture.style.boxShadow = edged ? EDGE : '';
     this.lookBox.replaceChildren(picture);
     was.block.setAttribute(VEILED_ATTR, '');
     this.looking = was.block;

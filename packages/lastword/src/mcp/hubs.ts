@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { type HubInfo, hubAnswers, hubUrl, readHubFile } from '../hub/ensure.js';
-import { type AgentWork, type EditResult, TOKEN_HEADER } from '../shared/protocol.js';
+import { type AgentWork, type EditResult, type Reported, TOKEN_HEADER } from '../shared/protocol.js';
 
 const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'target']);
 const MAX_DEPTH = 4;
@@ -93,12 +93,12 @@ export class HubLink {
     this.changed();
   }
 
-  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async call<T>(method: string, path: string, body?: unknown, seconds = 10): Promise<T> {
     const response = await fetch(`${this.base}${path}${path.includes('?') ? '&' : '?'}agent=${this.agent}`, {
       method,
       headers: { [TOKEN_HEADER]: this.info.token, 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(seconds * 1000),
     });
     if (!response.ok) throw new Error(`The dev server answered ${response.status}.`);
     return (await response.json()) as T;
@@ -117,8 +117,12 @@ export class HubLink {
     if (waiting && answer?.work) this.hasWork = true;
   }
 
-  report(results: EditResult[]): Promise<{ results: { id: string; status: string }[] }> {
-    return this.call('POST', '/agent/results', { results });
+  /**
+   * Reports what the agent did. A version of a note is answered for once the page has taken its picture: the dev
+   * server waits up to 20 seconds for that.
+   */
+  report(results: EditResult[]): Promise<{ results: Reported[] }> {
+    return this.call('POST', '/agent/results', { results }, 30);
   }
 
   answerVariation(id: string, options: string[], failure?: string): Promise<unknown> {

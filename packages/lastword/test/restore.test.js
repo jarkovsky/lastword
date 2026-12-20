@@ -3,7 +3,7 @@ import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, 
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Census, incomplete, planAgain, planBack, recordTurn, recover, writePlan } from '../dist/hub/restore.js';
+import { Census, incomplete, planAgain, planBack, recordTurn, recover, standing, writePlan } from '../dist/hub/restore.js';
 import { startHub } from '../dist/hub/server.js';
 import { agentWhy, plainBack } from '../dist/shared/why.js';
 import { folder, writeFiles } from './support.js';
@@ -429,6 +429,24 @@ test('line ends, a file with no line end at its end and a byte-order mark all co
   assert.equal(writePlan(shown.root, planBack([shown.turn])).ok, true);
   assert.ok(bytes(shown.root, 'crlf.tsx').equals(Buffer.from(crlf, 'utf8')));
   assert.ok(bytes(shown.root, 'bom.ts').equals(Buffer.from(bom, 'utf8')));
+});
+
+test('where the files stand against a record: as before it, as after it, or neither, naming the file that is neither', () => {
+  const { root, turn } = turnOn({ 'src/Card.tsx': 'export const Card = () => <div className="card">Hi</div>;\n', 'src/a.css': '.a { color: red; }\n' }, (at) => [
+    edit(at, 'src/Card.tsx', '"card"', '"card warm"'),
+    edit(at, 'src/a.css', 'red', 'blue'),
+  ]);
+  // As the agent left them: a hub that stopped while a version was tried finds it in.
+  assert.deepEqual(standing(root, turn), { at: 'after' });
+  assert.ok(writePlan(root, planBack([turn])).ok);
+  // As before: the version was out already, or never went in.
+  assert.deepEqual(standing(root, turn), { at: 'before' });
+  // One file in and one out is neither: nothing is to be written from it.
+  writeFileSync(join(root, 'src/a.css'), '.a { color: blue; }\n');
+  assert.deepEqual(standing(root, turn), { at: 'neither', file: 'src/Card.tsx' });
+  // A file saved meanwhile is neither, and is named.
+  writeFileSync(join(root, 'src/a.css'), '.a { color: green; }\n');
+  assert.deepEqual(standing(root, turn), { at: 'neither', file: 'src/a.css' });
 });
 
 // ---- The hub: Reject puts the code back ----

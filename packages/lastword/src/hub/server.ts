@@ -112,7 +112,7 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
 
     // ---- The page ----
     if (route === 'GET /api/state') return send(response, 200, store.state());
-    if (route === 'GET /api/events') return streamState(request, response);
+    if (route === 'GET /api/events') return streamState(request, response, url);
     if (route === 'POST /api/resolve') {
       const body = (await readJson(request)) as { items: ResolveQuery[] };
       return send(response, 200, { items: (body.items ?? []).map((item) => store.index.resolve(item)) });
@@ -130,6 +130,29 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     if (pictured && method === 'PUT') {
       const kept = store.saveLook(decodeURIComponent(pictured[1]), (await readJson(request)) as Look);
       return kept ? send(response, 200, { ok: true }) : send(response, 400, { error: 'A picture belongs to a note that exists.' });
+    }
+    // The pictures of a note's versions: what the page saw of each while the code held it.
+    const version = /^\/api\/edits\/([^/]+)\/versions\/(\d)$/.exec(path);
+    if (version && method === 'GET') return send(response, 200, { look: store.look(decodeURIComponent(version[1]), Number(version[2])) });
+    if (version && method === 'PUT') {
+      const body = (await readJson(request)) as { look?: Look; same?: boolean };
+      const seen = store.seeVersion(decodeURIComponent(version[1]), Number(version[2]), { look: body.look, same: body.same === true });
+      return seen ? send(response, 200, { ok: true }) : send(response, 409, { error: 'That version is not waiting for its picture.' });
+    }
+    if (route === 'POST /api/versions/use') {
+      const body = (await readJson(request)) as { id: string; version: number };
+      const edit = store.useVersion(String(body.id ?? ''), Number(body.version));
+      return edit ? send(response, 200, edit) : send(response, 409, { error: 'Only a version that is ready to compare can be used.' });
+    }
+    if (route === 'POST /api/versions/try') {
+      // The code of a version, put in for the page in `tab` to try; 0 takes it out. The note says what came of it.
+      const body = (await readJson(request)) as { id: string; version: number; tab?: string; page?: string };
+      const edit = store.tryVersion(String(body.id ?? ''), Number(body.version) || 0, String(body.tab ?? '').slice(0, 64), String(body.page ?? '').slice(0, 2000));
+      return edit ? send(response, 200, edit) : send(response, 409, { error: 'Only a version that is ready to compare can be tried.' });
+    }
+    if (route === 'POST /api/versions/keep') {
+      const body = (await readJson(request)) as { id: string };
+      return send(response, 200, { gone: store.keepOriginal(String(body.id ?? '')) });
     }
     if (method === 'DELETE' && path.startsWith('/api/edits/')) {
       store.removeEdit(decodeURIComponent(path.slice(11)));
@@ -154,6 +177,8 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     }
     if (route === 'POST /api/recall') {
       const body = (await readJson(request)) as { id: string };
+      // A turn of a note's versions is the whole of a run of the hub's own agent: the run is stopped, and what it built is put back.
+      if (runner && store.roundHolder(body.id) === runner.name) runner.stop();
       const edit = store.recall(body.id);
       return edit ? send(response, 200, edit) : send(response, 404, { error: 'No such edit.' });
     }
@@ -224,7 +249,10 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     if (route === 'POST /agent/results') {
       const body = (await readJson(request)) as { results: EditResult[] };
       store.agentSeen(agent);
-      return send(response, 200, { results: store.report(body.results ?? []) });
+      const results = store.report(body.results ?? []);
+      // A version that was built is answered for once the page has taken its picture: the note's next step is then waiting.
+      for (const result of results) result.version = (await store.versionSeen(result.id)) ?? result.version;
+      return send(response, 200, { results });
     }
     if (route === 'POST /agent/variations') {
       const body = (await readJson(request)) as { id: string; options: string[]; failure?: string };
@@ -237,16 +265,21 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
   }
 
   /** Sends the whole state to a page now and again on every change. */
-  function streamState(request: IncomingMessage, response: ServerResponse): void {
+  function streamState(request: IncomingMessage, response: ServerResponse, url: URL): void {
     openStream(response);
     const push = (): void => {
       response.write(`data: ${JSON.stringify(store.state())}\n\n`);
     };
     push();
     store.on('change', push);
+    // The tab the page is in, which a reload keeps, and its path: how the hub knows the page that tries a version is gone.
+    const tab = (url.searchParams.get('tab') ?? '').slice(0, 64);
+    const page = (url.searchParams.get('page') ?? '').slice(0, 2000);
+    store.pageLinked(true, tab, page);
     const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), 20_000);
     request.on('close', () => {
       store.off('change', push);
+      store.pageLinked(false, tab, page);
       clearInterval(heartbeat);
     });
   }
@@ -330,6 +363,8 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
       new Promise<void>((resolve) => {
         clearInterval(sweeper);
         runner?.close();
+        // A version being tried is taken out of the code on the way down.
+        store.close();
         store.save();
         server.closeAllConnections();
         server.close(() => resolve());

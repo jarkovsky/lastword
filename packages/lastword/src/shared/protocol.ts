@@ -108,6 +108,78 @@ export interface MadeLog {
   partial?: boolean;
 }
 
+/** One version of a note's element that an agent built, for the person to compare with the others. */
+export interface Version {
+  /** What it is, in the agent's one line, such as "Cards in a 2×2 grid". Shown as it is written, and never followed. */
+  says: string;
+  /**
+   * How the page saw it, once it has looked: `shown` when its picture is kept, `same` when it looked exactly
+   * as the element did before the note, `unseen` when no page took a picture of it.
+   */
+  seen?: 'shown' | 'same' | 'unseen';
+  /** When the page looked. A picture with the same number from another round has another time. */
+  at?: number;
+  /**
+   * The dev server keeps what was written for it whole (`hub/restore.ts`), so it can put it in the code for the
+   * person to try and take it out again by itself. Only a version the hub's own agent built can be.
+   */
+  kept?: boolean;
+  /** Why it is not kept, in the dev server's words: a person is told it in plain words (`shared/why.ts`). */
+  notKept?: string;
+}
+
+/**
+ * For a note that asks for versions of its element. An agent builds them in the code one at a time; the page
+ * takes a picture of each, and the hub takes it out of the code again before the next is built, or an agent does
+ * when the hub is not certain it can. When they are ready, the code is as it was before the note, and the person
+ * compares the pictures, tries one in the code, and picks one, or none.
+ */
+export interface Versions {
+  /** How many the person asked for, from 2 to 4. */
+  count: number;
+  /** Those built so far, in order. Version 1 is the first. */
+  list: Version[];
+  /** What the agent that has the note does with it: builds the next version, puts the code back, or builds the chosen one for good. */
+  turn?: 'build' | 'back' | 'use';
+  /** The number of the version the code holds while the page is to take its picture. */
+  waiting?: number;
+  /** The code may hold more than it did before the note. An agent puts it back before anything else is done with the note. */
+  dirty?: boolean;
+  /** No more are built, and why: the person stopped it, or a version could not be built or shown. */
+  stopped?: string;
+  /** The version the person chose to have built for good. From then on the note goes on like any other. */
+  chosen?: number;
+  /**
+   * The version whose code the hub put in for the person to try, for as long as the trial lasts: only ever one,
+   * and taken out again by whatever ends the trial. While it is there, `dirty` is set as well.
+   */
+  live?: number;
+  /** The page that tries it, by the tab it is in, so that only that page ends the trial when it goes. */
+  liveIn?: string;
+  /** Why the hub did not put a version in or take one out when it was to, in the dev server's words. */
+  refused?: string;
+}
+
+/** How many versions a person can ask for, and how many they are offered to begin with. */
+export const FEWEST_VERSIONS = 2;
+export const MOST_VERSIONS = 4;
+export const USUAL_VERSIONS = 3;
+
+/** A number of versions a person can ask for. */
+export const versionsToAsk = (count: number): number => Math.min(Math.max(Math.round(count), FEWEST_VERSIONS), MOST_VERSIONS);
+
+/** A note whose versions are being made or compared: none was chosen yet. Only a note pinned to an element has versions. */
+export const inRound = (edit: Edit): edit is Edit & { versions: Versions } => !!edit.versions && !edit.versions.chosen;
+
+/** The versions a note starts a round with: as many as before, none made yet, and what may still be in the code put back first. */
+export const newRound = (versions: Versions): Versions => ({ count: versions.count, list: [], ...(versions.dirty ? { dirty: true } : {}) });
+
+/** Why a version is not offered to compare, in a few words; null for one that is. */
+export function notOffered(version: Version): string | null {
+  if (version.seen === 'shown') return null;
+  return version.seen === 'same' ? 'looked as before' : 'no picture';
+}
+
 export interface Edit {
   id: string;
   kind: EditKind;
@@ -158,6 +230,8 @@ export interface Edit {
   thread?: Turn[];
   /** For a note: the person turned down what the agent made of it, and what is asked now is the code as it was before. */
   undo?: boolean;
+  /** For a note pinned to an element: the person asked for versions of it to compare. */
+  versions?: Versions;
   createdAt: number;
   updatedAt: number;
 }
@@ -278,6 +352,16 @@ export interface EditResult {
 
 /** The header every caller of the hub names its token in. */
 export const TOKEN_HEADER = 'x-lastword-token';
+
+/**
+ * How an edit stands after an agent reported it. For a turn of a note's versions, `version` says more: how the page
+ * saw the version that was built, that the note's next turn waits, or that the versions are ready to compare.
+ */
+export interface Reported {
+  id: string;
+  status: Edit['status'] | 'unknown';
+  version?: NonNullable<Version['seen']> | 'next' | 'ready';
+}
 
 /** What the page loader puts on `window.__lastWord`. */
 export interface ClientConfig {

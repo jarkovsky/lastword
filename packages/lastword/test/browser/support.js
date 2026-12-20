@@ -455,6 +455,8 @@ export class Demo {
   #notes = '';
   /** The edits that were in the demo before this run. They are left alone. */
   #existing = new Set();
+  /** The environment the dev server was started with, which a hub started again by a test gets too. */
+  #env = {};
 
   /**
    * @param root the demo's folder
@@ -493,24 +495,21 @@ export class Demo {
     this.plan({ mode: 'apply' });
     const port = await freePort();
     this.url = `http://localhost:${port}/`;
-    this.#server = spawn(process.execPath, command(port), {
-      cwd: this.root,
-      stdio: 'ignore',
-      env: {
-        ...process.env,
-        // The hub is started by the dev server and gets these with it.
-        LASTWORD_CLAUDE: join(fixtures, 'fake-claude.mjs'),
-        LASTWORD_EDITOR: join(fixtures, 'fake-editor.mjs'),
-        LASTWORD_AGENT: '',
-        LASTWORD_MODEL: '',
-        LASTWORD_EFFORT: '',
-        LASTWORD_DIRECT: '',
-        ...env,
-        FAKE_CLAUDE_LOG: join(this.#notes, 'claude.jsonl'),
-        FAKE_CLAUDE_PLAN: join(this.#notes, 'plan.json'),
-        FAKE_EDITOR_LOG: join(this.#notes, 'editor.jsonl'),
-      },
-    });
+    this.#env = {
+      ...process.env,
+      // The hub is started by the dev server and gets these with it.
+      LASTWORD_CLAUDE: join(fixtures, 'fake-claude.mjs'),
+      LASTWORD_EDITOR: join(fixtures, 'fake-editor.mjs'),
+      LASTWORD_AGENT: '',
+      LASTWORD_MODEL: '',
+      LASTWORD_EFFORT: '',
+      LASTWORD_DIRECT: '',
+      ...env,
+      FAKE_CLAUDE_LOG: join(this.#notes, 'claude.jsonl'),
+      FAKE_CLAUDE_PLAN: join(this.#notes, 'plan.json'),
+      FAKE_EDITOR_LOG: join(this.#notes, 'editor.jsonl'),
+    };
+    this.#server = spawn(process.execPath, command(port), { cwd: this.root, stdio: 'ignore', env: this.#env });
     await until(async () => (await fetch(this.url + ready).catch(() => null))?.ok, 'the demo to start', 90_000);
   };
 
@@ -536,6 +535,44 @@ export class Demo {
 
   /** A file of the demo as it is now. */
   read = (file) => readFileSync(join(this.root, file), 'utf8');
+
+  /**
+   * Stops the demo's hub while its dev server runs on: with SIGTERM, as when the dev server goes down and the hub
+   * has time to tidy up, or with SIGKILL, which gives it none.
+   */
+  stopHub = async (signal = 'SIGTERM') => {
+    const { pid } = JSON.parse(readFileSync(join(this.root, '.lastword', 'hub.json'), 'utf8'));
+    process.kill(pid, signal);
+    const gone = () => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    await until(gone, 'the hub to stop');
+  };
+
+  /** Starts the hub again for the running dev server, as the dev server would: on the port and with the token it had. */
+  startHub = async () => {
+    const main = fileURLToPath(new URL('../../dist/hub/main.js', import.meta.url));
+    const args = [main, '--root', this.root, '--parent', String(this.#server.pid)];
+    if (/^off$/i.test(this.#env.LASTWORD_DIRECT ?? '')) args.push('--direct', 'off');
+    const child = spawn(process.execPath, args, { cwd: this.root, env: this.#env, stdio: ['ignore', 'pipe', 'ignore'] });
+    await new Promise((resolve, reject) => {
+      let output = '';
+      child.once('exit', (code) => reject(new Error(`the hub did not start (exit code ${code})`)));
+      child.stdout.on('data', (chunk) => {
+        output += chunk;
+        if (!output.includes('\n')) return;
+        child.removeAllListeners('exit');
+        child.stdout.destroy();
+        child.unref();
+        resolve();
+      });
+    });
+  };
 
   /** Asks the demo's hub, as a page does: `path` with `init` for `fetch`. The hub is known once a page was opened. */
   api = async (path, init) => {

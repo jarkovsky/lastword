@@ -1,5 +1,5 @@
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { type Edit, type MadeLog, PAGE_TAG, type SourceRange, type VariationRequest } from '../shared/protocol.js';
+import { type Edit, type MadeLog, PAGE_TAG, type SourceRange, type VariationRequest, type Versions } from '../shared/protocol.js';
 import { DATA_NOTICE } from './guide.js';
 
 /**
@@ -84,8 +84,10 @@ export function describeEdit(edit: Edit, base: string, hubRoot: string, made?: M
       break;
     case 'note':
       // A note that was turned down asks for nothing in the person's words: what it asks is said with the work.
+      // Nor does one whose version is to be put back.
       if (edit.undo) described.undo = true;
-      else described.note = edit.note ?? '';
+      else if (edit.versions?.turn !== 'back') described.note = edit.note ?? '';
+      if (edit.versions?.turn) described.versions = versionsOf(edit.versions);
       if (edit.thread?.length) {
         described.earlier = edit.thread.slice(-MAX_EARLIER).map((turn) =>
           turn.by === 'agent'
@@ -120,6 +122,14 @@ export function describeEdit(edit: Edit, base: string, hubRoot: string, made?: M
   if (edit.reverts) described.undoesEarlierEdit = true;
   if (edit.previous) described.lastAttempt = edit.previous;
   return described;
+}
+
+/** What an agent is told of a note's versions in the turn it has: what to do now, and what was built before. */
+function versionsOf(versions: Versions): Record<string, unknown> {
+  const built = versions.list.map((version) => clip(version.says, MAX_TURN));
+  if (versions.turn === 'back') return { putBack: true };
+  if (versions.turn === 'use') return { use: versions.chosen, built };
+  return { count: versions.count, build: versions.list.length + 1, ...(built.length ? { built } : {}) };
 }
 
 export function describeVariation(request: VariationRequest, base: string, hubRoot: string): Record<string, unknown> {
@@ -157,6 +167,35 @@ export function threadSteps(edits: Record<string, unknown>[]): string[] {
   return steps;
 }
 
+/**
+ * What an agent is told about a note that asks for versions of its element, in the turn it has. It is said with
+ * the work, outside the data, and only when such a note is in it. `bridge` is for an agent of the person's own,
+ * whose report is answered once the page has taken the picture.
+ */
+export function versionSteps(edits: Record<string, unknown>[], bridge = false): string[] {
+  const turns = edits.map((edit) => edit.versions as Record<string, unknown> | undefined).filter((versions) => !!versions);
+  const steps: string[] = [];
+  if (turns.some((turn) => turn.build)) {
+    steps.push(
+      'A note with "versions" asks for several versions of its element, for the person to compare on the page. They are built one at a time. Build the one "build" numbers now: carry out the note in one way that differs in approach from those in "built", not only in detail. Leave it in the code and report the note applied, with a "note" of one short line that says what this version is, such as "Cards in a 2×2 grid".' +
+        (bridge
+          ? ' report_edits answers once the page has taken its picture. The note then waits for you again, to be put back.'
+          : ' The page then takes its picture, and the code is put back: by the dev server when it is certain of what you wrote, or else by you, when asked.'),
+    );
+  }
+  if (turns.some((turn) => turn.putBack)) {
+    steps.push(
+      'A note with "putBack" holds one of its versions in the code: put the code back exactly as it was before the note, and change nothing else. "made", when it is there, lists what was replaced for it, oldest first: put each back, the last one first. Without "made", or with "madeIsIncomplete", go by what you changed for it yourself. Report it applied once the code is as it was, or failed when you cannot tell.',
+    );
+  }
+  if (turns.some((turn) => turn.use)) {
+    steps.push(
+      'A note with "use" was answered with versions the person compared on the page, each put back since. Build the version "use" numbers again, for good, as you built it before and as its line in "built" says, and report it like any note.',
+    );
+  }
+  return steps;
+}
+
 /** What the agent does after a batch: an agent that watches goes on waiting, one that came for what was waiting looks once more. */
 export function nextStep(once: boolean): string {
   return once
@@ -178,7 +217,7 @@ export function workMessage(work: Described, more: number, once = false): string
   if ([...work.edits, ...work.variations].some((item) => item.handedBefore)) {
     steps.push('Those marked "handedBefore" were given to you earlier and never reported: look whether the change is already in the code, and report them this time.');
   }
-  steps.push(...threadSteps(work.edits));
+  steps.push(...threadSteps(work.edits), ...versionSteps(work.edits, true));
   steps.push(
     more
       ? `${more} more are waiting: call wait_for_edits again when these are done.`

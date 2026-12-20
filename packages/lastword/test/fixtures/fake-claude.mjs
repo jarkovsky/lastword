@@ -8,7 +8,10 @@
 //                   "changes": [{ "file", "from", "to" }], "writes": [{ "file", "content" }], "sneaks": [{ "file", "from", "to" }] },
 //                   where "changes" is what it replaces in the code for a note, "writes" the files it writes whole, and
 //                   "sneaks" what changes in the code while it works without a tool call that says so, as when the
-//                   person saves a file in their editor meanwhile
+//                   person saves a file in their editor meanwhile.
+//                   For a note that asks for versions: "versions": [{ "says", "changes" }], one for each version it
+//                   builds, and "breakAt" or "hangAt": the version it makes its changes for and then fails or hangs on.
+//                   "failBack": true fails to put a version back.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 
@@ -85,7 +88,29 @@ const write = async (file, content) => {
   say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `w${step}`, content: 'written' }] } });
 };
 for (const edit of data.edits) {
-  if (edit.undo) {
+  const build = edit.versions?.build ?? edit.versions?.use;
+  if (build) {
+    // One version of a note: its changes, and a line that says what it is.
+    const version = plan.versions?.[build - 1] ?? { says: `Version ${build}`, changes: [] };
+    for (const change of version.changes ?? []) await replace(fileOf(change.file), change.from, change.to);
+    if (edit.versions.build && plan.hangAt === build) {
+      process.on('SIGTERM', () => process.exit(143));
+      await pause(600_000);
+    }
+    if (edit.versions.build && plan.breakAt === build) {
+      results.push({ id: edit.id, status: 'failed', note: 'It did not hold together.' });
+      continue;
+    }
+    results.push({ id: edit.id, status: 'applied', note: edit.versions.use ? `Built version ${build} for good.` : version.says });
+    continue;
+  }
+  if (edit.versions?.putBack && plan.failBack) {
+    // Said, as Claude Code always says something before it answers.
+    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'The file was changed since.' }] } });
+    results.push({ id: edit.id, status: 'failed', note: 'The file was changed since.' });
+    continue;
+  }
+  if (edit.undo || edit.versions?.putBack) {
     // A note that was turned down: what was replaced for it is put back, the last replacement first.
     const made = [...(edit.made ?? [])].reverse();
     if (!made.length || made.some((one) => one.replaced === undefined)) {

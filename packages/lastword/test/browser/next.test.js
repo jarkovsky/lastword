@@ -344,3 +344,73 @@ test('going from page to page inside the app keeps every change, and a page writ
     await tidy(page);
   }
 });
+
+test('versions of a card a server component renders are pictured as the server sends each, flipped through with the keys, and kept across a load until the original is kept', { skip, timeout: TIMEOUT }, async () => {
+  const versions = [
+    { says: 'The price in red', changes: [{ file: card, from: '<div className="price">', to: '<div className="price" style={{ color: "crimson" }}>' }] },
+    { says: 'Says it can be cancelled', changes: [{ file: card, from: '<p className="fine">No credit card required.</p>', to: '<p className="fine">Cancel whenever you like.</p>' }] },
+  ];
+  plan({ mode: 'apply', delay: 300, versions });
+  const page = await open();
+  try {
+    await mark(page);
+    const growth = page.locator('.card').nth(1);
+    await growth.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await switchOn(page, 'note');
+    await click(page, growth, 0.5, 0.03);
+    await noteField(page).waitFor();
+    await page.keyboard.type('Make this one stand out');
+    await click(page, ui(page, '.ask .toggle'));
+    await click(page, ui(page, '.ask .stepper button[aria-label="Fewer"]'));
+    await page.keyboard.press('Enter');
+    const [asked] = await recorded();
+    assert.deepEqual([asked.target.tag, asked.versions], ['article', { count: 2, list: [] }]);
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the versions to be ready', 60_000);
+    assert.deepEqual((await edits())[0].versions.list.map((version) => version.seen), ['shown', 'shown']);
+    assert.equal(read(card), demo.original[card]);
+    assert.equal(await kept(page), true);
+
+    // Flipped with the keys alone, while the card holds still.
+    await clickMarker(page, growth, 'A note');
+    // Once the card has come up and holds still.
+    await point(ui(page, '.popover .versions'));
+    const shown = async () => {
+      const picture = page.locator('last-word-pin [data-lw-look] article');
+      const card = await ui(page, '.popover').boundingBox();
+      if (!(await picture.count())) return { card, price: null, fine: null };
+      // A picture keeps the styles, not the classes: its parts are found by what they are.
+      return { card, price: await picture.locator('div').first().evaluate((element) => getComputedStyle(element).color), fine: await picture.locator('p').last().textContent() };
+    };
+    const seen = [await shown()];
+    for (const key of ['ArrowRight', 'ArrowRight', 'ArrowLeft', 'ArrowLeft']) {
+      await page.keyboard.press(key);
+      seen.push(await shown());
+    }
+    const red = 'rgb(220, 20, 60)';
+    assert.deepEqual(
+      seen.map((one) => [one.price === red, one.fine]),
+      [
+        [false, null],
+        [true, 'No credit card required.'],
+        [false, 'Cancel whenever you like.'],
+        [true, 'No credit card required.'],
+        [false, null],
+      ],
+    );
+    for (const one of seen) assert.deepEqual(one.card, seen[0].card);
+
+    // A page that is loaded again finds them all there.
+    await page.reload();
+    await ui(page, '.rail').waitFor();
+    await clickMarker(page, growth, 'A note');
+    await page.keyboard.press('ArrowRight');
+    await until(async () => (await shown()).fine === 'No credit card required.', 'the first version on show after the load');
+    await click(page, cardButton(page, 'Keep the original'));
+    await until(async () => (await edits()).length === 0, 'the note to be done');
+    assert.equal(read(card), demo.original[card]);
+    await until(async () => (await page.locator('[data-lw-veiled]').count()) === 0, 'the card itself to be seen again');
+  } finally {
+    await tidy(page);
+  }
+});

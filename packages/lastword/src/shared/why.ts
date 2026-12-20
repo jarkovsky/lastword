@@ -67,6 +67,7 @@ const PLAIN_BACK: [RegExp, (file: string) => string][] = [
   [/^a file could not be written: (.+?): /, (file) => `${file} could not be written`],
   [/^a file did not read back as written: ([^;]+)/, (file) => `${file} did not read back as written`],
   [/^the dev server writes nothing itself/, () => 'the dev server is set to write nothing itself'],
+  [/^an agent is at work in the code/, () => 'the agent is at work in the code; try it once it has finished'],
   [
     /^an earlier write was cut short/,
     () => 'an earlier put-back was cut short, and a file has changed since: Last Word puts nothing back until .lastword/writing.json is deleted',
@@ -91,7 +92,7 @@ export function plainBack(why: string): string {
  */
 export function agentWhy(edit: Edit): string | null {
   if (!edit.notWritten) return null;
-  if (edit.kind === 'note') return edit.undo ? backWhy(edit) : null;
+  if (edit.kind === 'note') return edit.undo ? backWhy(edit) : edit.versions?.chosen ? useWhy(edit) : null;
   const why = plainWhy(edit.notWritten);
   switch (edit.status) {
     case 'sent':
@@ -103,6 +104,23 @@ export function agentWhy(edit: Edit): string | null {
     case 'failed':
     case 'mismatch':
       return `This one went to the agent: ${why}.`;
+    default:
+      return null;
+  }
+}
+
+/** The line on the card of a note whose chosen version the agent builds again, when Last Word did not put it in. */
+function useWhy(edit: Edit): string | null {
+  const number = edit.versions?.chosen;
+  // An agent of the person's own built the versions: there was never anything for Last Word to put in.
+  const why = /an agent of the person's own/.test(edit.notWritten ?? '') ? 'your own agent built it, and Last Word keeps only what its own Claude Code writes' : plainBack(edit.notWritten ?? '');
+  switch (edit.status) {
+    case 'sent':
+    case 'working':
+      return `The agent is building version ${number} again. Last Word did not put it in itself: ${why}.`;
+    case 'landed':
+    case 'failed':
+      return `The agent was asked to build version ${number} again. Last Word did not put it in itself: ${why}.`;
     default:
       return null;
   }
@@ -125,6 +143,7 @@ function backWhy(edit: Edit): string | null {
 
 /** The line in the activity when a text goes to the agent, with its first words to tell which one. */
 export function handedLine(edit: Edit): string {
+  if (edit.kind === 'note' && edit.versions?.chosen && !edit.undo) return `Building version ${edit.versions.chosen} again goes to the agent: ${plainBack(edit.notWritten ?? '')}.`;
   if (edit.kind === 'note') {
     const asked = [...(edit.thread ?? [])].reverse().find((turn) => turn.by === 'person' && turn.text)?.text ?? edit.note ?? '';
     return `Putting back “${firstWords(asked)}” goes to the agent: ${plainBack(edit.notWritten ?? '')}.`;

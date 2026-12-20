@@ -1,4 +1,4 @@
-import type { EditResult } from '../shared/protocol.js';
+import type { EditResult, Reported } from '../shared/protocol.js';
 import { packageVersion } from '../version.js';
 import { noteOf, wordingsOf } from './answers.js';
 import { type Described, describeEdit, describeVariation, nextStep, workMessage } from './describe.js';
@@ -154,7 +154,7 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
         const answer = await link.report(items);
         for (const item of answer.results) {
           origin.delete(item.id);
-          lines.push(`${item.id}: ${verdict(item.status)}`);
+          lines.push(`${item.id}: ${verdict(item.version ?? item.status)}`);
         }
       } catch (error) {
         for (const item of items) lines.push(`${item.id}: not recorded (${String((error as Error).message ?? error)})`);
@@ -308,7 +308,7 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
   server.start();
 }
 
-function verdict(status: string): string {
+function verdict(status: Reported['status'] | NonNullable<Reported['version']>): string {
   switch (status) {
     case 'landed':
       return 'landed. The change was confirmed.';
@@ -320,6 +320,17 @@ function verdict(status: string): string {
       return 'the person took this edit back before you finished. Nothing more to do.';
     case 'unknown':
       return 'no such edit. The person may have discarded it.';
+    // A turn of a note's versions.
+    case 'shown':
+      return 'the page has taken the picture of this version. Its next step, putting it back, is waiting for you.';
+    case 'same':
+      return 'this version looked exactly as the element did before, so it is not offered. Its next step, putting it back, is waiting for you.';
+    case 'unseen':
+      return 'no page took a picture of this version. Its next step, putting it back, is waiting for you.';
+    case 'next':
+      return 'recorded. Its next step is waiting for you.';
+    case 'ready':
+      return 'the code is as it was, and the versions are ready for the person to compare.';
     default:
       return status;
   }

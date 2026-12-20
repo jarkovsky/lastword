@@ -37,12 +37,32 @@ export class HubClient {
     return this.call('PUT', `${editPath(id)}/look`, look);
   }
 
-  /** How a note's element looked when the note was sent, when that was kept. */
-  look(id: string): Promise<Look | null> {
-    return this.call<{ look: Look | null }>('GET', `${editPath(id)}/look`).then(
+  /** How a note's element looked when the note was sent, or how `version` of it looked, when that was kept. */
+  look(id: string, version = 0): Promise<Look | null> {
+    return this.call<{ look: Look | null }>('GET', version ? `${editPath(id)}/versions/${version}` : `${editPath(id)}/look`).then(
       (answer) => answer.look,
       () => null,
     );
+  }
+
+  /** What the page saw of the version of a note that the code holds: its picture, that it looked as before, or neither. */
+  seeVersion(id: string, version: number, seen: { look?: Look; same?: boolean }): Promise<unknown> {
+    return this.call('PUT', `${editPath(id)}/versions/${version}`, seen);
+  }
+
+  /** Keeps the version the person chose: left in the code, put in, or built for good by the agent. */
+  useVersion(id: string, version: number): Promise<Edit> {
+    return this.call('POST', '/api/versions/use', { id, version });
+  }
+
+  /** Puts a version of a note in the code for the page in `tab` to try; 0 takes it out. */
+  tryVersion(id: string, version: number, tab: string, page: string): Promise<Edit> {
+    return this.call('POST', '/api/versions/try', { id, version, tab, page });
+  }
+
+  /** Keeps the original: a version in the code comes out, and the versions go with the note. */
+  keepOriginal(id: string): Promise<{ gone: boolean }> {
+    return this.call('POST', '/api/versions/keep', { id });
   }
 
   send(ids?: string[]): Promise<{ sent: number; handed?: number; agent: HubState['agent'] }> {
@@ -98,8 +118,13 @@ export class HubClient {
   }
 
   /** Calls `onState` now and on every change. `onDown` fires while the hub cannot be reached. */
-  subscribe(onState: (state: HubState) => void, onDown: () => void): () => void {
-    const source = new EventSource(`${this.config.hub}/api/events?token=${encodeURIComponent(this.config.token)}`);
+  /**
+   * Follows the hub's state. `tab` names the tab the page is in, which a reload keeps, and `page` its path: the hub
+   * knows from them when the page that tries a version is gone.
+   */
+  subscribe(onState: (state: HubState) => void, onDown: () => void, tab = '', page = ''): () => void {
+    const query = `token=${encodeURIComponent(this.config.token)}&tab=${encodeURIComponent(tab)}&page=${encodeURIComponent(page)}`;
+    const source = new EventSource(`${this.config.hub}/api/events?${query}`);
     source.onmessage = (event) => onState(JSON.parse(event.data as string) as HubState);
     source.onerror = () => onDown();
     return () => source.close();

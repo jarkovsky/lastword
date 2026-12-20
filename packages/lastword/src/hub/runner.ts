@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { noteOf, wordingsOf } from '../mcp/answers.js';
-import { describeEdit, describeVariation, threadSteps } from '../mcp/describe.js';
+import { describeEdit, describeVariation, threadSteps, versionSteps } from '../mcp/describe.js';
 import { runPrompt, wordingsPrompt } from '../mcp/guide.js';
 import { type Edit, type EditResult, type Made, type VariationRequest, aboutPage } from '../shared/protocol.js';
 import { type Call, Census, recordTurn } from './restore.js';
@@ -75,6 +75,8 @@ interface Outcome {
  * It is given the tools to read, search and change files, and nothing that runs a command.
  */
 export class Runner {
+  /** The name it takes work under. */
+  readonly name = AGENT;
   private readonly command: string;
   private readonly settingsFile: string;
   private model: string;
@@ -197,18 +199,11 @@ export class Runner {
   private async runEdits(edits: Edit[]): Promise<void> {
     const store = this.store;
     store.setOwn({ running: true });
-    // A message about the page is not a change, and is not counted as one.
-    const messages = edits.filter(aboutPage).length;
-    const changes = edits.length - messages;
-    const what = [
-      changes ? `${changes} ${changes === 1 ? 'change' : 'changes'}` : '',
-      messages ? (messages === 1 ? 'your message' : `${messages} messages`) : '',
-    ].filter(Boolean);
-    store.log('start', `Started on ${what.join(' and ')}.`);
+    store.log('start', startLine(edits));
     const started = Date.now();
     const described = edits.map((edit) => describeEdit(edit, this.root, this.root, store.madeFor(edit.id)));
     const work = JSON.stringify({ edits: described }, null, 1);
-    const steps = threadSteps(described);
+    const steps = [...threadSteps(described), ...versionSteps(described)];
 
     // What the files hold before the agent touches them, for a note: what it writes is kept whole, so that
     // the hub can put it back itself (`restore.ts`). Taken just before Claude Code starts.
@@ -234,6 +229,8 @@ export class Runner {
       edits.map((edit) => edit.id),
       edits.length > 1 ? made.map((one) => ({ ...one, shared: true })) : made,
     );
+    // The hub is closing, and stopped the run: what it had is offered again when the hub starts again.
+    if (this.closed) return;
     const stopped = this.stopping;
     this.stopping = false;
     const seconds = Math.max(1, Math.round((Date.now() - started) / 1000));
@@ -464,6 +461,21 @@ export class Runner {
     this.store.answerVariation(request.id, answer.options, answer.failure);
     this.schedule();
   }
+}
+
+/** What a run starts on, for the person to follow. A turn of a note's versions says which. */
+function startLine(edits: Edit[]): string {
+  const versions = edits.length === 1 ? edits[0].versions : undefined;
+  if (versions?.turn === 'build') return `Building version ${versions.list.length + 1} of ${versions.count}.`;
+  if (versions?.turn === 'back') return 'Putting the code back as it was before the note.';
+  // A message about the page is not a change, and is not counted as one.
+  const messages = edits.filter(aboutPage).length;
+  const changes = edits.length - messages;
+  const what = [
+    changes ? `${changes} ${changes === 1 ? 'change' : 'changes'}` : '',
+    messages ? (messages === 1 ? 'your message' : `${messages} messages`) : '',
+  ].filter(Boolean);
+  return `Started on ${what.join(' and ')}.`;
 }
 
 function contentOf(event: Record<string, unknown>): Record<string, unknown>[] {

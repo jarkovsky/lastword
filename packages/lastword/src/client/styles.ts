@@ -287,6 +287,35 @@ button.field:hover { border-color: var(--edge-on); }
 /* "Hold to see before" has a line of its own under what changed, the same in the card of a note and of a text: it changes nothing. */
 .item .peek { display: flex; margin-top: 8px; }
 .item .btn.held, .item .btn.held:hover { background: var(--ink); color: var(--ink-text); transform: none; }
+/* The versions of a note: a tab for the element as it was, then one for each version, and the agent's line for the one
+   on show. Nothing changes size whichever is on show, so that the card stays still while the person flips through them. */
+.versions { margin-top: 8px; }
+.versions .tabs { display: flex; align-items: center; gap: 2px; border-radius: 9px; }
+.versions .tab { height: 28px; min-width: 28px; padding: 0 9px; border-radius: 7px; font-size: 12.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.versions .tab:hover { background: var(--fill-hover); }
+.versions .tab.on, .versions .tab.on:hover { background: var(--ink); color: var(--ink-text); }
+.versions .tab[disabled] { color: var(--faint); cursor: default; }
+.versions .tab[disabled]:hover { background: none; }
+.versions .tab.not { text-decoration: line-through; }
+.versions .tab.busy { animation: pulse 1.2s ease-in-out infinite; }
+.versions .hint { margin-left: auto; padding-right: 4px; font-size: 11.5px; color: var(--muted); }
+.versions .says { margin-top: 6px; padding: 0 4px; height: 18px; font-size: 12.5px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The tab of the version that is in the code now, to try: a dot of the colour that says something is live. */
+.versions .tab.live { position: relative; }
+.versions .tab.live::after { content: ''; position: absolute; top: 4px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--live); }
+/* What a version in the code means for the person, said once under the tabs. */
+.item .meta .live { color: var(--text); padding-left: 12px; position: relative; }
+.item .meta .live::before { content: ''; position: absolute; left: 1px; top: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--live); box-shadow: 0 0 0 3px color-mix(in srgb, var(--live) 22%, transparent); }
+.item .head .btn { height: 22px; margin: -2px -4px -2px auto; padding: 0 5px; }
+/* Held, the tabs are what is left of the card over the page: a strip of glass of their own, so that they read on anything. */
+.popover.peeking .tabs.held {
+  background: var(--glass); -webkit-backdrop-filter: var(--blur-thin); backdrop-filter: var(--blur-thin); box-shadow: var(--rim), var(--shadow-small);
+}
+.card .ask { display: flex; align-items: center; gap: 6px; padding: 0 6px; }
+.ask .toggle { height: 26px; padding: 0 8px; border-radius: 7px; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
+.ask .toggle:hover { background: var(--fill-hover); color: var(--text); }
+.ask .toggle.on { color: var(--text); }
+.ask .toggle svg { width: 14px; height: 14px; }
 /* While it is held, the card stays where it is and makes way for the page under it: only the button that is held is left. */
 .popover.peeking { background: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .popover.peeking * { visibility: hidden; }
@@ -491,6 +520,7 @@ const paths: Record<string, string> = {
   right: '<path d="M6 4l4 4-4 4"/>',
   code: '<path d="M5.6 4.8L2.6 8l3 3.2M10.4 4.8l3 3.2-3 3.2"/>',
   stop: '<path d="M4.6 4.6h6.8v6.8H4.6z"/>',
+  play: '<path d="M5.4 3.6l6.4 4.4-6.4 4.4z"/>',
   file: '<path d="M4.2 2.6h5l2.6 2.6v8.2H4.2zM9 2.8v2.6h2.6"/>',
   search: '<path d="M7.2 11.4a4.2 4.2 0 100-8.4 4.2 4.2 0 000 8.4zM10.4 10.4l3 3"/>',
   hide: '<path d="M2.2 8s2.1-3.8 5.8-3.8S13.8 8 13.8 8s-2.1 3.8-5.8 3.8S2.2 8 2.2 8z"/><path d="M3.2 12.8l9.6-9.6"/>',

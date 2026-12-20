@@ -1,5 +1,5 @@
-import { type AgentActivity, type ClientConfig, type Edit, type HubState, type VariationRequest, aboutPage } from '../shared/protocol.js';
-import { agentWhy } from '../shared/why.js';
+import { type AgentActivity, type ClientConfig, type Edit, type HubState, type VariationRequest, aboutPage, inRound } from '../shared/protocol.js';
+import { agentWhy, plainBack } from '../shared/why.js';
 import { HubClient } from './api.js';
 import { ALT, type Child, MOD, button, counter, glyph, grow, h, isMac, keepCaret, line, onEnter, sendButton, solid, tool } from './build.js';
 import { DockPlace } from './dock-place.js';
@@ -29,11 +29,12 @@ import { type Pin, Pins } from './pins.js';
 import { type Mode, Rail } from './rail.js';
 import { wrapsTo } from './ring.js';
 import { Session, UNREACHABLE, inHand } from './session.js';
-import { Spots } from './spots.js';
+import { Spots, apart } from './spots.js';
 import { css, pageCss } from './styles.js';
 import { EXPLAIN_ATTR, Tips } from './tip.js';
 import { watchTone } from './tone.js';
 import { beforeComposing, cutFrom, keepUnseen, oneLine, selectAllOf, typeInto } from './unseen.js';
+import { Flip, askVersions, pictured, tryable, versionsLine, versionsPart } from './versions.js';
 
 declare global {
   interface Window {
@@ -56,6 +57,21 @@ function remember(key: string, value: string, tab = false): void {
 
 /** What a modal from a UI library puts on everything outside it, to hide it or make it inert. */
 const SHUT_OUT = ['aria-hidden', 'data-aria-hidden', 'inert'];
+
+/** A note whose versions are being made or compared on its card. */
+const comparing = (edit: Edit): boolean => inRound(edit) && edit.status !== 'pending';
+
+/**
+ * Why the versions of a note can only be looked at and not tried, once, for the card: the dev server keeps none of
+ * them whole. Null when one of them can be tried, or none has a picture.
+ */
+function triesWhy(edit: Edit & { versions: NonNullable<Edit['versions']> }): string | null {
+  const shown = edit.versions.list.filter((version) => version.seen === 'shown');
+  if (!shown.length || shown.some((version) => version.kept)) return null;
+  const why = shown.find((version) => version.notKept)?.notKept ?? '';
+  if (/an agent of the person's own/.test(why)) return 'These can be looked at, not tried: your own agent built them, and Last Word keeps only what its own Claude Code writes.';
+  return `These can be looked at, not tried: ${plainBack(why)}.`;
+}
 
 /** A button that says more about what it does when the pointer rests on it. */
 function titled(made: HTMLButtonElement, title: string): HTMLButtonElement {
@@ -129,6 +145,8 @@ const startsClaudeCode = (agent: HubState['agent']): boolean => !!(agent.own?.en
 const answered = (edit: Edit): boolean => edit.kind === 'note' && !aboutPage(edit) && (edit.status === 'landed' || edit.status === 'failed');
 
 function statusLine(edit: Edit, agent: HubState['agent']): string {
+  const versions = versionsLine(edit);
+  if (versions) return versions;
   switch (edit.status) {
     case 'pending':
       return 'Not sent yet';
@@ -210,6 +228,8 @@ interface Pop {
   key?: (event: KeyboardEvent) => boolean;
   /** Whether what it is about fills its line, so that the popover can go beside it. */
   wide?: boolean;
+  /** The room that versions being compared take on the page, around their element's box, which the card keeps clear of. */
+  compared?: (element: DOMRect) => DOMRect | null;
   /** For other wordings: the request whose answers it shows. */
   request?: () => string | null;
 }
@@ -441,6 +461,12 @@ class Editor {
   private readonly popPin: Pin;
   /** "Hold to see before" on the card of a change, and the picture of how an element looked. */
   private readonly peek: Peek;
+  /** Which version of a note is on show over its element. */
+  private readonly flip: Flip;
+  /** The notes whose trial this page has shown the card of: a page loaded again during a trial opens it once more. */
+  private readonly resumed = new Set<string>();
+  /** Set while a card closes because its element was replaced, not because the person closed it. */
+  private redrawn = false;
   /** Explanations of the editor's own buttons. */
   private readonly tips: Tips;
   /** Reads again whether the page is light or dark, which all the editor draws follows. */
@@ -567,6 +593,7 @@ class Editor {
     this.sheetPin = this.pins.create(200);
     this.popPin = this.pins.create(201);
     this.peek = new Peek(this.pins, this.popover, this.popPin, this.host, () => this.render());
+    this.flip = new Flip(this.session, this.peek);
     this.hoverPin.root.append(this.hoverOutline);
     this.activePin.root.append(this.activeOutline);
     this.tagPin.root.append(this.tag);
@@ -654,6 +681,8 @@ class Editor {
     api.subscribe(
       (state) => this.session.setState(state),
       () => this.session.setOffline(),
+      this.session.tab,
+      location.pathname,
     );
     try {
       this.live = localStorage.getItem('lastword:live') === '1';
@@ -713,6 +742,8 @@ class Editor {
     // editor looks again.
     if (open) this.readTone();
     if (!open) {
+      // Hidden, the editor shows no version: one tried in the code comes out.
+      this.session.endTrials();
       // A note that was being written is kept, as when the person clicks on.
       this.pop?.leave?.();
       this.setMode('off');
@@ -808,8 +839,9 @@ class Editor {
     this.leavePicker(event);
     if (inUi(event.target as Node)) return;
     if (!this.on) {
-      // A popover left open from a marker closes when the person goes back to the page.
-      if (this.pop) {
+      // A popover left open from a marker closes when the person goes back to the page, but for the card of a
+      // version being tried: the page is there to be used then.
+      if (this.pop && !this.trying()) {
         this.pop.leave?.();
         this.closePopover();
         this.render();
@@ -1229,6 +1261,27 @@ class Editor {
   }
 
   /**
+   * A page loaded again while it tried a version, as a swap of the code may cause, goes on with the trial: the card
+   * opens again on its element, once. Hidden, the editor shows no version, and the version comes out.
+   */
+  private resumeTrial(): void {
+    const edit = this.session.state.edits.find((one) => this.session.triesHere(one));
+    if (!edit?.versions?.live) return;
+    if (!this.open) return this.session.endTrials();
+    if (this.pop || this.resumed.has(edit.id)) return;
+    const marker = [...this.markers.values()].find((item) => item.ids.includes(edit.id));
+    if (!marker) return;
+    this.resumed.add(edit.id);
+    this.flip.show(edit, edit.versions.live);
+    this.openItems(marker.ids, marker.key, () => markedRect(marker));
+  }
+
+  /** Whether a card is open on a version this page tries in the code: the page is there to be used meanwhile. */
+  private trying(): boolean {
+    return this.pop?.kind === 'items' && this.session.state.edits.some((edit) => this.session.triesHere(edit));
+  }
+
+  /**
    * Shows everything changed or noted on one element next to it, or above the
    * agent's card when it is not on the page right now.
    */
@@ -1268,6 +1321,9 @@ class Editor {
       return box;
     };
 
+    /** The note on the card whose versions are being made or compared, if there is one. */
+    const round = (): Edit | undefined => ids.map((id) => this.session.edit(id)).find((edit): edit is Edit => !!edit && comparing(edit));
+
     const build = (): Child[] | null => {
       const edits = ids.map((id) => this.session.edit(id)).filter((edit): edit is Edit => !!edit);
       if (!edits.length) return null;
@@ -1276,7 +1332,8 @@ class Editor {
       for (const edit of edits) items.append(this.itemOf(edit, agent, answers));
 
       const nodes: Child[] = [items];
-      const placed = edits.find((edit) => this.session.placeOf(edit));
+      // A card of versions is kept short, to find room beside what is compared: its way to the code is in its head.
+      const placed = edits.some(comparing) ? undefined : edits.find((edit) => this.session.placeOf(edit));
       const foot = h('div', { class: 'foot' });
       if (!element) foot.append(h('span', { class: 'grow', style: 'color:var(--muted);font-size:12px;align-self:center' }, 'Not on the page right now.'));
       const wordingNow = (): Wording | undefined => (element ? this.markers.get(element)?.wordings[0] : undefined);
@@ -1332,13 +1389,27 @@ class Editor {
         element,
         rect,
         update: () => {
+          this.flip.update();
           const next = build();
           if (next) draw(next);
           else this.closePopover();
         },
+        key: (event) => this.flipKey(round(), event),
+        compared: (box) => {
+          const edit = round();
+          return edit ? this.flip.room(edit, box) : null;
+        },
         close: () => {
           this.session.tryOn(null);
+          this.flip.clear();
           this.peek.showBefore(null);
+          // A version is tried only while its card is there: closed by the person, the card takes it out of the code.
+          for (const id of ids) {
+            const edit = this.session.edit(id);
+            if (!edit || !this.session.triesHere(edit)) continue;
+            if (this.redrawn) this.resumed.delete(id);
+            else void this.session.tryVersion(id, 0);
+          }
           // An answer that was begun is kept for as long as its note is.
           for (const id of ids) if (!this.session.edit(id)) this.drafts.delete(id);
         },
@@ -1382,10 +1453,57 @@ class Editor {
     }
 
     const failed = edit.status === 'failed' || edit.status === 'mismatch';
+    // Versions are shown each on its own tab, not by what the agent said of them all.
+    const round = inRound(edit) ? edit : null;
+    if (comparing(edit) && this.session.placeOf(edit)) {
+      const code = titled(button('', () => this.openInEditor(edit), 'quiet', [glyph('code')]), 'Open in editor');
+      code.setAttribute('aria-label', 'Open in editor');
+      item.firstElementChild?.append(code);
+    }
     // A note that Last Word put back itself was answered by Last Word, not by the agent.
     const by = edit.kind === 'note' && edit.direct ? 'Last Word' : 'Agent';
-    if (edit.result && !failed) item.append(h('div', { class: 'reply' }, h('span', { class: 'cap' }, by), edit.result));
+    if (edit.result && !failed && !round) item.append(h('div', { class: 'reply' }, h('span', { class: 'cap' }, by), edit.result));
+    if (round && edit.status !== 'pending') {
+      item.append(
+        versionsPart(round, this.flip.of(edit.id), (number, held) => {
+          this.flipTo(edit.id, number);
+          if (held && this.covers()) this.makeWay('mouse');
+        }),
+      );
+      // Each picture is made ready now, so that flipping to it shows it at once.
+      for (const number of pictured(round)) {
+        const look = this.session.versionLook(round, number);
+        if (look) this.peek.ready(look);
+      }
+    }
     const meta = h('div', { class: 'meta' });
+    if (round?.status === 'pending') meta.append(h('span', null, `Asks for ${round.versions.count} versions to compare.`));
+    if (round?.status === 'landed') {
+      const left = round.versions.list.flatMap((version, index) =>
+        version.seen === 'same' ? [`Version ${index + 1} looked as before, so it is not offered.`] : version.seen === 'unseen' ? [`Version ${index + 1} has no picture.`] : [],
+      );
+      if (round.versions.stopped || left.length) meta.append(h('span', null, [round.versions.stopped, ...left].filter(Boolean).join(' ')));
+      const why = triesWhy(round);
+      if (why) meta.append(h('span', { class: 'why' }, why));
+    }
+    if (round?.versions.live && round.status === 'landed') {
+      meta.append(
+        h(
+          'span',
+          { class: 'live' },
+          `Version ${round.versions.live} is in your code now: use the page to try it. Flipping to another, keeping the original or leaving the page takes it out again.`,
+        ),
+      );
+    }
+    if (round?.versions.refused && round.status === 'failed' && round.versions.live) {
+      meta.append(
+        h(
+          'span',
+          { class: 'why' },
+          `Last Word left it in: ${plainBack(round.versions.refused)}. Put the code back has the agent take it out; Use this one keeps the code as it is now.`,
+        ),
+      );
+    }
     const places = this.session.places(edit);
     if (places > 1) meta.append(h('span', { class: 'warn' }, `Changes ${places} places on this page. They share one source.`));
     // Why the dev server left a retyped text to the agent, once it has. Before that, where the words are written.
@@ -1394,7 +1512,9 @@ class Editor {
     else if (edit.resolution?.kind === 'ambiguous') {
       meta.append(h('span', null, `These words are written in ${edit.resolution.candidates.length} places. The agent picks the one this page uses.`));
     }
-    if (edit.result && failed) meta.append(h('span', { class: 'error' }, edit.result));
+    // A version left in the code is said in the head and in the line that says why: the result would say it a third time.
+    const stuck = !!round?.versions.live && !!round.versions.refused;
+    if (edit.result && failed && !stuck) meta.append(h('span', { class: 'error' }, edit.result));
     if (edit.reverts) meta.append(h('span', null, 'This puts the earlier text back.'));
 
     const actions = h('div', { class: 'actions' });
@@ -1409,7 +1529,9 @@ class Editor {
         return now && this.session.showWas(now) ? () => this.session.showWas(null) : null;
       });
     }
-    if (edit.status === 'pending') {
+    if (round && edit.status !== 'pending') {
+      this.decideVersions(round, actions, discard);
+    } else if (edit.status === 'pending') {
       actions.append(
         discard,
         h('span', { class: 'grow' }),
@@ -1486,12 +1608,129 @@ class Editor {
     if (peek) item.append(h('div', { class: 'peek' }, peek));
     if (meta.childNodes.length) item.append(meta);
     // Where the person goes on: "even lighter". The box itself is put in once the card is drawn.
-    if (answered(edit)) {
+    // Versions are answered by choosing one or the original: there is no second round of them.
+    if (answered(edit) && !round) {
       const asks = edit.status === 'failed' ? 'Answer the agent…' : edit.undo ? 'Ask for it another way…' : 'Not there yet? Say what to change…';
       item.append(h('div', { class: 'slot', 'data-answer': edit.id, 'data-asks': asks }));
     }
     if (actions.childNodes.length) item.append(actions);
     return item;
+  }
+
+  /**
+   * What can be done about a note's versions: stop them while they are made; once they are ready, use the one on
+   * show, or keep the original, which ends the note with nothing changed. A round that came to nothing is sent again,
+   * and one that left a version in the code has it put back first.
+   */
+  private decideVersions(edit: Edit & { versions: NonNullable<Edit['versions']> }, actions: HTMLElement, discard: HTMLButtonElement): void {
+    const grow = h('span', { class: 'grow' });
+    if (edit.status === 'sent' || edit.status === 'working') {
+      actions.append(grow, titled(button('Stop', () => void this.session.stopVersions(edit.id), '', [glyph('stop')]), 'No more are built. What was pictured is kept, and the code is put back'));
+    } else if (edit.status === 'landed') {
+      const on = this.flip.of(edit.id);
+      const kept = !!on && !!edit.versions.list[on - 1]?.kept;
+      const use = titled(
+        button(
+          'Use this one',
+          () => {
+            const now = this.flip.of(edit.id);
+            this.flip.clear();
+            if (now) void this.session.useVersion(edit.id, now);
+          },
+          'primary',
+        ),
+        kept ? 'Keep this version in the code, as it is. You can still reject it then' : 'The agent builds this version again, for good. You can still reject it then',
+      );
+      use.disabled = !on;
+      actions.append(
+        titled(
+          button('Keep the original', () => {
+            this.flip.clear();
+            void this.session.keepOriginal(edit.id);
+          }),
+          'The code stays as it was before the note. The note is done and goes',
+        ),
+        grow,
+      );
+      // A version is tried in the code itself, where the page can be used: hovered, clicked and resized.
+      if (tryable(edit, on) && edit.versions.live !== on) {
+        actions.append(
+          titled(
+            button(
+              'Try it',
+              () => {
+                const now = this.flip.of(edit.id);
+                if (!now) return;
+                // The page hears the pointer and the keys again while the person tries it.
+                this.setMode('off');
+                this.resumed.add(edit.id);
+                void this.session.tryVersion(edit.id, now);
+              },
+              '',
+              [glyph('play')],
+            ),
+            'Put this version in the code for now, to use it on the page',
+          ),
+        );
+      }
+      actions.append(use);
+    } else if (edit.versions.dirty) {
+      // A version the hub could not take out may still be kept: it is what the code holds.
+      if (edit.versions.live) {
+        actions.append(
+          titled(
+            button('Use this one', () => {
+              this.flip.clear();
+              void this.session.useVersion(edit.id, edit.versions.live!);
+            }),
+            `Keep version ${edit.versions.live} in the code as it is now`,
+          ),
+        );
+      }
+      actions.append(grow, button('Put the code back', () => void this.session.retry(edit.id), 'primary', [glyph('undo')]));
+    } else {
+      actions.append(discard, grow, button('Send again', () => void this.session.retry(edit.id), 'primary'));
+    }
+  }
+
+  /** Puts a version of a note on show over its element, 0 the original, and marks it on the card. */
+  private flipTo(id: string, number: number): void {
+    const edit = this.session.edit(id);
+    if (edit) {
+      // The version in the code comes out as soon as another is looked at: only one is tried at a time.
+      if (this.session.triesHere(edit) && edit.versions?.live !== number) void this.session.tryVersion(id, 0);
+      this.flip.show(edit, number);
+    }
+    this.pop?.update?.();
+  }
+
+  /**
+   * The arrow keys flip through the versions of the note on the card, while the person looks at the page: one press,
+   * one version. Where the card has to lie over what is compared, it makes way for the page while the key is held.
+   */
+  private flipKey(edit: Edit | undefined, event: KeyboardEvent): boolean {
+    const by = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    if (!by || !edit || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
+    // At either end, and while the card makes way, the key is still taken: the page would scroll sideways under the picture.
+    if (event.repeat || this.peek.held) return true;
+    this.flip.step(edit, by);
+    if (this.session.triesHere(edit) && edit.versions?.live !== this.flip.of(edit.id)) void this.session.tryVersion(edit.id, 0);
+    this.pop?.update?.();
+    if (this.covers()) this.makeWay(event.key);
+    return true;
+  }
+
+  /** Whether the card of a note's versions lies over what they are, as it must where the window has no room around it. */
+  private covers(): boolean {
+    const element = this.pop?.element?.isConnected ? this.pop.element.getBoundingClientRect() : null;
+    const keep = element && this.pop?.compared?.(element);
+    return !!keep && !apart(this.popover.getBoundingClientRect(), keep);
+  }
+
+  /** The card of a note's versions steps back but for its tabs, for as long as `by`, the mouse or a key, is held. */
+  private makeWay(by: string): void {
+    const tabs = this.popover.querySelector<HTMLElement>('.versions .tabs');
+    if (tabs) this.peek.hold(tabs, by);
   }
 
   /** Writes a note for the agent, pinned to an element. `quote` holds the words the person had selected. */
@@ -1500,17 +1739,18 @@ class Editor {
     input.value = existing?.note ?? '';
     const fit = (): void => grow(input, 60, 180);
     input.addEventListener('input', fit);
+    const ask = askVersions(existing?.versions?.count);
     let done = false;
     const save = (sendNow: boolean): void => {
       if (done) return;
       done = true;
       const note = input.value.trim();
       this.closePopover();
-      if (!note || (existing && note === existing.note)) {
+      if (!note || (existing && note === existing.note && ask.count() === existing.versions?.count)) {
         this.render();
         return;
       }
-      const id = this.session.setNote(block, note, existing?.id, quote);
+      const id = this.session.setNote(block, note, existing?.id, quote, ask.count());
       this.selected = null;
       if (sendNow) void this.send([id]);
       this.render();
@@ -1539,6 +1779,7 @@ class Editor {
         { class: 'card' },
         said ? h('div', { class: 'quote' }, `“${clip(said, 160)}”`) : null,
         input,
+        ask.element,
         h(
           'div',
           { class: 'under' },
@@ -1778,6 +2019,7 @@ class Editor {
       this.renderDock();
       this.renderSheet();
       this.renderMarkers();
+      this.resumeTrial();
       this.pop?.update?.();
       // What was just drawn goes to its place at once, not a frame later where it stood before.
       this.place();
@@ -2447,7 +2689,12 @@ class Editor {
       if (groups.has(key)) continue;
       this.pins.remove(marker.pin);
       this.markers.delete(key);
-      if (this.showsItems(key)) this.closePopover();
+      if (!this.showsItems(key)) continue;
+      // The page put another element in place of this one, as a version tried in the code may: the card goes with
+      // the old element, and is drawn again on the new one. That is not the person leaving a trial.
+      this.redrawn = true;
+      this.closePopover();
+      this.redrawn = false;
     }
     const agent = this.session.state.agent;
     for (const [key, group] of groups) {
@@ -2488,7 +2735,7 @@ class Editor {
       ].filter(Boolean).join(' and ');
       const state =
         group.edits.length === 1 && !asked.length
-          ? statusLine(group.edits[0], agent) + (toDecide(group.edits[0]) ? '. Open it to go on, resolve or reject' : '')
+          ? statusLine(group.edits[0], agent) + (toDecide(group.edits[0]) ? (inRound(group.edits[0]) ? '. Open it to compare them' : '. Open it to go on, resolve or reject') : '')
           : !group.edits.length
             ? askedTone === 'pending'
               ? 'Pick one, or keep the original'
@@ -2623,7 +2870,9 @@ class Editor {
         const left = own ? Math.min(own.left, rect.left) : rect.left;
         const around = own ? new DOMRect(left, rect.top, Math.max(own.right, rect.right) - left, rect.height) : rect;
         const box = this.popPin.el.getBoundingClientRect();
-        const at = this.spots.beside('pop', pop, rect, box, !!pop.wide, 0, around);
+        // Versions being compared are kept in sight, the largest of them, wherever the window has room for that.
+        const keep = (own && pop.compared?.(own)) || undefined;
+        const at = this.spots.beside('pop', pop, rect, box, !!pop.wide, 0, around, keep);
         this.pins.place(this.popPin, pop.element?.isConnected ? pop.element : null, Math.round(at.left), Math.round(at.top));
         arriveFrom(this.popover, at, rect, box);
       }

@@ -1,0 +1,328 @@
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Demo, cardButton, click, clickMarker, holdDown, noteField, point, switchOn, ui, until } from './support.js';
+
+/**
+ * Versions of an element, asked for in a note and compared in place, on the Vite demo with a real mouse and
+ * keyboard. The stand-in for Claude Code builds each version in the code and puts it back; the page takes the
+ * pictures. `support.js` says what these tests need.
+ */
+
+const source = 'src/App.tsx';
+const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/vite-demo/', import.meta.url))), [source]);
+const { skip, api, edits, recorded, plan, open, tidy, read } = demo;
+const TIMEOUT = 90_000;
+const HEADING = 'Everything you need to succeed';
+
+/** Three ways to show the features: in two columns, which is taller, on a warm band, and with another heading. */
+const VERSIONS = [
+  { says: 'Cards in two columns', changes: [{ file: source, from: '<div className="grid">', to: `<div className="grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>` }] },
+  { says: 'A warm band behind it', changes: [{ file: source, from: '<section className="features" id="features">', to: `<section className="features" id="features" style={{ background: '#fef3c7' }}>` }] },
+  { says: 'A heading that says more', changes: [{ file: source, from: `<h2>${HEADING}</h2>`, to: '<h2>Everything you need to get paid on time</h2>' }] },
+];
+
+before(() => demo.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort'], '', { LASTWORD_DIRECT: 'off' }));
+after(() => demo.stop());
+
+/**
+ * Pins a note to the features section that asks for `count` versions, and sends it. The section is clicked between
+ * its heading and its cards, where nothing else is.
+ */
+async function askForVersions(page, text, count) {
+  await switchOn(page, 'note');
+  const heading = await point(page.locator('section.features h2'), 0.5, 1);
+  await page.mouse.click(heading.x, heading.y + 10);
+  await noteField(page).waitFor();
+  await page.keyboard.type(text);
+  await click(page, ui(page, '.ask .toggle'));
+  for (let at = 3; at !== count; at += count > at ? 1 : -1) await click(page, ui(page, `.ask .stepper button[aria-label="${count > at ? 'More' : 'Fewer'}"]`));
+  assert.equal(await ui(page, '.ask .stepper > span').textContent(), String(count));
+  // The caret stayed in the note.
+  await page.keyboard.press('Enter');
+  await noteField(page).waitFor({ state: 'detached' });
+  const [asked] = await recorded();
+  assert.equal(asked.target.tag, 'section');
+  await click(page, ui(page, '.dock .send'));
+}
+
+/** The tab of a version on the note's card, by the number on it, or the original's. */
+const tab = (page, label) => ui(page, `.popover .versions .tab:text-is("${label}")`);
+
+/** Whether two boxes have no part in common. */
+const apart = (one, other) => one.left + one.width <= other.left || other.left + other.width <= one.left || one.top + one.height <= other.top || other.top + other.height <= one.top;
+
+/** The note, as the hub has it. */
+const note = async () => (await edits())[0];
+
+/**
+ * What the editor shows of a note's versions now: where its card, its marker, the agent's card and the element are,
+ * which tab is on, whether the card has made way for the page, and the picture laid over the element, if any.
+ */
+const look = (page) =>
+  page.evaluate(() => {
+    const pins = [...document.querySelectorAll('last-word-pin')];
+    const card = pins.map((pin) => pin.shadowRoot.querySelector('.popover')).find(Boolean);
+    const picture = pins.map((pin) => pin.shadowRoot.querySelector('[data-lw-look]')).find((element) => element?.isConnected && element.getClientRects().length);
+    const marker = pins.map((pin) => pin.shadowRoot.querySelector('.marker')).find(Boolean);
+    const box = (element) => {
+      if (!element) return null;
+      const r = element.getBoundingClientRect();
+      return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+    };
+    const shown = picture?.shadowRoot ?? picture;
+    const head = card?.querySelector('.item .head');
+    return {
+      card: box(card),
+      marker: box(marker),
+      dock: box(document.querySelector('last-word-root').shadowRoot.querySelector('.dock')),
+      element: box(document.querySelector('section.features')),
+      on: card?.querySelector('.versions .tab.on')?.textContent ?? null,
+      says: card?.querySelector('.versions .says')?.textContent ?? null,
+      gaveWay: !!head && getComputedStyle(head).visibility === 'hidden',
+      tabsSeen: !!card?.querySelector('.versions .tabs') && getComputedStyle(card.querySelector('.versions .tabs')).visibility === 'visible',
+      picture: box(picture),
+      heading: shown?.querySelector('h2')?.textContent ?? null,
+      band: shown?.querySelector('section') ? getComputedStyle(shown.querySelector('section')).backgroundColor : null,
+      veiled: document.querySelectorAll('[data-lw-veiled]').length,
+    };
+  });
+
+test('versions of an element are made one after another and flipped through in place, by pointer and keys, and the one used is built for good', { skip, timeout: TIMEOUT }, async () => {
+  // Slow enough that the first can be looked at well before the last is made.
+  plan({ mode: 'apply', delay: 800, versions: VERSIONS });
+  const page = await open();
+  try {
+    const features = page.locator('section.features');
+    await features.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+    const was = await features.boundingBox();
+    await askForVersions(page, 'Show the features in another way', 3);
+    assert.deepEqual((await note()).versions, { count: 3, list: [] });
+
+    // The first can be looked at while the others are still made.
+    await until(async () => (await note()).versions.list[0]?.seen === 'shown', 'the first version to be pictured', 30_000);
+    await clickMarker(page, features, 'A note');
+    await until(async () => !(await tab(page, '1').isDisabled()), 'the first version to be ready to look at');
+    await click(page, tab(page, '1'));
+    const early = await until(async () => {
+      const now = await look(page);
+      return now.on === '1' && now.picture ? now : null;
+    }, 'the first version on show');
+    assert.equal(early.says, VERSIONS[0].says);
+    assert.notEqual((await note()).status, 'landed');
+    // Taller than the element, it lies over what is under it at its own size.
+    assert.ok(early.picture.height > was.height + 50, `${early.picture.height} against ${was.height}`);
+    await click(page, tab(page, 'Original'));
+    await until(async () => (await note()).status === 'landed', 'the versions to be ready', 60_000);
+    // Each was put back: the code is as it was.
+    assert.equal(read(source), demo.original[source]);
+    assert.deepEqual(
+      (await note()).versions.list.map((version) => [version.says, version.seen]),
+      VERSIONS.map((version) => [version.says, 'shown']),
+    );
+    await until(async () => (await ui(page, '.popover .item .head').textContent()).includes('3 versions to compare'), 'the card to count them');
+    assert.equal(await cardButton(page, 'Use this one').isDisabled(), true);
+    assert.equal(await cardButton(page, 'Reject').count(), 0);
+
+    // Flipped through with the pointer, then the keys, while the editor holds still and the picture changes.
+    await click(page, tab(page, '1'));
+    const first = await until(async () => {
+      const now = await look(page);
+      return now.on === '1' && now.picture ? now : null;
+    }, 'the first version on show');
+    const seen = [first];
+    await click(page, tab(page, '2'));
+    seen.push(await look(page));
+    await page.keyboard.press('ArrowRight');
+    seen.push(await look(page));
+    await page.keyboard.press('ArrowLeft');
+    seen.push(await look(page));
+    await page.keyboard.press('ArrowLeft');
+    seen.push(await look(page));
+    await page.keyboard.press('ArrowLeft');
+    seen.push(await look(page));
+    assert.deepEqual(
+      seen.map((one) => [one.on, one.says]),
+      [...[1, 2, 3, 2, 1].map((number) => [String(number), VERSIONS[number - 1].says]), ['Original', 'As it is now. The code is as it was.']],
+    );
+    for (const one of seen) {
+      assert.deepEqual(one.card, first.card);
+      assert.deepEqual(one.marker, first.marker);
+    }
+    // Each picture lies on the element's top left corner, and the page under it is not drawn.
+    const live = await features.boundingBox();
+    for (const one of seen.slice(0, 5)) {
+      assert.deepEqual([one.picture.left, one.picture.top], [Math.round(live.x), Math.round(live.y)]);
+      assert.equal(one.veiled, 1);
+    }
+    assert.ok(seen[0].picture.height > seen[1].picture.height, 'two columns are taller');
+    assert.equal(seen[1].band, 'rgb(254, 243, 199)');
+    assert.equal(seen[2].heading, 'Everything you need to get paid on time');
+    assert.equal(seen[1].heading, HEADING);
+    // The original is the element itself.
+    assert.equal(seen[5].picture, null);
+    assert.equal(seen[5].veiled, 0);
+
+    // Kept across a load of the page: the versions and their pictures.
+    await page.reload();
+    await ui(page, '.rail').waitFor();
+    await clickMarker(page, features, 'A note');
+    await click(page, tab(page, '2'));
+    await until(async () => (await look(page)).band === 'rgb(254, 243, 199)', 'the second version on show after the load');
+    await page.keyboard.press('Escape');
+    await ui(page, '.popover .item').waitFor({ state: 'detached' });
+    assert.equal(await page.locator('[data-lw-veiled]').count(), 0);
+
+    // Used: the agent builds it again, for good. Then it waits for a yes or a no like any note.
+    await clickMarker(page, features, 'A note');
+    await click(page, tab(page, '2'));
+    await click(page, cardButton(page, 'Use this one'));
+    await until(async () => {
+      const now = await note();
+      return now.status === 'landed' && now.versions?.chosen === 2;
+    }, 'the version to be built for good', 30_000);
+    assert.match(read(source), /style=\{\{ background: '#fef3c7' \}\}/);
+    assert.doesNotMatch(read(source), /repeat\(2, 1fr\)|get paid on time/);
+    await until(async () => (await features.evaluate((element) => getComputedStyle(element).backgroundColor)) === 'rgb(254, 243, 199)', 'the page to show it');
+    await cardButton(page, 'Resolve').waitFor();
+    await click(page, cardButton(page, 'Resolve'));
+    await until(async () => (await edits()).length === 0, 'the note to be done');
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('versions can be stopped while they are made, and keeping the original ends the note with the code as it was', { skip, timeout: TIMEOUT }, async () => {
+  // The second version never comes: its run hangs until it is stopped.
+  plan({ mode: 'apply', delay: 300, versions: VERSIONS, hangAt: 2 });
+  const page = await open();
+  try {
+    const features = page.locator('section.features');
+    await features.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+    await askForVersions(page, 'Show the features in another way', 2);
+    await until(async () => (await note()).versions.list[0]?.seen === 'shown', 'the first version to be pictured', 30_000);
+    await until(async () => {
+      const now = await note();
+      return now.status === 'working' && now.versions.turn === 'build' && now.versions.list.length === 1;
+    }, 'the second version to be built', 30_000);
+    await clickMarker(page, features, 'A note');
+    await until(async () => (await ui(page, '.popover .item .head').textContent()).includes('Building version 2 of 2'), 'the card to say so');
+    await click(page, cardButton(page, 'Stop'));
+    // Stopped, what was built is put back by the agent, and what was pictured is there to compare.
+    await until(async () => (await note()).status === 'landed', 'the round to end', 30_000);
+    assert.equal(read(source), demo.original[source]);
+    assert.equal(await ui(page, '.popover .item .meta span').first().textContent(), 'Stopped by you.');
+    // The dev server writes nothing here: the versions are pictures, and the card says why there is no "Try it".
+    assert.equal(await ui(page, '.popover .item .meta .why').textContent(), 'These can be looked at, not tried: the dev server is set to write nothing itself.');
+    assert.equal(await cardButton(page, 'Try it').count(), 0);
+    assert.equal(await ui(page, '.popover .versions .says').textContent(), 'As it is now. The code is as it was.');
+    await until(async () => (await ui(page, '.popover .item .head').textContent()).includes('1 version to compare'), 'the card to count it');
+
+    await click(page, cardButton(page, 'Keep the original'));
+    await until(async () => (await edits()).length === 0, 'the note to be done');
+    assert.equal(read(source), demo.original[source]);
+    await until(async () => !(await page.locator('last-word-pin').evaluateAll((pins) => pins.some((pin) => pin.shadowRoot.querySelector('.marker') && pin.style.display !== 'none'))), 'the marker to go');
+  } finally {
+    // A run left hanging by a failure is stopped: the agent then puts back what it built.
+    await api('/api/agent/stop', { method: 'POST', body: '{}' }).catch(() => {});
+    await tidy(page);
+  }
+});
+
+test('the card of versions keeps clear of the element, of the largest version and of the agent\'s card, and holds its place while they are flipped through', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
+  const page = await open();
+  try {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const features = page.locator('section.features');
+    await features.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+    await askForVersions(page, 'Show the features in another way', 3);
+    await until(async () => (await note()).status === 'landed', 'the versions to be ready', 60_000);
+    await clickMarker(page, features, 'A note');
+    // Once the card has come up, has every picture, and holds still.
+    await until(async () => !(await tab(page, '3').isDisabled()), 'the versions to be there to look at');
+    await point(ui(page, '.popover .versions'));
+    const seen = [await look(page)];
+    for (const label of ['1', '2', '3']) {
+      await click(page, tab(page, label));
+      seen.push(await until(async () => {
+        const now = await look(page);
+        return now.on === label && now.picture ? now : null;
+      }, `version ${label} on show`));
+    }
+    for (const key of ['ArrowLeft', 'ArrowLeft', 'ArrowLeft']) {
+      await page.keyboard.press(key);
+      seen.push(await look(page));
+    }
+    assert.deepEqual(seen.map((one) => one.on), ['Original', '1', '2', '3', '2', '1', 'Original']);
+    // The case where a version is larger than the element: the card keeps clear of the largest.
+    assert.ok(seen[1].picture.height > seen[0].element.height + 50, JSON.stringify(seen[1]));
+    for (const one of seen) {
+      const what = JSON.stringify(one);
+      assert.ok(apart(one.card, one.element), `the card lies over the element: ${what}`);
+      if (one.picture) assert.ok(apart(one.card, one.picture), `the card lies over the version: ${what}`);
+      assert.ok(apart(one.card, one.dock), `the card lies over the agent's card: ${what}`);
+      assert.deepEqual(one.card, seen[0].card, what);
+      assert.equal(one.gaveWay, false);
+    }
+    // A card that covers nothing has no need to make way while a key is held.
+    await page.keyboard.down('ArrowRight');
+    const held = await look(page);
+    await page.keyboard.up('ArrowRight');
+    assert.deepEqual([held.on, held.gaveWay, held.card], ['1', false, seen[0].card]);
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('where the window has no room beside what is compared, the card makes way for it but for its tabs while an arrow key or a tab is held', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', delay: 100, versions: VERSIONS.slice(0, 2) });
+  const page = await open();
+  try {
+    const features = page.locator('section.features');
+    await features.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+    await askForVersions(page, 'Show the features in another way', 2);
+    await until(async () => (await note()).status === 'landed', 'the versions to be ready', 60_000);
+    // A low window: no room over the section, under it, or beside it.
+    await page.setViewportSize({ width: 1280, height: 520 });
+    await clickMarker(page, features, 'A note');
+    await until(async () => !(await tab(page, '2').isDisabled()), 'the versions to be there to look at');
+    await point(ui(page, '.popover .versions'));
+    const before = await look(page);
+    assert.ok(!apart(before.card, before.element), `the card has room after all: ${JSON.stringify(before)}`);
+
+    // Held, the key shows the next version and the card steps back but for its tabs, where it is.
+    await page.keyboard.down('ArrowRight');
+    const held = await until(async () => {
+      const now = await look(page);
+      return now.picture ? now : null;
+    }, 'the first version on show');
+    assert.deepEqual([held.on, held.gaveWay, held.tabsSeen], ['1', true, true]);
+    assert.deepEqual(held.card, before.card);
+    // A key that repeats while it is held flips no further.
+    await page.keyboard.down('ArrowRight');
+    assert.equal((await look(page)).on, '1');
+    await page.keyboard.up('ArrowRight');
+    const let_go = await look(page);
+    assert.deepEqual([let_go.on, let_go.gaveWay, !!let_go.picture], ['1', false, true]);
+    assert.deepEqual(let_go.card, before.card);
+
+    // The same with a tab held down by the mouse.
+    await holdDown(page, tab(page, '2'));
+    const pressed = await until(async () => {
+      const now = await look(page);
+      return now.on === '2' || now.band ? now : null;
+    }, 'the second version on show');
+    assert.deepEqual([pressed.gaveWay, pressed.band], [true, 'rgb(254, 243, 199)']);
+    await page.mouse.up();
+    const after = await until(async () => {
+      const now = await look(page);
+      return now.gaveWay ? null : now;
+    }, 'the card to come back');
+    assert.deepEqual([after.on, after.band], ['2', 'rgb(254, 243, 199)']);
+    assert.deepEqual(after.card, before.card);
+  } finally {
+    await tidy(page);
+  }
+});

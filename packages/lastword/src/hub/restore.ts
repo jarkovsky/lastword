@@ -272,6 +272,35 @@ export function planAgain(turn: Wrote): Plan | { why: string } {
   return { changes: turn.files.map((one) => ({ file: one.file, from: one.before, to: one.after })), make: [...(turn.dirs ?? [])], clear: [] };
 }
 
+/**
+ * Where the files of one turn stand now: all as they were before it, all as it left them, or neither, with the first
+ * file that is in neither state. A version of a note that a hub put in to try is found this way when the hub starts again.
+ */
+export function standing(rootGiven: string, turn: Wrote): { at: 'before' | 'after' } | { at: 'neither'; file: string } {
+  let root: string;
+  try {
+    root = realpathSync.native(rootGiven);
+  } catch {
+    return { at: 'neither', file: '.' };
+  }
+  const is = (now: Buffer | null | undefined, state: string | null): boolean =>
+    state === null ? now === null : now instanceof Buffer && now.equals(Buffer.from(state, 'utf8'));
+  let before = true;
+  let after = true;
+  for (const one of turn.files) {
+    const now = safeName(one.file) && plainPath(root, one.file) ? stateOf(root, one.file) : undefined;
+    const wasBefore = is(now, one.before);
+    const wasAfter = is(now, one.after);
+    if (!wasBefore && !wasAfter) return { at: 'neither', file: one.file };
+    before &&= wasBefore;
+    after &&= wasAfter;
+  }
+  // A file between the two, one before and one after, is neither as well.
+  if (after) return { at: 'after' };
+  if (before) return { at: 'before' };
+  return { at: 'neither', file: turn.files.find((one) => !is(stateOf(root, one.file), one.after))?.file ?? '.' };
+}
+
 /** What is undone, last first, when one file of several cannot be written. */
 type Step =
   | { kind: 'dir'; path: string }
