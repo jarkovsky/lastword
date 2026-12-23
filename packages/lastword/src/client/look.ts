@@ -1,4 +1,5 @@
 import type { Look } from '../shared/protocol.js';
+import { CounterBook, unescaped } from './counters.js';
 import { CLONE_ATTR, HOST_TAG, LOOK_ATTR, inUi } from './dom.js';
 
 /**
@@ -119,12 +120,19 @@ interface Taking {
   size: number;
   /** What tells this look from another one. */
   mark: string[];
+  /** The element the picture is of. */
+  root: Element;
+  /** The numbers the page draws with counters, read the first time the picture meets one. */
+  counters: CounterBook | null;
 }
 
-/** The text a `content` value writes, when it is plain words. */
-function written(content: string): string {
+/** The text a `content` value writes: its words, and the numbers of its counters as the page draws them. */
+function written(content: string, original: Element, which: '::before' | '::after', taking: Taking): string {
   const match = /^"((?:[^"\\]|\\.)*)"$/.exec(content);
-  return match ? match[1].replace(/\\([0-9a-f]{1,6}) ?|\\(.)/gi, (_, code: string, char: string) => (code ? String.fromCodePoint(parseInt(code, 16)) : char)) : '';
+  if (match) return unescaped(match[1]);
+  if (!content.includes('counter')) return '';
+  taking.counters ??= new CounterBook(taking.root);
+  return taking.counters.text(content, original, which);
 }
 
 /** A span that draws what an element's `::before` or `::after` draws, or null when it draws nothing. */
@@ -135,7 +143,7 @@ function pseudo(original: Element, which: '::before' | '::after', own: CSSStyleD
   const copy = document.createElement('span');
   const styles = stylesOf(style, defaultsFor('span', false, ''), own);
   copy.setAttribute('style', `${styles}animation:none;transition:none;`);
-  copy.textContent = written(content);
+  copy.textContent = written(content, original, which, taking);
   taking.mark.push(`<${which}>${styles}${copy.textContent}`);
   return copy;
 }
@@ -223,7 +231,7 @@ export function takeLook(element: HTMLElement): Look | null {
   if (!box.width || !box.height) return null;
   // Counted before anything is read: a large part of a page is turned down at once.
   if (element.getElementsByTagName('*').length >= MAX_ELEMENTS * 2) return null;
-  const taking: Taking = { elements: 0, size: 0, mark: [] };
+  const taking: Taking = { elements: 0, size: 0, mark: [], root: element, counters: null };
   let copy: Element | null;
   try {
     // The outermost element is written out in full: where the picture is shown, nothing is handed down to it.
