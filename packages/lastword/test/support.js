@@ -42,6 +42,19 @@ export function talkTo(hub) {
     }).then((response) => response.json());
 }
 
+/**
+ * Opens a page's stream of a hub's state, as an open tab does: with a ticket it asks for with the token in a header,
+ * since the stream's address never holds the token. `query` names the tab and the page. Gives what closes it.
+ */
+export async function openStream(hub, query = '') {
+  const { ticket } = await talkTo(hub)('POST', '/api/ticket');
+  const stop = new AbortController();
+  const response = await fetch(`http://127.0.0.1:${hub.port}/api/events?ticket=${ticket}${query ? `&${query}` : ''}`, { signal: stop.signal });
+  assert.equal(response.status, 200);
+  void response.body.pipeTo(new WritableStream()).catch(() => undefined);
+  return stop;
+}
+
 /** A small JPEG image, and the same as a page sends it with a clip: as a `data:` URL. */
 export const FRAME = readFileSync(new URL('./fixtures/frame.jpg', import.meta.url));
 export const PICTURE = `data:image/jpeg;base64,${FRAME.toString('base64')}`;

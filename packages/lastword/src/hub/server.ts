@@ -26,6 +26,10 @@ const CONTENT_TYPES: Record<string, string> = {
 };
 /** How long an address that opens a film works: long enough to watch a ten-second film a few times. */
 export const FILM_ADDRESS_MS = 5 * 60 * 1000;
+/** How long a ticket to open the stream of events is good for: a page opens the stream the moment it has one. */
+export const TICKET_MS = 10_000;
+/** How many tickets wait to be used at most: a page asks for one each time it opens the stream, and uses it at once. */
+export const TICKETS_KEPT = 64;
 /**
  * How the files of a clip are served: as what they are and nothing else, and, should one be opened as a page of
  * its own, as the film is in a tab, with nothing in it allowed to run or to load anything but itself.
@@ -64,7 +68,8 @@ export interface HubOptions {
 /**
  * Starts the hub for one project: a local HTTP server that the in-page editor
  * and the agent's MCP bridge both talk to. It listens on the loopback interface only.
- * Every route except the editor's own script files, and the address of a film that `/api/watch` makes, needs the token.
+ * Every route except the editor's own script files, the address of a film that `/api/watch` makes, and the stream of
+ * events opened with a ticket that `/api/ticket` makes, needs the token in a header.
  */
 export async function startHub(root: string, options: HubOptions = {}): Promise<Hub> {
   const store = new Store(root, { direct: options.direct });
@@ -91,14 +96,31 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
   };
 
   /**
-   * Whether a request holds the token. In a header, except for the stream of events: an event stream cannot send
-   * one, so its address holds it. No other address does, since an address can end up in a tab and its history.
+   * Whether a request holds the token, in a header. Never in an address: an address ends up in logs, in the
+   * browser's record of requests and in tools that record a page, and a tab shows it and keeps it in its history.
    */
-  const authorized = (request: IncomingMessage, url: URL): boolean => {
-    const given = request.headers[TOKEN_HEADER] ?? (url.pathname === '/api/events' ? url.searchParams.get('token') : null) ?? '';
-    const a = Buffer.from(String(given));
+  const authorized = (request: IncomingMessage): boolean => {
+    const a = Buffer.from(String(request.headers[TOKEN_HEADER] ?? ''));
     const b = Buffer.from(token);
     return a.length === b.length && timingSafeEqual(a, b);
+  };
+
+  /**
+   * The tickets a page opens its stream of events with. A browser cannot give an event stream a header, so the page
+   * asks for a ticket with the token in one, and the stream's address holds the ticket. Each is made only for a page
+   * that holds the token, opens the stream once, and is good for `TICKET_MS`; one not used by then is forgotten.
+   */
+  const tickets = new Map<string, number>();
+  const forgetTickets = (): void => {
+    const now = Date.now();
+    for (const [key, until] of tickets) if (until <= now) tickets.delete(key);
+  };
+  /** Whether the address of a request for the stream of events holds a ticket that is good. It is spent either way. */
+  const ticketed = (url: URL): boolean => {
+    const key = url.searchParams.get('ticket') ?? '';
+    const until = tickets.get(key);
+    tickets.delete(key);
+    return until !== undefined && until > Date.now();
   };
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -135,10 +157,22 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
         : send(response, 404, { error: 'This address of a recording has expired. Open the recording again from its note.' });
     }
 
-    if (!authorized(request, url)) return send(response, 401, { error: 'Missing or wrong token.' });
-
     const method = request.method ?? 'GET';
     const route = `${method} ${path}`;
+    // The stream of events is the one route a ticket opens, and the token in an address opens nothing.
+    if (!authorized(request) && !(route === 'GET /api/events' && ticketed(url))) return send(response, 401, { error: 'Missing or wrong token.' });
+
+    if (route === 'POST /api/ticket') {
+      forgetTickets();
+      // A page that asked again and again without opening its stream loses its oldest tickets first.
+      for (const key of tickets.keys()) {
+        if (tickets.size < TICKETS_KEPT) break;
+        tickets.delete(key);
+      }
+      const ticket = randomBytes(18).toString('base64url');
+      tickets.set(ticket, Date.now() + TICKET_MS);
+      return send(response, 200, { ticket });
+    }
 
     if (route === 'POST /api/parent') {
       const body = (await readJson(request)) as { pid?: number };
@@ -406,8 +440,11 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     });
   }
 
-  // Notices agents that left without saying so, and tells the pages.
-  const sweeper = setInterval(() => store.sweep(), 5_000);
+  // Notices agents that left without saying so, and tells the pages. Tickets that were not used go too.
+  const sweeper = setInterval(() => {
+    store.sweep();
+    forgetTickets();
+  }, 5_000);
   sweeper.unref();
 
   await new Promise<void>((resolve, reject) => {

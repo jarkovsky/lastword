@@ -1,6 +1,9 @@
 import { CLIPS_DIR, type Clip, type ClientConfig, type ClipUpload, type Edit, type HubState, type Look, type OpenResult, type ResolveQuery, type Resolution, TOKEN_HEADER, type VariationRequest } from '../shared/protocol.js';
 
 const editPath = (id: string): string => `/api/edits/${encodeURIComponent(id)}`;
+/** How long the page waits to open its stream again once the hub went away, and how long at most while it stays away. */
+const FIRST_RETRY_MS = 500;
+const LAST_RETRY_MS = 3000;
 
 /** The page's connection to the hub. */
 export class HubClient {
@@ -149,15 +152,62 @@ export class HubClient {
   }
 
   /**
+   * A ticket that opens the stream of events once, within a few seconds. Null when the hub turns the token away:
+   * a hub started again with another one, which this page will never have.
+   */
+  private async ticket(): Promise<string | null> {
+    const response = await fetch(`${this.config.hub}/api/ticket`, { method: 'POST', headers: { [TOKEN_HEADER]: this.config.token } });
+    if (response.status === 401) return null;
+    if (!response.ok) throw new Error(`Last Word: the hub answered ${response.status} for a ticket.`);
+    return ((await response.json()) as { ticket: string }).ticket;
+  }
+
+  /**
    * Calls `onState` now and on every change of the hub's state; `onDown` fires while the hub cannot be reached.
    * `tab` names the tab the page is in, which a reload keeps, and `page` its path: the hub knows from them when
    * the page that tries a version is gone.
+   *
+   * A browser cannot give an event stream a header, and the token never goes into an address, so the stream is
+   * opened with a ticket, which serves once. The browser would open a stream that dropped again by itself, at the
+   * same address and so with a ticket that is spent: here it is closed instead, and opened anew with a new ticket,
+   * a little later each time the hub is still away. One stream at a time, and one attempt.
    */
   subscribe(onState: (state: HubState) => void, onDown: () => void, tab = '', page = ''): () => void {
-    const query = `token=${encodeURIComponent(this.config.token)}&tab=${encodeURIComponent(tab)}&page=${encodeURIComponent(page)}`;
-    const source = new EventSource(`${this.config.hub}/api/events?${query}`);
-    source.onmessage = (event) => onState(JSON.parse(event.data as string) as HubState);
-    source.onerror = () => onDown();
-    return () => source.close();
+    let source: EventSource | null = null;
+    let timer = 0;
+    let stopped = false;
+    let wait = FIRST_RETRY_MS;
+    const again = (): void => {
+      if (stopped) return;
+      onDown();
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void connect(), wait);
+      wait = Math.min(wait * 2, LAST_RETRY_MS);
+    };
+    const connect = async (): Promise<void> => {
+      const ticket = await this.ticket().catch(() => undefined);
+      if (stopped) return;
+      // Turned away, the page stays as it is when the hub cannot be reached: asking again would be turned away again.
+      if (ticket === null) return onDown();
+      if (ticket === undefined) return again();
+      const query = `ticket=${encodeURIComponent(ticket)}&tab=${encodeURIComponent(tab)}&page=${encodeURIComponent(page)}`;
+      const opened = new EventSource(`${this.config.hub}/api/events?${query}`);
+      source = opened;
+      opened.onmessage = (event) => {
+        wait = FIRST_RETRY_MS;
+        onState(JSON.parse(event.data as string) as HubState);
+      };
+      opened.onerror = () => {
+        opened.close();
+        if (source === opened) source = null;
+        again();
+      };
+    };
+    void connect();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      source?.close();
+    };
   }
 }

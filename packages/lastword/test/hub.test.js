@@ -4,7 +4,7 @@ import { request } from 'node:http';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { startHub } from '../dist/hub/server.js';
+import { TICKETS_KEPT, TICKET_MS, startHub } from '../dist/hub/server.js';
 import { folder, talkTo, writeFiles } from './support.js';
 
 let hub;
@@ -61,6 +61,44 @@ test('refuses callers without the token, and hosts that are not this machine', a
   assert.equal((await call('GET', '/api/state', undefined, 'wrong')).status, 401);
   assert.equal(await raw('/health', { host: 'evil.example' }), 403);
   assert.equal(await raw('/health'), 200);
+});
+
+test('the stream of events opens with a ticket that serves once, for that stream and for a few seconds, and never with the token in its address', async (t) => {
+  /** Opens the stream as a page's browser does, with no header unless one is given, and closes it again: gives how it was answered. */
+  const stream = async (query, headers = {}) => {
+    const stop = new AbortController();
+    const response = await fetch(`${base}/api/events?${query}`, { headers, signal: stop.signal });
+    stop.abort();
+    return response.status;
+  };
+  const ticket = async () => (await call('POST', '/api/ticket')).body.ticket;
+  // The token in the address opens nothing, under any name.
+  assert.equal(await stream(`token=${hub.token}`), 401);
+  assert.equal(await stream(`ticket=${hub.token}`), 401);
+  assert.equal(await stream(''), 401);
+  // A ticket is asked for with the token in a header, and holds nothing of it.
+  assert.equal((await call('POST', '/api/ticket', undefined, 'wrong')).status, 401);
+  const first = await ticket();
+  assert.match(first, /^[\w-]{24}$/);
+  // It opens the stream and nothing else, and that once.
+  assert.equal((await fetch(`${base}/api/state?ticket=${first}`)).status, 401);
+  assert.equal(await stream(`ticket=${first}&tab=a&page=%2F`), 200);
+  assert.equal(await stream(`ticket=${first}&tab=a&page=%2F`), 401);
+  // The token in a header opens it too, as it opens every route.
+  assert.equal(await stream('', { 'x-lastword-token': hub.token }), 200);
+
+  // A ticket not used within a few seconds is no good.
+  const late = await ticket();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.timers.tick(TICKET_MS + 1);
+  assert.equal(await stream(`ticket=${late}`), 401);
+  t.mock.timers.reset();
+  // Tickets that are asked for and not used do not pile up: past so many, the oldest go.
+  const many = [];
+  for (let n = 0; n <= TICKETS_KEPT; n++) many.push(await ticket());
+  assert.equal(await stream(`ticket=${many[0]}`), 401);
+  assert.equal(await stream(`ticket=${many[1]}`), 200);
+  assert.equal(await stream(`ticket=${many.at(-1)}`), 200);
 });
 
 test('serves the editor script', async () => {

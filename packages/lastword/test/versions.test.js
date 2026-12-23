@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startHub } from '../dist/hub/server.js';
-import { folder, talkTo, writeFiles } from './support.js';
+import { folder, openStream, talkTo, writeFiles } from './support.js';
 
 // Versions of a note, made by the agent the hub runs. Claude Code is never started here: a script stands in for it,
 // and the test takes the place of the page, which takes the picture of each version.
@@ -64,12 +64,7 @@ const note = (id, count) => ({
 });
 
 /** Opens a page's stream of the state, as an open tab does. */
-async function openTab() {
-  const stop = new AbortController();
-  const response = await fetch(`http://127.0.0.1:${hub.port}/api/events?token=${hub.token}`, { signal: stop.signal });
-  void response.body.pipeTo(new WritableStream()).catch(() => undefined);
-  return stop;
-}
+const openTab = () => openStream(hub);
 
 /** Does what the page does: once the code holds version `number`, which `shows` finds in the source, it looks at it. */
 async function shoot(id, number, seen, shows) {

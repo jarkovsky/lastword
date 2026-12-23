@@ -7,7 +7,7 @@ import { startHub } from '../dist/hub/server.js';
 import { TRIAL_GONE_MS } from '../dist/hub/store.js';
 import { CLIP_FRAMES } from '../dist/shared/protocol.js';
 import { describeEdit, workMessage } from '../dist/mcp/describe.js';
-import { FILM, clipOf, folder, talkTo, writeFiles } from './support.js';
+import { FILM, clipOf, folder, openStream, talkTo, writeFiles } from './support.js';
 
 // Versions of a note that the hub takes out of the code itself, and puts in again for the person to try, from what
 // its own agent wrote for each. A script stands in for Claude Code, and the test takes the place of the page.
@@ -76,12 +76,7 @@ const note = (id, count) => ({
 });
 
 /** Opens a page's stream of the state, as an open tab does: `name` is the tab's, which a reload keeps. */
-async function openTab(name = 'tab-a', page = '/') {
-  const stop = new AbortController();
-  const response = await fetch(`http://127.0.0.1:${hub.port}/api/events?token=${hub.token}&tab=${name}&page=${encodeURIComponent(page)}`, { signal: stop.signal });
-  void response.body.pipeTo(new WritableStream()).catch(() => undefined);
-  return stop;
-}
+const openTab = (name = 'tab-a', page = '/') => openStream(hub, `tab=${name}&page=${encodeURIComponent(page)}`);
 
 /** Does what the page does: once the code holds version `number`, it takes its picture. */
 async function shoot(id, number, mark, shows) {
