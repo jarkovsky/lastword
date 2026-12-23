@@ -84,6 +84,31 @@ const liveMark = (page) =>
       inkText: paint('var(--ink-text)'),
     };
   });
+/**
+ * The dot the note's marker carries while a version of the note is in the code, as the browser paints it, with the
+ * ink and the ink's text of the tone the editor is in; null when it carries none.
+ */
+const markerDot = (page) =>
+  ui(page, '.marker[title^="A note"]').evaluate((marker) => {
+    const dot = marker.querySelector('.in-code');
+    if (!dot) return null;
+    const root = marker.getRootNode();
+    const paint = (value) => {
+      const probe = document.createElement('i');
+      probe.style.color = value;
+      root.append(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    };
+    return {
+      color: getComputedStyle(dot).backgroundColor,
+      size: [dot.offsetWidth, dot.offsetHeight],
+      open: marker.classList.contains('open'),
+      ink: paint('var(--ink)'),
+      inkText: paint('var(--ink-text)'),
+    };
+  });
 const head = (page) => ui(page, '.popover .item .head').textContent();
 const meta = (page) => ui(page, '.popover .item .meta').textContent();
 /** The lines under the note on its card, or nothing when it has none: the card draws them only when there are some. */
@@ -239,6 +264,92 @@ test('walking away takes the version out: hiding the editor, and closing the pag
     page = await context.newPage();
     await page.goto(demo.url);
     await ui(page, '.rail').waitFor();
+    assert.equal((await note()).versions.live, undefined);
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a version being tried outlives its card: closed, it stays in the code, through a load of the page too, and the marker carries the dot of its tab; opened again, the card shows it; flipped, the original is back and the dot goes', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
+  const page = await open();
+  try {
+    await ready(page, 2);
+    assert.equal(await markerDot(page), null);
+    await tryIt(page, 2);
+    await until(async () => (await real(page)).band === BAND, 'the page to show the second version itself');
+    // While its card is open the marker is drawn in the tone's fill, and the dot in the ink's text, as on the tab on show.
+    const shown = await until(() => markerDot(page), 'the marker to carry the dot');
+    assert.deepEqual([shown.open, shown.color], [true, shown.inkText]);
+
+    // Escape closes the card, and the version stays in the code and on the page.
+    await page.keyboard.press('Escape');
+    await ui(page, '.popover .versions').waitFor({ state: 'detached' });
+    await page.waitForTimeout(1500);
+    assert.ok(holds[2](read(source)), 'the version stays in the code with its card closed');
+    assert.equal((await note()).versions.live, 2);
+    assert.equal((await real(page)).band, BAND);
+    // The marker says so with the ink dot of the version's tab, and in words to whoever cannot see it.
+    const closed = await markerDot(page);
+    assert.deepEqual([closed.open, closed.color, closed.size], [false, closed.ink, [5, 5]]);
+    assert.notEqual(closed.ink, closed.inkText);
+    assert.match(await ui(page, '.marker[title^="A note"]').getAttribute('aria-label'), /Version 2 is in the code now/);
+
+    // Loaded again, the page leaves the card closed, and the version in.
+    await page.reload();
+    await ui(page, '.rail').waitFor();
+    await until(() => markerDot(page), 'the marker to carry the dot after the load');
+    await page.waitForTimeout(2500);
+    assert.equal(await ui(page, '.popover .versions').count(), 0, 'a card that was closed does not open by itself');
+    assert.ok(holds[2](read(source)));
+
+    // Opened again, the card shows that version, its tab marked as in the code. Closed by its marker, it leaves it in.
+    await clickMarker(page, features(page), 'A note');
+    await until(async () => (await ui(page, '.popover .versions .tab.on').textContent().catch(() => '')) === '2', 'the card to show version 2');
+    assert.equal(await ui(page, '.popover .versions .tab.live').textContent(), '2');
+    assert.match(await meta(page), /Version 2 is in your code now: use the page to try it\. Closing this card leaves it in/);
+    await clickMarker(page, features(page), 'A note');
+    await ui(page, '.popover .versions').waitFor({ state: 'detached' });
+    await page.waitForTimeout(1000);
+    assert.ok(holds[2](read(source)));
+    await clickMarker(page, features(page), 'A note');
+    await until(async () => (await ui(page, '.popover .versions .tab.on').textContent().catch(() => '')) === '2', 'the card to show version 2 again');
+    // The page is there to be used while its card is open: a click on it leaves the card, and the version, where they are.
+    await click(page, features(page).locator('.grid > *').first());
+    await page.waitForTimeout(800);
+    assert.equal(await ui(page, '.popover .versions .tab.on').textContent(), '2');
+    assert.ok(holds[2](read(source)));
+
+    // Flipped to the original, the version comes out, and the dot goes.
+    await click(page, tab(page, 'Original'));
+    await until(() => read(source) === demo.original[source], 'the version to come out');
+    await until(async () => (await real(page)).band !== BAND, 'the page to show the code as it was');
+    await until(async () => (await markerDot(page)) === null, 'the dot to go');
+    await click(page, cardButton(page, 'Keep the original'));
+    await until(async () => (await edits()).length === 0, 'the note to be done');
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('hiding the editor still takes out a version being tried with its card closed', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
+  const page = await open();
+  try {
+    await ready(page, 2);
+    await tryIt(page, 1);
+    await page.keyboard.press('Escape');
+    await ui(page, '.popover .versions').waitFor({ state: 'detached' });
+    await until(() => markerDot(page), 'the marker to carry the dot');
+    assert.ok(holds[1](read(source)));
+    await page.keyboard.press('Alt+KeyL');
+    await until(() => read(source) === demo.original[source], 'the version to come out when the editor is hidden');
+    await until(async () => (await real(page)).columns !== 2, 'the page to show the code as it was');
+    // Shown again, the marker carries no dot.
+    await click(page, ui(page, '.launcher'));
+    await ui(page, '.rail').waitFor();
+    await ui(page, '.marker[title^="A note"]').waitFor();
+    assert.equal(await markerDot(page), null);
     assert.equal((await note()).versions.live, undefined);
   } finally {
     await tidy(page);

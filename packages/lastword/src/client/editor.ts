@@ -64,6 +64,12 @@ const SHUT_OUT = ['aria-hidden', 'data-aria-hidden', 'inert'];
 /** A note whose versions are being made or compared on its card. */
 const comparing = (edit: Edit): boolean => inRound(edit) && edit.status !== 'pending';
 
+/** Whether the code holds a version of a note that the person has not chosen: one tried, or one left in. */
+const versionInCode = (edit: Edit): boolean => !!edit.versions?.live && !edit.versions.chosen;
+
+/** Where a tab keeps the note whose card was open on the version it tries (`Editor.trialCard`). */
+const TRIAL_CARD = 'lastword:trial-card';
+
 /**
  * Why the versions of a note can be looked at and not tried, said once on the card: the dev server keeps none of
  * them whole. Null when one of them can be tried, or none has a picture.
@@ -220,6 +226,8 @@ interface Pop {
   kind: 'items' | 'note' | 'wordings';
   /** The element the popover is attached to. Null puts it above the agent's card. */
   element: Element | null;
+  /** The edits the card of an element is about. */
+  ids?: readonly string[];
   /** Where on screen what it is about is. Null closes it. */
   rect: () => DOMRect | null;
   /** Called when edits or agent state change while the popover is open. */
@@ -468,6 +476,17 @@ class Editor {
   private readonly flip: Flip;
   /** The notes whose trial this page has shown the card of: a page loaded again during a trial opens it once more. */
   private readonly resumed = new Set<string>();
+  /**
+   * The note whose card was last open on a version this tab tries, kept for as long as the tab is: a page loaded
+   * again opens that card once more, and not one the person had closed, which leaves the version in the code.
+   */
+  private trialCard = ((): string => {
+    try {
+      return sessionStorage.getItem(TRIAL_CARD) ?? '';
+    } catch {
+      return '';
+    }
+  })();
   /** Set while a card closes because its element was replaced, not because the person closed it. */
   private redrawn = false;
   /** Explanations of the editor's own buttons. */
@@ -1368,25 +1387,37 @@ class Editor {
 
   /**
    * A page loaded again while it tried a version, as a swap of the code may cause, goes on with the trial: the card
-   * opens again on its element, once. Hidden, the editor shows no version, and the version comes out. Put away for a
-   * recording, it is not hidden: the version stays in to be recorded, and the card opens again after.
+   * that was open on it opens again on its element, once. One the person had closed stays closed, and the version in
+   * the code. Hidden, the editor shows no version, and the version comes out. Put away for a recording, it is not
+   * hidden: the version stays in to be recorded, and the card opens again after.
    */
   private resumeTrial(): void {
-    const edit = this.session.state.edits.find((one) => this.session.triesHere(one));
-    if (!edit?.versions?.live) return;
-    if (this.recorder.on) return;
+    const tried = this.session.state.edits.filter((one) => this.session.triesHere(one));
+    if (!tried.length || this.recorder.on) return;
     if (!this.open) return this.session.endTrials();
-    if (this.pop || this.resumed.has(edit.id)) return;
+    const edit = tried.find((one) => one.id === this.trialCard);
+    if (!edit || this.pop || this.resumed.has(edit.id)) return;
     const marker = [...this.markers.values()].find((item) => item.ids.includes(edit.id));
     if (!marker) return;
-    this.resumed.add(edit.id);
-    this.flip.show(edit, edit.versions.live);
     this.openItems(marker.ids, marker.key, () => markedRect(marker));
   }
 
-  /** Whether a card is open on a version this page tries in the code: the page is there to be used meanwhile. */
+  /** Says which note's card is open on the version this tab tries, or, with '', that none is. */
+  private markTrialCard(id: string): void {
+    this.trialCard = id;
+    remember(TRIAL_CARD, id, true);
+  }
+
+  /**
+   * Whether the card that is open is that of a note whose version this page tries in the code: the page is there to
+   * be used meanwhile. The card of another note is not, though a version is tried with its own card closed.
+   */
   private trying(): boolean {
-    return this.pop?.kind === 'items' && this.session.state.edits.some((edit) => this.session.triesHere(edit));
+    if (this.pop?.kind !== 'items') return false;
+    return (this.pop.ids ?? []).some((id) => {
+      const edit = this.session.edit(id);
+      return !!edit && this.session.triesHere(edit);
+    });
   }
 
   /**
@@ -1515,12 +1546,23 @@ class Editor {
 
     // A picture of a version that did not come when the card was last open is asked for again.
     for (const id of ids) this.session.lookAgain(id);
+    if (!ids.some((id) => this.session.edit(id))) return;
+    // The card this one takes the place of goes first, and what it showed with it.
+    this.closePopover();
+    // A version this tab tries is the one on show when its card opens, its tab marked as in the code.
+    const tried = round();
+    if (tried?.versions?.live && this.session.triesHere(tried)) {
+      this.resumed.add(tried.id);
+      this.markTrialCard(tried.id);
+      if (this.flip.of(tried.id) !== tried.versions.live) this.flip.show(tried, tried.versions.live);
+    }
     const first = build();
     if (!first) return;
     this.openPopover(
       {
         kind: 'items',
         element,
+        ids,
         rect,
         update: () => {
           this.flip.update();
@@ -1537,13 +1579,14 @@ class Editor {
           this.session.tryOn(null);
           this.flip.clear();
           this.peek.showBefore(null);
-          // A version is tried only while its card is there: closed by the person, the card takes it out of the code.
-          // Put away for a recording, it is not: the person records the version they try, and the card comes back after.
+          // A version being tried outlives its card: closed, by the person or by anything else, the card leaves it in the
+          // code, and the note's marker says so. Gone with its element, or put away for a recording, the card comes back
+          // on it after; closed otherwise, it opens again only when the person opens it.
           for (const id of ids) {
             const edit = this.session.edit(id);
             if (!edit || !this.session.triesHere(edit)) continue;
             if (this.redrawn || this.recorder.on) this.resumed.delete(id);
-            else void this.session.tryVersion(id, 0);
+            else if (this.trialCard === id) this.markTrialCard('');
           }
           // An answer that was begun is kept for as long as its note is, and what was recorded for it too.
           for (const id of new Set([...this.drafts.keys(), ...this.answerClips.keys()])) {
@@ -1636,7 +1679,7 @@ class Editor {
           { class: 'live' },
           elsewhere
             ? `Version ${round.versions.live} is in your code now: another tab tries it. Try it here puts the one you look at in instead.`
-            : `Version ${round.versions.live} is in your code now: use the page to try it. Flipping to another, keeping the original or leaving the page takes it out again.`,
+            : `Version ${round.versions.live} is in your code now: use the page to try it. Closing this card leaves it in; flipping to another, keeping the original, hiding the editor or leaving the page takes it out.`,
         ),
       );
     }
@@ -1809,6 +1852,7 @@ class Editor {
                 // The page hears the pointer and the keys again while the person tries it.
                 this.setMode('off');
                 this.resumed.add(edit.id);
+                this.markTrialCard(edit.id);
                 void this.session.tryVersion(edit.id, now);
               },
               '',
@@ -2893,7 +2937,9 @@ class Editor {
       const texts = group.edits.filter((edit) => edit.kind !== 'note').length;
       const notes = group.edits.length - texts;
       const open = this.showsItems(key);
-      const sig = `${tone}|${texts}|${notes}|${open}|${asked.join()}`;
+      // A version in the code is not forgotten when its card is closed: the marker carries the dot of its tab.
+      const inCode = group.edits.some(versionInCode);
+      const sig = `${tone}|${texts}|${notes}|${open}|${asked.join()}|${inCode}`;
       if (sig === marker.sig) continue;
       marker.sig = sig;
       marker.wide = 0;
@@ -2923,6 +2969,7 @@ class Editor {
           texts ? glyph('pencil') : null,
           notes ? glyph('note') : null,
           asked.length ? glyph('layers') : null,
+          inCode ? h('span', { class: 'in-code' }) : null,
         ]),
       );
     }
@@ -3033,7 +3080,11 @@ class Editor {
     if (pop) {
       const rect = pop.rect();
       if (!rect) {
+        // An element that left the page was replaced, as a version tried in the code may be: as when its marker goes,
+        // the card is drawn again on the new one.
+        this.redrawn = pop.kind === 'items' && !!pop.element && !pop.element.isConnected;
         this.closePopover();
+        this.redrawn = false;
       } else {
         this.popPin.show(true);
         // A marker's place is taken from what its element holds, and the marker itself. Its card keeps clear of the whole element.

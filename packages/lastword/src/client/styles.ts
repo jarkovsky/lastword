@@ -140,6 +140,9 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 .marker[data-covered] { visibility: hidden; }
 .marker svg { width: 13px; height: 13px; stroke-width: 1.7; }
 .marker[data-tone="sent"] { animation: pulse 1.4s ease-in-out infinite; }
+/* A version of the note is in the code: the ink dot its tab carries on the card, on whatever fill the marker has. */
+.marker .in-code { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--ink); }
+.marker.open .in-code { background: var(--ink-text); }
 .spinner { width: 11px; height: 11px; flex: none; border-radius: 50%; border: 2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
