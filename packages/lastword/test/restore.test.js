@@ -735,10 +735,11 @@ test('a run that changed a file that may hold secrets is not kept, such a file i
   const { root, turn } = turnOn(files, (at) => [edit(at, 'src/Card.tsx', 'card warm', 'card light'), edit(at, '.env', 'PORT=3000', 'PORT=4000')]);
   assert.deepEqual(turn, { files: [], incomplete: 'the record is not complete: a file that may hold secrets is not kept: .env' });
   assert.equal(plainBack(turn.incomplete), '.env may hold secrets, so Last Word keeps no copy of it');
-  // A census does not read it: what it held is not known to it.
-  const census = Census.take(root);
-  assert.equal(census.before('.env'), undefined);
-  assert.equal(census.before('.env.example').toString(), EXAMPLE);
+  // A census does not read it, however it is taken: what it held is not known to it.
+  for (const census of [Census.take(root), await Census.gather(root)]) {
+    assert.equal(census.before('.env'), undefined);
+    assert.equal(census.before('.env.example').toString(), EXAMPLE);
+  }
   // Never written, whatever a record says, as one that an earlier version of Last Word kept might: nothing is noted
   // in .lastword, nothing is put beside it, nothing changes.
   const now = text(root, '.env');

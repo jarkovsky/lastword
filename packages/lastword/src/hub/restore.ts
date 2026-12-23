@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
+  type Dirent,
   type Stats,
   linkSync,
   lstatSync,
@@ -12,6 +13,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { secretLike } from './secrets.js';
 
@@ -79,6 +81,8 @@ export const MAX_FILES = 50;
 /** How many files a census looks at, and how much of them it reads, before it says it did not see everything. */
 const MAX_SEEN = 20_000;
 const MAX_READ = 32 * 1024 * 1024;
+/** How many files a census that lets the hub answer meanwhile asks the disk about at a time. */
+const AT_ONCE = 16;
 
 /** Folders a census does not look in: what is installed, generated or Last Word's own. A file the agent changes there is not kept. */
 const NOT_LOOKED_IN = new Set([
@@ -99,6 +103,8 @@ export const TOO_MUCH = 'more was changed than is kept';
 export const UNTOLD = 'the run was cut off, and a file it did not name has changed';
 export const CUT_SHORT = 'an earlier write was cut short and could not be undone';
 const notKept = (file: string): string => `a file is not kept whole: ${file}`;
+const secretNotKept = (file: string): string => `a file that may hold secrets is not kept: ${file}`;
+const secretNotWritten = (file: string): string => `a file that may hold secrets is not written: ${file}`;
 const outside = (file: string): string => `a file is outside the project: ${file}`;
 const besides = (file: string): string => `something besides the agent changed a file while it worked: ${file}`;
 const between = (file: string): string => `a file changed between the agent's turns: ${file}`;
@@ -107,8 +113,6 @@ const inTheWay = (file: string): string => `a file is in the way: ${file}`;
 const notToWrite = (file: string): string => `a file is not one Last Word may write: ${file}`;
 const notWritten = (file: string, error: unknown): string => `a file could not be written: ${file}: ${messageOf(error)}`;
 const notBack = (file: string): string => `a file did not read back as written: ${file}`;
-const secretNotKept = (file: string): string => `a file that may hold secrets is not kept: ${file}`;
-const secretNotWritten = (file: string): string => `a file that may hold secrets is not written: ${file}`;
 
 /** A record of one turn that cannot be written from, and why. */
 export const incomplete = (why: string): Wrote => ({ files: [], incomplete: why });
@@ -129,7 +133,17 @@ export function noSecrets(turn: Wrote): Wrote {
   return secret ? incomplete(`${NOT_COMPLETE}: ${secretNotKept(secret.file)}`) : turn;
 }
 
-/** What the project's files held when a run began, kept until it ends. */
+/**
+ * What the project's files held when a run began, kept until it ends.
+ *
+ * A census is taken in four steps, the same whether it is taken at once (`take`) or a few files at a time while the
+ * hub answers meanwhile (`gather`): it lists the folders it looks in, one after another, noting each as it lists it;
+ * notes each file it came upon; reads those it keeps, in the order it came upon them, until it has read as much as
+ * it may; and notes every file it read and every folder again. A file or a folder that changed between the two
+ * notes changed while the census was taken: such a file is seen and not read, and a file not found in such a folder
+ * may have come since. So a census is what the files held at its end, as far as it says it knows, and one that
+ * takes a while is as certain as one taken at once.
+ */
 export class Census {
   private constructor(
     /** The project folder, as the file system names it. */
@@ -140,68 +154,104 @@ export class Census {
     private readonly dirs: Set<string>,
     /** Whether every file in the folders looked in was seen. */
     private readonly whole: boolean,
+    /** Folders whose entries changed while the census was taken. */
+    private readonly unsettled: Set<string> = new Set(),
   ) {}
 
+  /** Takes a census at once: nothing else is done meanwhile. */
   static take(root: string): Census {
     const real = realpathSync.native(root);
+    const at = placeIn(real);
+    const listedAt = new Map<string, Stamp | null>();
+    const walking = walk();
+    let step = walking.next();
+    while (!step.done) {
+      const dir = step.value;
+      listedAt.set(dir, stampNow(at(dir)));
+      step = walking.next(listNow(at(dir)));
+    }
+    const walked = step.value;
+    const stamps = walked.files.map((one) => stampNow(at(one.path)));
+    const chosen = toRead(walked.files, stamps);
+    const bytes = chosen.map((index) => readNow(at(walked.files[index].path)));
+    const again = [...chosen.map((index) => walked.files[index].path), ...walked.dirs].map((path) => stampNow(at(path)));
+    return Census.made(real, walked, stamps, chosen, bytes, listedAt, again);
+  }
+
+  /**
+   * Takes the same census a few files at a time, so that the hub answers requests while it is taken. What it finds
+   * is what `take` would find at the moment it ends. A project folder that cannot be found is a census that saw nothing.
+   */
+  static async gather(root: string, meanwhile: Gathering = {}): Promise<Census> {
+    let real: string;
+    try {
+      real = await realpath(root);
+    } catch {
+      return new Census(root, new Map(), new Set(['']), false);
+    }
+    const at = placeIn(real);
+    const listedAt = new Map<string, Stamp | null>();
+    const walking = walk();
+    let step = walking.next();
+    while (!step.done) {
+      const dir = step.value;
+      // Noted before it is listed: an entry that comes or goes after the note changes the folder's time.
+      listedAt.set(dir, await stampLater(at(dir)));
+      const entries = await listLater(at(dir));
+      meanwhile.listed?.(dir);
+      step = walking.next(entries);
+    }
+    const walked = step.value;
+    const stamps = await fewAtATime(walked.files, (one) => stampLater(at(one.path)));
+    const chosen = toRead(walked.files, stamps);
+    const bytes = await fewAtATime(chosen, async (index) => {
+      const read = await readLater(at(walked.files[index].path));
+      meanwhile.read?.(walked.files[index].path);
+      return read;
+    });
+    const again = await fewAtATime([...chosen.map((index) => walked.files[index].path), ...walked.dirs], (path) => stampLater(at(path)));
+    return Census.made(real, walked, stamps, chosen, bytes, listedAt, again);
+  }
+
+  /** A census from what its steps found. `again` notes the files read, in the order read, and then every folder. */
+  private static made(
+    root: string,
+    walked: Walked,
+    stamps: (Stamp | null)[],
+    chosen: number[],
+    bytes: (Buffer | null)[],
+    listedAt: Map<string, Stamp | null>,
+    again: (Stamp | null)[],
+  ): Census {
     const files = new Map<string, { bytes: Buffer | null; size: number; mtimeMs: number }>();
-    const dirs = new Set<string>(['']);
-    let whole = true;
-    let read = 0;
-    const visit = (dir: string): void => {
-      let entries;
-      try {
-        entries = readdirSync(dir ? join(real, ...dir.split('/')) : real, { withFileTypes: true });
-      } catch {
-        whole = false;
-        return;
-      }
-      for (const entry of entries) {
-        if (!whole) return;
-        const path = dir ? `${dir}/${entry.name}` : entry.name;
-        if (entry.isDirectory()) {
-          if (NOT_LOOKED_IN.has(entry.name)) continue;
-          dirs.add(path);
-          visit(path);
-          continue;
-        }
-        if (files.size >= MAX_SEEN) {
-          whole = false;
-          return;
-        }
-        // A link, or anything else that is not a plain file, is seen and never kept.
-        let bytes: Buffer | null = null;
-        let size = -1;
-        let mtimeMs = -1;
-        try {
-          const at = join(real, ...path.split('/'));
-          ({ size, mtimeMs } = lstatSync(at));
-          if (entry.isFile() && !NOT_TEXT.test(entry.name) && !secretLike(entry.name) && size <= MAX_FILE && read + size <= MAX_READ) {
-            bytes = readFileSync(at);
-            read += bytes.length;
-          }
-        } catch {
-          bytes = null;
-        }
-        files.set(path, { bytes, size, mtimeMs });
-      }
-    };
-    visit('');
-    return new Census(real, files, dirs, whole);
+    walked.files.forEach((one, index) => files.set(one.path, { bytes: null, size: stamps[index]?.size ?? -1, mtimeMs: stamps[index]?.mtimeMs ?? -1 }));
+    chosen.forEach((index, order) => {
+      const read = bytes[order];
+      // A file that changed while the census was taken is seen and not read: what it held at the end is not known.
+      if (read && read.length === stamps[index]?.size && sameStamp(stamps[index], again[order])) files.get(walked.files[index].path)!.bytes = read;
+    });
+    const unsettled = new Set(walked.dirs.filter((dir, order) => !sameStamp(listedAt.get(dir), again[chosen.length + order])));
+    return new Census(root, files, new Set(walked.dirs), walked.whole, unsettled);
   }
 
   /** What a file held when the census was taken: its bytes, null when there was no file, undefined when that is not known. */
   before(file: string): Buffer | null | undefined {
     if (this.files.has(file)) return this.files.get(file)!.bytes ?? undefined;
     if (!this.whole) return undefined;
-    // Not seen: there was none, unless it is in a folder that was not looked in, or behind a link.
+    // Not seen: there was none, unless it is in a folder that was not looked in, or behind a link, or one whose
+    // entries changed while the census was taken.
     const parts = file.split('/');
+    let listedIn = '';
     for (let i = 1; i < parts.length; i++) {
       const dir = parts.slice(0, i).join('/');
-      if (this.dirs.has(dir)) continue;
-      return NOT_LOOKED_IN.has(parts[i - 1]) || this.files.has(dir) ? undefined : null;
+      if (this.dirs.has(dir)) {
+        listedIn = dir;
+        continue;
+      }
+      if (NOT_LOOKED_IN.has(parts[i - 1]) || this.files.has(dir)) return undefined;
+      break;
     }
-    return null;
+    return this.unsettled.has(listedIn) ? undefined : null;
   }
 
   /** Whether a folder was there when the census was taken. */
@@ -209,9 +259,11 @@ export class Census {
     return this.dirs.has(dir);
   }
 
-  /** The files that are not as the census found them, made or gone, or null when it could not see them all. */
-  changed(): string[] | null {
-    const now = Census.take(this.root);
+  /**
+   * The files that are not as the census found them, made or gone, or null when it could not see them all. `now` is a
+   * census of the files as they are, taken here when not given.
+   */
+  changed(now: Census = Census.take(this.root)): string[] | null {
     if (!this.whole || !now.whole) return null;
     const found: string[] = [];
     for (const [file, was] of this.files) {
@@ -224,14 +276,145 @@ export class Census {
   }
 }
 
+/** For tests: called where another program may change the files while a census is taken a few at a time. */
+export interface Gathering {
+  /** Just after a folder was listed. */
+  listed?(dir: string): void;
+  /** Just after a file was read. */
+  read?(file: string): void;
+}
+
+/** A file a census came upon: its path from the root, its name, and whether it is a plain file. */
+interface Met {
+  path: string;
+  name: string;
+  plain: boolean;
+}
+
+/** The files a census came upon, in that order, the folders it looked in, and whether it saw every file in them. */
+interface Walked {
+  files: Met[];
+  dirs: string[];
+  whole: boolean;
+}
+
+/**
+ * The folders a census looks in and the files in them, in the order it comes upon them: each folder as the file
+ * system lists it, a folder in it before what comes after that folder. It asks for a folder's entries by yielding
+ * the folder, and is given them, or null when the folder cannot be listed.
+ */
+function* walk(): Generator<string, Walked, Dirent[] | null> {
+  const files: Met[] = [];
+  const dirs: string[] = [''];
+  let whole = true;
+  function* visit(dir: string): Generator<string, void, Dirent[] | null> {
+    const entries = yield dir;
+    if (!entries) {
+      whole = false;
+      return;
+    }
+    for (const entry of entries) {
+      if (!whole) return;
+      const path = dir ? `${dir}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (NOT_LOOKED_IN.has(entry.name)) continue;
+        dirs.push(path);
+        yield* visit(path);
+        continue;
+      }
+      if (files.length >= MAX_SEEN) {
+        whole = false;
+        return;
+      }
+      // A link, or anything else that is not a plain file, is seen and never kept.
+      files.push({ path, name: entry.name, plain: entry.isFile() });
+    }
+  }
+  yield* visit('');
+  return { files, dirs, whole };
+}
+
+/**
+ * Which of the files a census came upon it reads, in the order it came upon them: plain text files of a size that is
+ * kept, never one that may hold secrets, until as much as it may read is spoken for, by the sizes it noted.
+ */
+function toRead(files: Met[], stamps: (Stamp | null)[]): number[] {
+  const chosen: number[] = [];
+  let read = 0;
+  files.forEach((one, index) => {
+    const size = stamps[index]?.size;
+    if (size === undefined || !one.plain || NOT_TEXT.test(one.name) || secretLike(one.name) || size > MAX_FILE || read + size > MAX_READ) return;
+    chosen.push(index);
+    read += size;
+  });
+  return chosen;
+}
+
+/** What a census notes of a file or a folder, to tell whether it changed while the census was taken. */
+interface Stamp {
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+}
+
+const stampOf = ({ ino, size, mtimeMs, ctimeMs }: Stats): Stamp => ({ ino, size, mtimeMs, ctimeMs });
+const sameStamp = (was: Stamp | null | undefined, is: Stamp | null | undefined): boolean =>
+  !!was && !!is && was.ino === is.ino && was.size === is.size && was.mtimeMs === is.mtimeMs && was.ctimeMs === is.ctimeMs;
+/** Where a path from the root is on the disk. */
+const placeIn = (root: string) => (path: string): string => (path ? join(root, ...path.split('/')) : root);
+
+function stampNow(path: string): Stamp | null {
+  try {
+    return stampOf(lstatSync(path));
+  } catch {
+    return null;
+  }
+}
+
+function listNow(path: string): Dirent[] | null {
+  try {
+    return readdirSync(path, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+}
+
+function readNow(path: string): Buffer | null {
+  try {
+    return readFileSync(path);
+  } catch {
+    return null;
+  }
+}
+
+const stampLater = (path: string): Promise<Stamp | null> => lstat(path).then(stampOf, () => null);
+const listLater = (path: string): Promise<Dirent[] | null> => readdir(path, { withFileTypes: true }).catch(() => null);
+const readLater = (path: string): Promise<Buffer | null> => readFile(path).catch(() => null);
+
+/** Does `work` for each item, `AT_ONCE` at a time, and gives what it gave in the items' order. `work` never fails. */
+async function fewAtATime<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await work(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, items.length) }, worker));
+  return results;
+}
+
 /**
  * What a run did to the files its tool calls name, from a census taken before it and the files as they are now.
  * A file is kept only when the calls, played in order on what it held, give what it holds now, byte for byte.
  * `ended` says the run printed its end: everything it printed before that was read. A run that was cut off may
- * have changed a file without the line that says so reaching the hub, so then no file it did not name may have changed.
- * A file that may hold secrets is not kept, so a run that names one is not kept at all, and the file itself is never read here.
+ * have changed a file without the line that says so reaching the hub, so then no file it did not name may have changed;
+ * `now`, a census taken once it was over, says what has, and one is taken here when it is not given. A file that may
+ * hold secrets is not kept, so a run that names one is not kept at all, and the file itself is never read here.
  */
-export function recordTurn(census: Census, calls: Call[], root = census.root, ended = true): Wrote {
+export function recordTurn(census: Census, calls: Call[], root = census.root, ended = true, now?: Census): Wrote {
   const named = new Map<string, Call[]>();
   for (const call of calls) {
     if (!/^(Edit|Write|MultiEdit)$/.test(call.tool) || typeof call.input.file_path !== 'string') continue;
@@ -242,7 +425,7 @@ export function recordTurn(census: Census, calls: Call[], root = census.root, en
     named.set(file, [...(named.get(file) ?? []), call]);
   }
   if (named.size > MAX_FILES) return incomplete(`${NOT_COMPLETE}: ${TOO_MUCH}`);
-  if (!ended && (census.changed() ?? ['']).some((file) => !named.has(file))) return incomplete(`${NOT_COMPLETE}: ${UNTOLD}`);
+  if (!ended && (census.changed(now) ?? ['']).some((file) => !named.has(file))) return incomplete(`${NOT_COMPLETE}: ${UNTOLD}`);
   const files: FileTurn[] = [];
   const dirs = new Set<string>();
   for (const [file, its] of named) {

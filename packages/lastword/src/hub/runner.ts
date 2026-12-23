@@ -83,6 +83,11 @@ export class Runner {
   private model: string;
   private effort: string;
   private child: ChildProcess | null = null;
+  /**
+   * Whether a run on edits is under way, from the moment it takes them until what it did is on record: the census
+   * before it and after it included. Only one is, so that no census is taken over another run's work.
+   */
+  private editing = false;
   private wordings = new Set<ChildProcess>();
   private timer: NodeJS.Timeout | null = null;
   private session: { id: string; turns: number } | null = null;
@@ -149,11 +154,11 @@ export class Runner {
     return [...(this.model ? ['--model', this.model] : []), ...(this.effort ? ['--effort', this.effort] : [])];
   }
 
-  /** Stops the run that is going. What it had in hand waits on the page again, unsent. */
+  /** Stops the run that is going, or keeps it from starting. What it had in hand waits on the page again, unsent. */
   stop(): void {
-    if (!this.child) return;
+    if (!this.editing) return;
     this.stopping = true;
-    this.child.kill('SIGTERM');
+    this.child?.kill('SIGTERM');
   }
 
   close(): void {
@@ -171,7 +176,7 @@ export class Runner {
   private schedule(): void {
     if (this.timer || !this.ready()) return;
     const waiting = this.store.waitingWork();
-    const edits = waiting.edits > 0 && !this.child;
+    const edits = waiting.edits > 0 && !this.editing;
     const wordings = waiting.variations > 0 && this.wordings.size < MAX_WORDINGS_AT_ONCE;
     if (!edits && !wordings) return;
     this.timer = setTimeout(() => {
@@ -184,7 +189,7 @@ export class Runner {
     // An agent of the person's own that is listening, or is woken by a send, comes first.
     if (!this.ready() || this.store.externalTakes()) return;
     // Only what nobody has in hand yet: what this agent took before, it is still running.
-    if (!this.child) {
+    if (!this.editing) {
       const { edits } = this.store.takeWork(OWN_AGENT, 'edits', Infinity, false);
       if (edits.length) void this.runEdits(edits);
     }
@@ -197,18 +202,35 @@ export class Runner {
 
   // ---- Edits ----
 
-  private async runEdits(edits: Edit[]): Promise<void> {
+  private async runEdits(taken: Edit[]): Promise<void> {
     const store = this.store;
+    this.editing = true;
     store.setOwn({ running: true });
-    store.log('start', startLine(edits));
+    store.log('start', startLine(taken));
     const started = Date.now();
+
+    // What the files hold before the agent touches them, for a note: what it writes is kept whole, so that
+    // the hub can put it back itself (`restore.ts`). Read a few files at a time, so that the hub answers the
+    // page meanwhile; Claude Code starts once it is done.
+    const census = taken.some((edit) => edit.kind === 'note' && !aboutPage(edit)) ? await Census.gather(this.root) : null;
+    // Meanwhile the hub may have begun to close, the person may have stopped the agent, or taken an edit back.
+    if (this.closed) return;
+    const edits = taken.filter((edit) => store.holds(OWN_AGENT, edit.id));
+    if (this.stopping || !edits.length) {
+      this.stopping = false;
+      this.editing = false;
+      // Nothing was run, so nothing was changed: what a turn of versions may have built, it did not.
+      if (census && edits.length) store.addWrote(edits.map((edit) => edit.id), recordTurn(census, [], this.root));
+      const back = store.recallTaken(OWN_AGENT);
+      store.log('stopped', edits.length ? (back ? 'Stopped before it began. What it had is waiting on the page again.' : 'Stopped before it began.') : 'What it had was taken back before it began.');
+      store.setOwn({ running: false });
+      this.schedule();
+      return;
+    }
+
     const described = edits.map((edit) => describeEdit(edit, this.root, this.root, store.madeFor(edit.id)));
     const work = JSON.stringify({ edits: described }, null, 1);
     const steps = [...threadSteps(described), ...versionSteps(described)];
-
-    // What the files hold before the agent touches them, for a note: what it writes is kept whole, so that
-    // the hub can put it back itself (`restore.ts`). Taken just before Claude Code starts.
-    const census = edits.some((edit) => edit.kind === 'note' && !aboutPage(edit)) ? Census.take(this.root) : null;
     const session = this.session && this.session.turns < MAX_TURNS ? this.session : null;
     let outcome = await this.claude(runPrompt(work, !!session, steps), session?.id);
     const calls = [...outcome.calls];
@@ -220,8 +242,12 @@ export class Runner {
     }
 
     this.child = null;
-    // A run that printed its end told everything it did; one that was cut off may not have.
-    if (census) store.addWrote(edits.map((edit) => edit.id), recordTurn(census, calls, this.root, outcome.result !== null));
+    // A run that printed its end told everything it did; one that was cut off may not have, and the files are
+    // looked at again, as the census was taken.
+    const ended = outcome.result !== null;
+    const after = census && !ended ? await Census.gather(this.root) : undefined;
+    this.editing = false;
+    if (census) store.addWrote(edits.map((edit) => edit.id), recordTurn(census, calls, this.root, ended, after));
     // What was replaced for a note is kept with it, however the run ended: the code holds it either way.
     // The store keeps it for notes only. A run tells nothing about which of several edits a replacement
     // was for, so each note is told that.

@@ -369,9 +369,11 @@ test('only a note the agent has answered is answered back, and an answer that is
 
   // Taken back while the agent goes on: what it says in the end changes nothing about the note,
   // and what it replaced meanwhile is kept, to be put back when the note is turned down.
+  // Claude Code has begun: one taken back before that is never started (`census.test.js`).
   plan({ mode: 'apply', delay: 300, changes: [{ file: 'src/Card.tsx', from: 'card light', to: 'card lighter' }] });
+  const begun = runs().length;
   await call('POST', '/api/follow', { id: 't2', note: 'Lighter still' });
-  await until(async () => (await editOf('t2')).status === 'working', 'the agent to take the answer');
+  await until(async () => (await editOf('t2')).status === 'working' && runs().length > begun, 'the agent to take the answer');
   await call('POST', '/api/recall', { id: 't2' });
   await until(async () => cardFile().includes('card lighter') && !(await state()).agent.own.running, 'the run to end');
   const late = await editOf('t2');

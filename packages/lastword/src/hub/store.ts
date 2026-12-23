@@ -1345,6 +1345,11 @@ export class Store extends EventEmitter {
     this.wakers.add(id);
   }
 
+  /** Whether an agent still has an edit in hand, and is at work on it: the person may have taken it back since. */
+  holds(agent: string, id: string): boolean {
+    return this.taken.get(id) === agent && this.edits.get(id)?.status === 'working';
+  }
+
   /** Puts back what an agent took and will not finish, without the agent itself having left. */
   giveBack(id: string): void {
     this.returnTaken(id);
