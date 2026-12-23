@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,7 @@ import { startHub } from '../dist/hub/server.js';
 import { TRIAL_GONE_MS } from '../dist/hub/store.js';
 import { CLIP_FRAMES } from '../dist/shared/protocol.js';
 import { describeEdit, workMessage } from '../dist/mcp/describe.js';
+import { tryWhy } from '../dist/shared/why.js';
 import { FILM, clipOf, folder, openStream, talkTo, writeFiles } from './support.js';
 
 // Versions of a note that the hub takes out of the code itself, and puts in again for the person to try, from what
@@ -655,4 +656,42 @@ test('a version that is not put in leaves the code as it is, and why it was not 
   assert.deepEqual([tried.versions.live, tried.versions.refused], [2, undefined]);
   assert.match(source(), /cards row/);
   await clear();
+});
+
+test('a version whose build changed a file that may hold secrets is not put in, and "Try it" says why; the other versions are', async () => {
+  const secret = 'API_KEY=sk-live-4f9a1c7e2b';
+  const env = `${secret}\nPORT=3000\n`;
+  writeFileSync(join(root, '.env'), env);
+  try {
+    plan({ versions: [{ ...VERSIONS[0], changes: [...VERSIONS[0].changes, { file: '.env', from: 'PORT=3000', to: 'PORT=4000' }] }, VERSIONS[1]] });
+    await call('POST', '/api/edits', note('n19', 2));
+    await call('POST', '/api/send', {});
+    await shoot('n19', 1, 'grid', /cards grid/);
+    await shoot('n19', 2, 'row', /cards row[^]*display: flex/);
+    const ready = await settled('n19');
+    const why = 'the record is not complete: a file that may hold secrets is not kept: .env';
+    assert.deepEqual([ready.versions.list[0].notKept, ready.versions.list[1].notKept], [why, undefined]);
+    // Its build was put back, by the agent from what it replaced, since the hub keeps no copy of that file.
+    asOriginal();
+    assert.equal(readFileSync(join(root, '.env'), 'utf8'), env);
+    const refused = await tryIt('n19', 1);
+    assert.deepEqual([refused.status, refused.versions.live, refused.versions.refused], ['landed', undefined, why]);
+    assert.equal(tryWhy(refused), 'Last Word did not put it in the code: .env may hold secrets, so Last Word keeps no copy of it.');
+    asOriginal();
+    // The nearest case: a version whose build changed no such file goes in.
+    const tried = await tryIt('n19', 2);
+    assert.deepEqual([tried.versions.live, tried.versions.refused], [2, undefined]);
+    assert.match(source(), /cards row/);
+    // Nothing Last Word keeps holds what the file holds.
+    const holding = (dir) =>
+      readdirSync(dir).flatMap((name) => {
+        const path = join(dir, name);
+        if (lstatSync(path).isDirectory()) return holding(path);
+        return readFileSync(path).includes(secret) ? [path] : [];
+      });
+    assert.deepEqual(holding(join(root, '.lastword')), []);
+    await clear();
+  } finally {
+    rmSync(join(root, '.env'), { force: true });
+  }
 });

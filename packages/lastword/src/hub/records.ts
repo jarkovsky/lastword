@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MadeLog } from '../shared/protocol.js';
-import type { Wrote } from './restore.js';
+import { type Wrote, noSecrets } from './restore.js';
 
 /** What the hub keeps of one version of a note that its own agent built: what it wrote, whole, and what it replaced. */
 export interface VersionKept {
@@ -14,7 +14,8 @@ export interface VersionKept {
  * What the hub's own agent wrote for each note, run by run, every file whole before and after, so that the hub
  * can put it back itself (`restore.ts`); and the same for each version of a note, by its number, what the build of
  * it wrote. Kept in the project's `.lastword/wrote`, one file for each note, written the moment it changes rather
- * than with the state, so that a hub stopped a moment later still has it. Never told to a page.
+ * than with the state, so that a hub stopped a moment later still has it. Never told to a page. It never holds a
+ * file that may hold secrets (`secrets.ts`): a record that names one is kept as one that is not complete.
  */
 export class Records {
   private readonly dir: string;
@@ -26,15 +27,21 @@ export class Records {
     this.dir = join(root, '.lastword', 'wrote');
   }
 
-  /** Reads what an earlier hub kept for the notes there are, and removes what it kept for any other. */
+  /**
+   * Reads what an earlier hub kept for the notes there are, and removes what it kept for any other. A record that an
+   * earlier version of Last Word kept with a file that may hold secrets loses it here, on disk as well.
+   */
   load(has: (id: string) => boolean): void {
     try {
       for (const name of readdirSync(this.dir)) {
         const id = name.replace(/\.json$/, '');
         const record = has(id) ? readRecord(join(this.dir, name)) : null;
         if (record) {
-          if (record.turns.length) this.runs.set(id, record.turns);
-          if (record.versions.length) this.versions.set(id, record.versions);
+          const turns = record.turns.map(noSecrets);
+          const versions = record.versions.map(keepable);
+          if (turns.length) this.runs.set(id, turns);
+          if (versions.length) this.versions.set(id, versions);
+          if (turns.some((turn, index) => turn !== record.turns[index]) || versions.some((one, index) => one !== record.versions[index])) this.write(id);
         } else rmSync(join(this.dir, name), { force: true });
       }
     } catch {
@@ -48,7 +55,7 @@ export class Records {
   }
 
   set(id: string, runs: Wrote[]): void {
-    this.runs.set(id, runs);
+    this.runs.set(id, runs.map(noSecrets));
     this.write(id);
   }
 
@@ -60,7 +67,7 @@ export class Records {
   setVersion(id: string, number: number, kept: VersionKept | null): void {
     const list = [...(this.versions.get(id) ?? [])];
     while (list.length < number - 1) list.push(null);
-    list[number - 1] = kept;
+    list[number - 1] = keepable(kept);
     this.versions.set(id, list);
     this.write(id);
   }
@@ -68,7 +75,7 @@ export class Records {
   /** Lets go of what a note's versions wrote. `chosen`, what the version the person chose wrote, is the note's from now on. */
   endVersions(id: string, chosen?: Wrote): void {
     this.versions.delete(id);
-    if (chosen) this.runs.set(id, [chosen]);
+    if (chosen) this.runs.set(id, [noSecrets(chosen)]);
     this.write(id);
   }
 
@@ -105,6 +112,13 @@ export class Records {
       // The project folder may be read-only: the record lives as long as the hub.
     }
   }
+}
+
+/** The record of a version as it may be kept: the same, or, when it names a file that may hold secrets, without its files. */
+function keepable(kept: VersionKept | null): VersionKept | null {
+  if (!kept) return kept;
+  const wrote = noSecrets(kept.wrote);
+  return wrote === kept.wrote ? kept : { ...kept, wrote };
 }
 
 /**

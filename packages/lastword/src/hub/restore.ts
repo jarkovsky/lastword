@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { secretLike } from './secrets.js';
 
 /**
  * The second thing Last Word writes into source files by itself: code that the agent the dev server runs
@@ -23,11 +24,13 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
  * whole (`Census`). After the run it keeps, for each file the agent's tool calls name, what the file held
  * before and after (`recordTurn`), and only when the calls, played on the file as it was, give exactly what
  * the file holds now: anything else changed it too, and then nothing is kept to write from. A record that
- * misses anything says why (`Wrote.incomplete`), and is never written from.
+ * misses anything says why (`Wrote.incomplete`), and is never written from. A file that may hold secrets
+ * (`secrets.ts`) is never read for a census, kept in a record or written: a run that changed one is not kept.
  *
  * Writing (`writePlan`) is certain or does not happen. At the moment of writing every file is checked first:
  * the record is complete, each file is, byte for byte, in the state the record says it is in now, and each
- * path lies inside the project, through no link, and outside `node_modules`, `.git` and `.lastword`. Only when
+ * path lies inside the project, through no link, outside `node_modules`, `.git` and `.lastword`, and is not a
+ * file that may hold secrets. Only when
  * all pass is anything written, each file to one beside it and then renamed over it, checked once more just
  * before; if one fails, those already written go back, and after writing every file is read back. Each refusal
  * gives its reason in the dev server's words; `shared/why.ts` turns them into what a person reads.
@@ -104,6 +107,8 @@ const inTheWay = (file: string): string => `a file is in the way: ${file}`;
 const notToWrite = (file: string): string => `a file is not one Last Word may write: ${file}`;
 const notWritten = (file: string, error: unknown): string => `a file could not be written: ${file}: ${messageOf(error)}`;
 const notBack = (file: string): string => `a file did not read back as written: ${file}`;
+const secretNotKept = (file: string): string => `a file that may hold secrets is not kept: ${file}`;
+const secretNotWritten = (file: string): string => `a file that may hold secrets is not written: ${file}`;
 
 /** A record of one turn that cannot be written from, and why. */
 export const incomplete = (why: string): Wrote => ({ files: [], incomplete: why });
@@ -112,6 +117,16 @@ export const incomplete = (why: string): Wrote => ({ files: [], incomplete: why 
 export function notComplete(turn: Wrote): string | undefined {
   const why = turn.incomplete;
   return why === undefined || why.startsWith(NOT_COMPLETE) ? why : `${NOT_COMPLETE}: ${why}`;
+}
+
+/**
+ * A record that holds no file that may hold secrets: the record itself, or, when it names one, one that is not
+ * complete and holds nothing. `recordTurn` never makes such a record; one that an earlier version of Last Word kept
+ * is let go of this way when it is read.
+ */
+export function noSecrets(turn: Wrote): Wrote {
+  const secret = turn.files.find((one) => secretLike(one.file));
+  return secret ? incomplete(`${NOT_COMPLETE}: ${secretNotKept(secret.file)}`) : turn;
 }
 
 /** What the project's files held when a run began, kept until it ends. */
@@ -161,7 +176,7 @@ export class Census {
         try {
           const at = join(real, ...path.split('/'));
           ({ size, mtimeMs } = lstatSync(at));
-          if (entry.isFile() && !NOT_TEXT.test(entry.name) && size <= MAX_FILE && read + size <= MAX_READ) {
+          if (entry.isFile() && !NOT_TEXT.test(entry.name) && !secretLike(entry.name) && size <= MAX_FILE && read + size <= MAX_READ) {
             bytes = readFileSync(at);
             read += bytes.length;
           }
@@ -214,6 +229,7 @@ export class Census {
  * A file is kept only when the calls, played in order on what it held, give what it holds now, byte for byte.
  * `ended` says the run printed its end: everything it printed before that was read. A run that was cut off may
  * have changed a file without the line that says so reaching the hub, so then no file it did not name may have changed.
+ * A file that may hold secrets is not kept, so a run that names one is not kept at all, and the file itself is never read here.
  */
 export function recordTurn(census: Census, calls: Call[], root = census.root, ended = true): Wrote {
   const named = new Map<string, Call[]>();
@@ -222,6 +238,7 @@ export function recordTurn(census: Census, calls: Call[], root = census.root, en
     const file = fromRoot(census.root, call.input.file_path) ?? fromRoot(root, call.input.file_path);
     if (file === null) return incomplete(`${NOT_COMPLETE}: ${outside(call.input.file_path)}`);
     if (!safeName(file)) return incomplete(`${NOT_COMPLETE}: ${notKept(file)}`);
+    if (secretLike(file)) return incomplete(`${NOT_COMPLETE}: ${secretNotKept(file)}`);
     named.set(file, [...(named.get(file) ?? []), call]);
   }
   if (named.size > MAX_FILES) return incomplete(`${NOT_COMPLETE}: ${TOO_MUCH}`);
@@ -572,6 +589,8 @@ function hashOf(state: string | Buffer | null | undefined): string | null {
 
 /** Why a file cannot be written from the state `from`, or null when it can. */
 function refusal(root: string, file: string, from: string | null): string | null {
+  // Never read or written, whatever a record says: no record holds one (`noSecrets`), and writing one would take a copy.
+  if (secretLike(file)) return secretNotWritten(file);
   if (!safeName(file) || !plainPath(root, file)) return notToWrite(file);
   // A file with another name besides would keep its old bytes under that name when this one is replaced.
   if ((bytesAt(join(root, ...file.split('/'))) ?? null) !== null && stateOf(root, file) === undefined) return notToWrite(file);

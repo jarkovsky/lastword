@@ -86,6 +86,8 @@ const BACK = [
   ['the record is not complete: a file is outside the project: /elsewhere/a.ts', 'the agent changed a file outside the project'],
   ['the record is not complete: the run was cut off, and a file it did not name has changed', 'the agent was stopped before it had said everything it changed, and a file it did not name has changed'],
   ['the record is not complete: something besides the agent changed a file while it worked: src/a.css', 'src/a.css was also changed by something besides the agent while it worked'],
+  ['the record is not complete: a file that may hold secrets is not kept: .env.local', '.env.local may hold secrets, so Last Word keeps no copy of it'],
+  ['a file that may hold secrets is not written: config/.env', 'config/.env may hold secrets, so Last Word keeps no copy of it'],
   ["a file changed between the agent's turns: src/a.tsx", "src/a.tsx was changed between the agent's turns"],
   ['a file changed since the agent wrote it: src/a.tsx', 'src/a.tsx has changed since the agent wrote it'],
   ['a file is in the way: src/new.tsx', 'something is already at src/new.tsx'],

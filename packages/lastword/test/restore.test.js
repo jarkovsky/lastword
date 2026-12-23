@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Census, incomplete, planAgain, planBack, recordTurn, recover, standing, writePlan } from '../dist/hub/restore.js';
+import { Census, incomplete, noSecrets, planAgain, planBack, recordTurn, recover, standing, writePlan } from '../dist/hub/restore.js';
 import { startHub } from '../dist/hub/server.js';
 import { agentWhy, plainBack } from '../dist/shared/why.js';
 import { folder, writeFiles } from './support.js';
@@ -711,5 +711,98 @@ test('a hub told to write nothing itself leaves putting back to the agent', asyn
     await talk.call('POST', '/api/dismiss', { ids: ['p7'] });
   } finally {
     await hub.close();
+  }
+});
+
+// ---- Files that may hold secrets ----
+
+const SECRET = 'API_KEY=sk-live-4f9a1c7e2b';
+const ENV = `${SECRET}\nPORT=3000\n`;
+const EXAMPLE = 'API_KEY=\nPORT=3000\n';
+
+/** Every file under a folder whose bytes hold `needle`. */
+function holding(dir, needle) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    if (lstatSync(path).isDirectory()) return holding(path, needle);
+    return readFileSync(path).includes(needle) ? [path] : [];
+  });
+}
+
+test('a run that changed a file that may hold secrets is not kept, such a file is never read for a census or written, and an .env.example is', async () => {
+  const files = { 'src/Card.tsx': 'export const Card = () => <div className="card warm">Hi</div>;\n', '.env': ENV, '.env.example': EXAMPLE };
+  const { root, turn } = turnOn(files, (at) => [edit(at, 'src/Card.tsx', 'card warm', 'card light'), edit(at, '.env', 'PORT=3000', 'PORT=4000')]);
+  assert.deepEqual(turn, { files: [], incomplete: 'the record is not complete: a file that may hold secrets is not kept: .env' });
+  assert.equal(plainBack(turn.incomplete), '.env may hold secrets, so Last Word keeps no copy of it');
+  // A census does not read it: what it held is not known to it.
+  const census = Census.take(root);
+  assert.equal(census.before('.env'), undefined);
+  assert.equal(census.before('.env.example').toString(), EXAMPLE);
+  // Never written, whatever a record says, as one that an earlier version of Last Word kept might: nothing is noted
+  // in .lastword, nothing is put beside it, nothing changes.
+  const now = text(root, '.env');
+  const written = writePlan(root, { changes: [{ file: 'src/Card.tsx', from: text(root, 'src/Card.tsx'), to: files['src/Card.tsx'] }, { file: '.env', from: now, to: ENV }], make: [], clear: [] });
+  assert.deepEqual(written, { ok: false, why: 'a file that may hold secrets is not written: .env' });
+  assert.equal(plainBack(written.why), '.env may hold secrets, so Last Word keeps no copy of it');
+  assert.equal(text(root, '.env'), now);
+  assert.match(text(root, 'src/Card.tsx'), /card light/);
+  assert.deepEqual(readdirSync(root).sort(), ['.env', '.env.example', 'src']);
+  // A record that holds one, as an earlier version kept it, holds nothing once it is read.
+  assert.deepEqual(noSecrets({ files: [{ file: 'src/a.tsx', before: 'a\n', after: 'b\n' }, { file: 'config/.env.local', before: ENV, after: ENV }] }), {
+    files: [],
+    incomplete: 'the record is not complete: a file that may hold secrets is not kept: config/.env.local',
+  });
+
+  // The nearest case that is kept and written: an .env.example changed in the same run.
+  const example = turnOn(files, (at) => [edit(at, 'src/Card.tsx', 'card warm', 'card light'), edit(at, '.env.example', 'PORT=3000', 'PORT=4000')]);
+  assert.equal(example.turn.incomplete, undefined);
+  assert.deepEqual(writePlan(example.root, planBack([example.turn])), { ok: true, files: ['src/Card.tsx', '.env.example'] });
+  assert.equal(text(example.root, '.env.example'), EXAMPLE);
+  assert.equal(text(example.root, 'src/Card.tsx'), files['src/Card.tsx']);
+});
+
+test('Reject of a run that changed an .env goes to the agent and says why, and nothing in .lastword holds what the file holds; an .env.example the hub puts back itself', async () => {
+  const hub = await hubFor();
+  const talk = caller(hub);
+  try {
+    writeFiles(root, { 'src/Card.tsx': CARD, '.env': ENV, '.env.example': EXAMPLE });
+    await answered(talk, 's1', [
+      { file: 'src/Card.tsx', from: 'card warm', to: 'card light' },
+      { file: '.env', from: 'PORT=3000', to: 'PORT=4000' },
+    ]);
+    assert.equal(text(root, '.env'), ENV.replace('PORT=3000', 'PORT=4000'));
+    const rejected = await talk.call('POST', '/api/reject', { id: 's1' });
+    assert.equal(rejected.status, 'sent');
+    assert.equal(rejected.notWritten, 'the record is not complete: a file that may hold secrets is not kept: .env');
+    assert.equal(agentWhy(rejected), 'The agent is putting this back. Last Word did not do it itself: .env may hold secrets, so Last Word keeps no copy of it.');
+    // The agent is handed what it replaced, in .env as well, as before, and puts it back.
+    const done = await talk.settled('s1');
+    assert.equal(done.result, 'Put back as it was.');
+    assert.deepEqual(workOf(runs().at(-1)).edits[0].made.map((one) => one.file), ['src/Card.tsx', '.env']);
+    assert.equal(card(), CARD);
+    assert.equal(text(root, '.env'), ENV);
+    // Nothing Last Word keeps holds what the file holds: no record of a run, no state, no journal, nothing else.
+    assert.deepEqual(holding(join(root, '.lastword'), SECRET), []);
+    assert.deepEqual(holding(root, SECRET), [join(root, '.env')]);
+    await talk.call('POST', '/api/dismiss', { ids: ['s1'] });
+
+    // The nearest case the hub puts back itself: an .env.example changed in the same run.
+    await answered(talk, 's2', [
+      { file: 'src/Card.tsx', from: 'card warm', to: 'card light' },
+      { file: '.env.example', from: 'PORT=3000', to: 'PORT=4000' },
+    ]);
+    const from = runs().length;
+    const back = await talk.call('POST', '/api/reject', { id: 's2' });
+    assert.deepEqual([back.direct, back.result], [true, 'Last Word put the code back as it was before this note: src/Card.tsx, .env.example.']);
+    assert.equal(card(), CARD);
+    assert.equal(text(root, '.env.example'), EXAMPLE);
+    await pause(700);
+    assert.equal(runs().length, from);
+    await talk.call('POST', '/api/dismiss', { ids: ['s2'] });
+  } finally {
+    await hub.close();
+    rmSync(join(root, '.env'), { force: true });
+    rmSync(join(root, '.env.example'), { force: true });
   }
 });
