@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDown, keepsData, markerOn, noteField, pinNote, point, problemsOf, retype, switchOn, tool, typed, ui, until, wentRound } from './support.js';
@@ -170,6 +171,48 @@ test('a note on one of several cards a server component renders keeps its place 
     await click(page, ui(page, '.dock .row').first());
     await cardButton(page, 'Hold to see before').waitFor();
     assert.equal(await where(), true);
+  } finally {
+    await tidy(page);
+  }
+});
+
+/** Where a piece of a demo's file starts as it is now, written as the stamps write it: the file, then line and column from 1. */
+function placeOf(file, piece) {
+  const lines = read(file).split('\n');
+  const line = lines.findIndex((text) => text.includes(piece));
+  assert.notEqual(line, -1, `${piece} is in ${file}`);
+  return `${file}:${line + 1}:${lines[line].indexOf(piece) + 1}`;
+}
+
+test('a note pinned after a hot reload moved the lines around a server component is sent with the places in the code as it now is', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    // A line above the section moves it and all in it down by one. React takes the server's new render in place, and keeps the old one beside it.
+    const section = '<Section title=';
+    const was = read(home);
+    let grid = '';
+    // A dev server that has only just started may miss a write: the line is written again, in other words, until the page takes it.
+    for (let attempt = 1; !grid; attempt++) {
+      writeFileSync(join(demo.root, home), was.replace(`      ${section}`, `      {/* What it costs${'.'.repeat(attempt)} */}\n      ${section}`));
+      const moved = placeOf(home, '<div className="grid">');
+      try {
+        await until(async () => (await page.locator('.section .grid').getAttribute('data-lw')) === moved, 'the page to take the moved lines', 20_000);
+        grid = moved;
+      } catch (error) {
+        if (attempt === 3) throw error;
+      }
+    }
+    await pinNote(page, page.locator('.card h3').first(), 'Bolder');
+    const [note] = await recorded();
+    // Up to the page's own component, which nothing above it moved.
+    assert.deepEqual([note.target.parent, ...note.target.callers].slice(0, 6), [
+      placeOf(card, '<h3>'),
+      placeOf(card, '<article'),
+      placeOf(home, '<PlanCard '),
+      grid,
+      placeOf('components/Section.tsx', '<section'),
+      placeOf(home, section),
+    ]);
   } finally {
     await tidy(page);
   }

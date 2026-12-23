@@ -74,15 +74,60 @@ export function pagesOwn(record: MutationRecord): boolean {
 
 interface Fiber {
   return: Fiber | null;
+  child: Fiber | null;
+  sibling: Fiber | null;
+  alternate: Fiber | null;
+  stateNode: unknown;
   memoizedProps: Record<string, unknown> | null;
   _debugInfo?: { props?: Record<string, unknown> }[] | null;
 }
 
-function fiberOf(element: Element): Fiber | null {
-  for (const key of Object.keys(element)) {
-    if (key.startsWith('__reactFiber$')) return (element as unknown as Record<string, Fiber>)[key];
+/** What React keeps on a node under a key of its own, which starts with `prefix`. */
+function reactKey<T>(node: object, prefix: string): T | null {
+  for (const key of Object.keys(node)) {
+    if (key.startsWith(prefix)) return (node as Record<string, T>)[key] ?? null;
   }
   return null;
+}
+
+function fiberOf(element: Element): Fiber | null {
+  return reactKey<Fiber>(element, '__reactFiber$');
+}
+
+/** The elements of one React root, each with the fiber that is on the page now. Read once for all the lookups a script makes in a row. */
+let drawn: { root: Fiber; fibers: Map<Element, Fiber> } | null = null;
+
+/**
+ * The fiber of an element that holds what is on the page now. React keeps two fibers for each element
+ * and renders into them by turns: one is on the page, the other holds the render before, and keeps it
+ * until the next. An element points to the fiber it was made with, which may be either. The old one has
+ * the old props, and leads up to the old render of each element around it: after a hot reload has moved
+ * lines, the places in the code that were. The props React keeps on the element do not tell them apart,
+ * since both fibers may hold the very same ones. Which is on the page is known from the root, which points
+ * to its tree as it is now. From there up, each fiber leads to one with the props on the page: React points
+ * a fiber up again whenever it renders into it, and renders into it whenever the props above it change.
+ */
+function currentFiber(element: Element): Fiber | null {
+  const fiber = fiberOf(element);
+  // A fiber that was never rendered into again has no other one.
+  if (!fiber?.alternate) return fiber;
+  let root: Fiber | null = null;
+  for (let node: Node | null = element; node && !root; node = node.parentNode) root = reactKey<Fiber>(node, '__reactContainer$');
+  const current = (root?.stateNode as { current?: Fiber } | null | undefined)?.current;
+  if (!current) return fiber;
+  // React puts a new tree on the page between one task and the next, and the root then points to another
+  // fiber: the elements read in this task stand until the next one, or until the root has moved on.
+  if (drawn?.root !== current) {
+    const fibers = new Map<Element, Fiber>();
+    const stack = [current];
+    for (let next = stack.pop(); next; next = stack.pop()) {
+      if (next.stateNode instanceof Element) fibers.set(next.stateNode, next);
+      for (let child = next.child; child; child = child.sibling) stack.push(child);
+    }
+    drawn = { root: current, fibers };
+    queueMicrotask(() => (drawn = null));
+  }
+  return drawn.fibers.get(element) ?? fiber;
 }
 
 /** Whether React has taken charge of an element. Before that, changing its text breaks hydration. */
@@ -100,7 +145,7 @@ export function chainOf(element: Element): string[] {
   const push = (value: unknown): void => {
     if (typeof value === 'string' && value && !chain.includes(value)) chain.push(value);
   };
-  let fiber = fiberOf(element);
+  let fiber = currentFiber(element);
   if (fiber) {
     for (let depth = 0; fiber && depth < 80; depth++, fiber = fiber.return) {
       push(fiber.memoizedProps?.[STAMP_ATTR]);

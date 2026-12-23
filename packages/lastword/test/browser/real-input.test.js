@@ -703,6 +703,38 @@ test('a note is pinned to anything, and one marker shows a text change and a not
   await tidy(page);
 });
 
+/** Where a piece of a demo's file starts as it is now, written as the stamps write it: the file, then line and column from 1. */
+function placeOf(file, piece) {
+  const lines = read(file).split('\n');
+  const line = lines.findIndex((text) => text.includes(piece));
+  assert.notEqual(line, -1, `${piece} is in ${file}`);
+  return `${file}:${line + 1}:${lines[line].indexOf(piece) + 1}`;
+}
+
+test('a note pinned after a hot reload moved the lines of its element is sent with the places in the code as it now is, for the element and all around it', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    // A line above the section moves it and all in it down by one. React renders them again in place, and keeps the old render of each beside it.
+    const section = '<section className="features" id="features">';
+    writeFileSync(join(demo.root, source), read(source).replace(`      ${section}`, `      {/* What it does */}\n      ${section}`));
+    const moved = placeOf(source, section);
+    await until(async () => (await page.locator('section.features').getAttribute('data-lw')) === moved, 'the page to take the moved lines');
+    await pinNote(page, page.locator('.card h3').first(), 'Bolder');
+    const [note] = await recorded();
+    assert.deepEqual([note.target.parent, ...note.target.callers], [
+      placeOf('src/components/Card.tsx', '<h3>'),
+      placeOf('src/components/Card.tsx', '<article'),
+      placeOf(source, '<Card '),
+      placeOf(source, '<div className="grid">'),
+      moved,
+      placeOf(source, '<main>'),
+      placeOf('src/main.tsx', '<App />'),
+    ]);
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('what the agent made of a note is seen against how it was: while a button is held, the element looks as it did before', { skip, timeout: TIMEOUT }, async () => {
   const changes = [{ file: source, from: '<header className="hero">', to: '<header className="hero" style={{ background: "#fde68a", padding: 48 }}>' }];
   plan({ mode: 'apply', delay: 300, changes, reply: 'The top of the page has a warm background now.' });
