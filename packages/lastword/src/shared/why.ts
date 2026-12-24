@@ -7,7 +7,7 @@
  * place that does it, for the card of the change and for the activity alike.
  */
 
-import type { Edit } from './protocol.js';
+import { type Edit, lastAsked } from './protocol.js';
 
 /** The dev server was told to write nothing itself: everything goes to the agent. */
 export const WRITES_NOTHING = 'the dev server writes nothing itself';
@@ -183,8 +183,7 @@ function backWhy(edit: Edit): string | null {
 export function handedLine(edit: Edit): string {
   if (edit.kind === 'note' && edit.versions?.chosen && !edit.undo) return `Building version ${edit.versions.chosen} again goes to the agent: ${plainBack(edit.notWritten ?? '')}.`;
   if (edit.kind === 'note') {
-    const asked = [...(edit.thread ?? [])].reverse().find((turn) => turn.by === 'person' && turn.text)?.text ?? edit.note ?? '';
-    return `Putting back “${firstWords(asked)}” goes to the agent: ${plainBack(edit.notWritten ?? '')}.`;
+    return `Putting back “${firstWords(lastAsked(edit))}” goes to the agent: ${plainBack(edit.notWritten ?? '')}.`;
   }
   return `“${firstWords(edit.before)}” goes to the agent: ${plainWhy(edit.notWritten ?? '')}.`;
 }

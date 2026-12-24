@@ -42,7 +42,7 @@ export function versionsLine(edit: Edit): string | null {
 }
 
 /** Whether a version of a note can be tried in the code: the hub keeps it whole, and the versions are ready. */
-export const tryable = (edit: Edit & { versions: Versions }, number: number): boolean =>
+const tryable = (edit: Edit & { versions: Versions }, number: number): boolean =>
   edit.status === 'landed' && !!number && edit.versions.list[number - 1]?.seen === 'shown' && !!edit.versions.list[number - 1]?.kept;
 
 /**

@@ -14,8 +14,9 @@ export interface VersionKept {
  * What the hub's own agent wrote for each note, run by run, every file whole before and after, so that the hub
  * can put it back itself (`restore.ts`); and the same for each version of a note, by its number, what the build of
  * it wrote. Kept in the project's `.lastword/wrote`, one file for each note, written the moment it changes rather
- * than with the state, so that a hub stopped a moment later still has it. Never told to a page. It never holds a
- * file that may hold secrets (`secrets.ts`): a record that names one is kept as one that is not complete.
+ * than with the state, so that a hub stopped a moment later still has it. Never told to a page. It never holds the
+ * whole of a file that may hold secrets (`secrets.ts`): a record that names one is kept as one that is not complete.
+ * What the agent replaced in one is still kept with a version (`VersionKept.made`), as for any file.
  */
 export class Records {
   private readonly dir: string;
@@ -29,7 +30,7 @@ export class Records {
 
   /**
    * Reads what an earlier hub kept for the notes there are, and removes what it kept for any other. A record that an
-   * earlier version of Last Word kept with a file that may hold secrets loses it here, on disk as well.
+   * earlier release of Last Word kept with a file that may hold secrets loses it here, on disk as well.
    */
   load(has: (id: string) => boolean): void {
     try {

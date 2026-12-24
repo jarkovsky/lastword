@@ -1,5 +1,5 @@
 import type { Look } from '../shared/protocol.js';
-import { CounterBook, unescaped } from './counters.js';
+import { CounterBook, SVG, drawsNothing, unescaped } from './counters.js';
 import { CLONE_ATTR, HOST_TAG, LOOK_ATTR, inUi } from './dom.js';
 
 /**
@@ -14,7 +14,6 @@ import { CLONE_ATTR, HOST_TAG, LOOK_ATTR, inUi } from './dom.js';
  * out: that is most of it, and it is what keeps a picture small.
  */
 
-const SVG = 'http://www.w3.org/2000/svg';
 /** An element with more inside it than this is not pictured: taking it would hold the page up. */
 const MAX_ELEMENTS = 1000;
 /** What a picture may weigh. The hub takes it in one request. */
@@ -150,8 +149,8 @@ function written(content: string, original: Element, which: '::before' | '::afte
 /** A span that draws what an element's `::before` or `::after` draws, or null when it draws nothing. */
 function pseudo(original: Element, which: '::before' | '::after', own: CSSStyleDeclaration, taking: Taking): HTMLElement | null {
   const style = getComputedStyle(original, which);
+  if (drawsNothing(style)) return null;
   const content = style.getPropertyValue('content');
-  if (!content || content === 'none' || content === 'normal' || style.getPropertyValue('display') === 'none') return null;
   const copy = document.createElement('span');
   const styles = stylesOf(style, defaultsFor('span', false, ''), own);
   copy.setAttribute('style', `${styles}animation:none;transition:none;`);

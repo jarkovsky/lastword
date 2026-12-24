@@ -6,7 +6,7 @@
  * sets Claude Code up for the person, such as `ANTHROPIC_*`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_USE_BEDROCK` or
  * `CLAUDE_CODE_USE_VERTEX`, stays.
  */
-export const SESSION_VARIABLES: readonly string[] = [
+const SESSION_VARIABLES: readonly string[] = [
   'CLAUDECODE',
   'CLAUDE_CODE_CHILD_SESSION',
   'CLAUDE_CODE_CHILD_NOTES_DIR',
@@ -21,8 +21,8 @@ export const SESSION_VARIABLES: readonly string[] = [
 ];
 
 /** The environment of a program the dev server starts: its own, without the variables of a session it was started in. */
-export function ownEnvironment(from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env = { ...from };
+export function ownEnvironment(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
   for (const name of SESSION_VARIABLES) delete env[name];
   return env;
 }

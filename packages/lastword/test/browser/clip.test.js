@@ -479,7 +479,7 @@ test('a card that holds a clip of the note keeps its box to answer in, and the b
   plan({ mode: 'apply' });
   const page = await open();
   try {
-    // A note on a section in the middle of the page, as in a trial: the card has the room beside it, and no more.
+    // A note on a section in the middle of the page: the card has the room beside it, and no more.
     const section = page.locator('section.dashboard');
     await section.evaluate((element) => element.scrollIntoView({ block: 'center' }));
     const reminders = section.locator('button:has-text("Send reminders")');

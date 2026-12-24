@@ -19,6 +19,28 @@ export interface FileChange {
 const NAME = /^<([A-Za-z_$][\w$.:-]*)/;
 const NAME_CHAR = /[\w$.:-]/;
 
+/** What a change's two texts are read into, once for every stamp carried across it. */
+interface Sides {
+  fromStarts: number[];
+  toStarts: number[];
+  /** The lines found once in each text, in the same order in both (`fixedPoints`). */
+  anchors: { from: number; to: number }[];
+}
+
+/** The sides of each change, kept while the change is: a write moves every stamp of every note in its files at once. */
+const sidesKept = new WeakMap<FileChange, Sides>();
+
+function sidesOf(change: FileChange, from: string, to: string): Sides {
+  let sides = sidesKept.get(change);
+  if (!sides) {
+    const fromStarts = lineStarts(from);
+    const toStarts = lineStarts(to);
+    sides = { fromStarts, toStarts, anchors: fixedPoints(linesOf(from, fromStarts), linesOf(to, toStarts)) };
+    sidesKept.set(change, sides);
+  }
+  return sides;
+}
+
 /**
  * The places of a chain of stamps after the changes, in the same order, or null when one of them in a changed file
  * cannot be carried with certainty: then none is, since a chain that is carried in part could name another element.
@@ -34,11 +56,12 @@ export function carryStamps(stamps: string[], changes: Map<string, FileChange>):
       continue;
     }
     if (change.from === null || change.to === null) return null;
-    const at = offsetOf(change.from, place.line, place.column);
-    const moved = at === null ? null : carryOffset(change.from, change.to, at);
+    const sides = sidesOf(change, change.from, change.to);
+    const at = offsetOf(change.from, sides.fromStarts, place.line, place.column);
+    const moved = at === null ? null : carryOffset(change.from, change.to, sides, at);
     if (moved === null) return null;
-    const { line, column } = placeOf(change.to, moved);
-    carried.push(`${place.file}:${line}:${column}`);
+    const line = lineAt(sides.toStarts, moved);
+    carried.push(`${place.file}:${line + 1}:${moved - sides.toStarts[line] + 1}`);
   }
   return carried;
 }
@@ -51,14 +74,9 @@ export function carryStamps(stamps: string[], changes: Map<string, FileChange>):
  * from, and the stretch opens as many elements of that name as before. So an element whose words changed, or
  * that got a new line above it, is followed; one that got a twin beside it is not.
  */
-export function carryOffset(from: string, to: string, at: number): number | null {
+function carryOffset(from: string, to: string, { fromStarts, toStarts, anchors }: Sides, at: number): number | null {
   const opening = NAME.exec(from.slice(at, at + 200))?.[0];
   if (!opening || !opensAt(from, at, opening)) return null;
-  const fromStarts = lineStarts(from);
-  const toStarts = lineStarts(to);
-  const fromLines = linesOf(from, fromStarts);
-  const toLines = linesOf(to, toStarts);
-  const anchors = fixedPoints(fromLines, toLines);
   const line = lineAt(fromStarts, at);
   const own = anchors.find((anchor) => anchor.from === line);
   if (own) {
@@ -171,17 +189,9 @@ function lineAt(starts: number[], at: number): number {
 }
 
 /** The place in a text of a line and column as a stamp writes them, both from 1, or null when the text has no such place. */
-function offsetOf(text: string, line: number, column: number): number | null {
-  const starts = lineStarts(text);
+function offsetOf(text: string, starts: number[], line: number, column: number): number | null {
   if (line < 1 || line > starts.length || column < 1) return null;
   const at = starts[line - 1] + column - 1;
   const end = starts[line] ?? text.length;
   return at < end ? at : null;
-}
-
-/** The line and column of a place in a text, as a stamp writes them. */
-function placeOf(text: string, at: number): { line: number; column: number } {
-  const starts = lineStarts(text);
-  const line = lineAt(starts, at);
-  return { line: line + 1, column: at - starts[line] + 1 };
 }

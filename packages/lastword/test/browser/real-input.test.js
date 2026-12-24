@@ -15,7 +15,7 @@ const source = 'src/App.tsx';
 const data = 'src/data.ts';
 const stat = 'src/components/Stat.tsx';
 const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/vite-demo/', import.meta.url))), [source, data, stat]);
-const { skip, api, edits, recorded, discardEdits, plan, lines, open, tidy, read } = demo;
+const { skip, api, edits, recorded, discardEdits, plan, lines, open, tidy, read, placeOf } = demo;
 const TIMEOUT = 60_000;
 const HEADING = 'Unlock the power of seamless invoicing';
 /** The words of the first card, which take three lines in its narrow column. */
@@ -765,14 +765,6 @@ test('a note is handed the heading near its element: its own, such as a section\
   }
 });
 
-/** Where a piece of a demo's file starts as it is now, written as the stamps write it: the file, then line and column from 1. */
-function placeOf(file, piece) {
-  const lines = read(file).split('\n');
-  const line = lines.findIndex((text) => text.includes(piece));
-  assert.notEqual(line, -1, `${piece} is in ${file}`);
-  return `${file}:${line + 1}:${lines[line].indexOf(piece) + 1}`;
-}
-
 test('a note pinned after a hot reload moved the lines of its element is sent with the places in the code as it now is, for the element and all around it', { skip, timeout: TIMEOUT }, async () => {
   const page = await open();
   try {
@@ -1269,7 +1261,7 @@ test('the words a text had are shown in place while a button is held, before it 
   }
 });
 
-/** What an agent did to a heading in a trial: a line above everything, and a badge inside the heading, which now takes three lines. */
+/** What Claude Code made of a note on a heading: a line above everything, and a badge inside the heading, which now takes three lines. */
 const BADGED = [
   { file: source, from: "import { Button } from './components/Button';", to: "// The features have a badge now.\nimport { Button } from './components/Button';" },
   { file: source, from: '        <h2>Everything you need to succeed</h2>', to: '        <h2>\n          Everything you need to succeed <span className="badge">New</span>\n        </h2>' },

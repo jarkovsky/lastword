@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, noteField, switchOn, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, markerDot, noteField, switchOn, ui, until } from './support.js';
 
 /**
  * A version of a card that a server component renders, tried in the code on the Next.js demo, with a real mouse and
@@ -54,19 +54,6 @@ async function tryFirst(page) {
   assert.match(read(card), /color: "crimson"/);
   await until(async () => (await head(page)).includes('Version 1 is in the code now'), 'the card to say so');
 }
-
-/** The dot the note's marker carries while a version is in the code, as painted, with the tone's ink; null without one. */
-const markerDot = (page) =>
-  ui(page, '.marker[title^="A note"]').evaluate((marker) => {
-    const dot = marker.querySelector('.in-code');
-    if (!dot) return null;
-    const probe = document.createElement('i');
-    probe.style.color = 'var(--ink)';
-    marker.getRootNode().append(probe);
-    const ink = getComputedStyle(probe).color;
-    probe.remove();
-    return { color: getComputedStyle(dot).backgroundColor, ink, open: marker.classList.contains('open') };
-  });
 
 test('a version of a card a server component renders is tried in the code, the server sends it, and the original comes back when another is looked at', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply', delay: 300, versions: VERSIONS });

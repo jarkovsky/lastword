@@ -3,7 +3,7 @@ import { statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, noteField, pictures, point, switchOn, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, markerDot, noteField, pictures, point, switchOn, ui, until } from './support.js';
 
 /**
  * Versions of an element that are tried in the code itself, on the Vite demo with a real mouse and keyboard. The dev
@@ -86,31 +86,6 @@ const liveMark = (page) =>
       on: tab.classList.contains('on'),
       dot: getComputedStyle(tab, '::after').backgroundColor,
       line: getComputedStyle(root.querySelector('.item .meta .live'), '::before').backgroundColor,
-      ink: paint('var(--ink)'),
-      inkText: paint('var(--ink-text)'),
-    };
-  });
-/**
- * The dot the note's marker carries while a version of the note is in the code, as the browser paints it, with the
- * ink and the ink's text of the tone the editor is in; null when it carries none.
- */
-const markerDot = (page) =>
-  ui(page, '.marker[title^="A note"]').evaluate((marker) => {
-    const dot = marker.querySelector('.in-code');
-    if (!dot) return null;
-    const root = marker.getRootNode();
-    const paint = (value) => {
-      const probe = document.createElement('i');
-      probe.style.color = value;
-      root.append(probe);
-      const color = getComputedStyle(probe).color;
-      probe.remove();
-      return color;
-    };
-    return {
-      color: getComputedStyle(dot).backgroundColor,
-      size: [dot.offsetWidth, dot.offsetHeight],
-      open: marker.classList.contains('open'),
       ink: paint('var(--ink)'),
       inkText: paint('var(--ink-text)'),
     };

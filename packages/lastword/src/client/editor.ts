@@ -1131,7 +1131,8 @@ class Editor {
       answers.set(id, box);
       // The box grows as a clip is recorded into it, as that clip's pictures come, and as what is typed takes more
       // lines. Each time, the card is scrolled so that the box and the buttons under it are in view, wherever the list
-      // was: a card that already holds a clip of the note is taller than it shows. How tall it was first is no reason.
+      // was: a card that already holds a clip of the note is taller than it shows. Its first height, when it is made,
+      // scrolls nothing.
       let tall = 0;
       new ResizeObserver(() => {
         const height = box.offsetHeight;
@@ -1182,6 +1183,8 @@ class Editor {
     let shown: string | null = null;
     /** Watches what the list of the card holds, from one drawing to the next (`keepEnd`). */
     let growth: ResizeObserver | null = null;
+    /** Whether a list is scrolled to its end, were it `height` tall. */
+    const atEndOf = (list: Element, height = list.scrollHeight): boolean => height - list.scrollTop - list.clientHeight < 8;
     /**
      * A list that is read at its end stays there as what it holds grows after it was drawn: the pictures of a clip
      * come a moment later, and push the box to answer in and its buttons down, out of sight.
@@ -1191,8 +1194,8 @@ class Editor {
       // A scroll is judged by how tall the list was when it was last looked at: the browser tells of one a frame
       // later, and what the list holds may have grown again in that frame, which would make the end look left.
       let height = list.scrollHeight;
-      let atEnd = height - list.scrollTop - list.clientHeight < 8;
-      list.addEventListener('scroll', () => (atEnd = height - list.scrollTop - list.clientHeight < 8), { passive: true });
+      let atEnd = atEndOf(list, height);
+      list.addEventListener('scroll', () => (atEnd = atEndOf(list, height)), { passive: true });
       growth = new ResizeObserver(() => {
         if (atEnd && list.isConnected) list.scrollTop = list.scrollHeight;
         height = list.scrollHeight;
@@ -1208,7 +1211,7 @@ class Editor {
       shown = markup;
       const list = this.popover.querySelector('.items');
       const top = list?.scrollTop ?? 0;
-      const atEnd = !!list && list.scrollHeight - list.scrollTop - list.clientHeight < 8;
+      const atEnd = !!list && atEndOf(list);
       const typing = this.popPin.root.activeElement;
       this.popover.replaceChildren(...parts);
       for (const slot of this.popover.querySelectorAll<HTMLElement>('[data-answer]')) {

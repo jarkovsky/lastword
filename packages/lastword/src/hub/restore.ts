@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import type { FileChange } from './carry.js';
 import { secretLike } from './secrets.js';
 
 /**
@@ -65,7 +66,7 @@ export interface Call {
 
 /** What is written: each file from the state it must be in now to the one it is to be in. */
 export interface Plan {
-  changes: { file: string; from: string | null; to: string | null }[];
+  changes: FileChange[];
   /** Folders to make before the files, outermost first. */
   make: string[];
   /** Folders to take away after the files, when nothing is left in them, innermost first. */
@@ -125,7 +126,7 @@ export function notComplete(turn: Wrote): string | undefined {
 
 /**
  * A record that holds no file that may hold secrets: the record itself, or, when it names one, one that is not
- * complete and holds nothing. `recordTurn` never makes such a record; one that an earlier version of Last Word kept
+ * complete and holds nothing. `recordTurn` never makes such a record; one that an earlier release of Last Word kept
  * is let go of this way when it is read.
  */
 export function noSecrets(turn: Wrote): Wrote {
@@ -155,7 +156,7 @@ export class Census {
     /** Whether every file in the folders looked in was seen. */
     private readonly whole: boolean,
     /** Folders whose entries changed while the census was taken. */
-    private readonly unsettled: Set<string> = new Set(),
+    private readonly unsettled: Set<string>,
   ) {}
 
   /** Takes a census at once: nothing else is done meanwhile. */
@@ -187,7 +188,7 @@ export class Census {
     try {
       real = await realpath(root);
     } catch {
-      return new Census(root, new Map(), new Set(['']), false);
+      return new Census(root, new Map(), new Set(['']), false, new Set());
     }
     const at = placeIn(real);
     const listedAt = new Map<string, Stamp | null>();
@@ -545,7 +546,7 @@ export function writePlan(rootGiven: string, { changes: all, make, clear }: Plan
   } catch (error) {
     return { ok: false, why: notWritten('.', error) };
   }
-  const at = (file: string): string => join(root, ...file.split('/'));
+  const at = placeIn(root);
   // A write that was cut short is undone before anything else is written.
   recover(root);
   if (exists(journalOf(root))) return { ok: false, why: CUT_SHORT };

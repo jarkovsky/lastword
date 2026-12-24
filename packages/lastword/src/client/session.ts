@@ -541,7 +541,7 @@ export class Session {
       // An agent's change may have given it other words. Among as many elements as there were, it is the one in the same
       // place: among those of its kind in its file, when the others read as they did, or else among those written at
       // its place in the code, the cards of one list.
-      const placed = among ? this.placed(edit.target) : null;
+      const placed = this.placed(edit.target);
       if (placed) return placed;
       const was = this.lookOf(edit);
       return was && was.of === elements.length && was.index !== undefined ? (elements[was.index] ?? null) : null;

@@ -170,7 +170,8 @@ export class HubClient {
    * A browser cannot give an event stream a header, and the token never goes into an address, so the stream is
    * opened with a ticket, which serves once. The browser would open a stream that dropped again by itself, at the
    * same address and so with a ticket that is spent: here it is closed instead, and opened anew with a new ticket,
-   * a little later each time the hub is still away. One stream at a time, and one attempt.
+   * a little later each time the hub is still away. Only one stream is open at a time, and only one ticket is asked
+   * for at a time.
    */
   subscribe(onState: (state: HubState) => void, onDown: () => void, tab = '', page = ''): () => void {
     let source: EventSource | null = null;

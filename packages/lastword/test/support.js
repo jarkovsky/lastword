@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -41,6 +41,23 @@ export function talkTo(hub) {
       body: body === undefined ? undefined : JSON.stringify(body),
     }).then((response) => response.json());
 }
+
+export const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Asks `check` again and again until it gives something, and gives that; fails the test when `ms` go by first. */
+export async function until(check, what, ms = 8000) {
+  for (const end = Date.now() + ms; Date.now() < end; await pause(40)) {
+    const found = await check();
+    if (found) return found;
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+/** The runs of the stand-in for Claude Code (`fixtures/fake-claude.mjs`), as it logs them in `log`, oldest first. */
+export const runsIn = (log) => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+
+/** The work a run was handed: the JSON at the end of its prompt. */
+export const workOf = (run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1));
 
 /**
  * Opens a page's stream of a hub's state, as an open tab does: with a ticket it asks for with the token in a header,

@@ -36,7 +36,13 @@ interface Counter {
 /** Elements on which the browser draws no `::before` or `::after`. */
 const REPLACED = new Set(['img', 'input', 'select', 'textarea', 'video', 'audio', 'iframe', 'canvas', 'object', 'embed', 'br', 'wbr']);
 
-const SVG = 'http://www.w3.org/2000/svg';
+export const SVG = 'http://www.w3.org/2000/svg';
+
+/** Whether a `::before` or `::after`, by its computed style, draws nothing. */
+export function drawsNothing(style: CSSStyleDeclaration): boolean {
+  const content = style.getPropertyValue('content');
+  return !content || content === 'none' || content === 'normal' || style.getPropertyValue('display') === 'none';
+}
 
 /** The browser's own symbols for the counter styles a page cannot define again. */
 const SYMBOLS: Record<string, string> = { disc: '•', circle: '◦', square: '▪', none: '' };
@@ -255,7 +261,7 @@ export class CounterBook {
     let previous = this.pseudo(element, '::before', own, null, inside, inRoot);
     for (const child of element.children) {
       previous = this.visit(child, own, previous, inside, inRoot || child === this.root) ?? previous;
-      if (this.done) return own;
+      if (this.done || this.lost) return own;
     }
     this.pseudo(element, '::after', own, previous, inside, inRoot);
     if (element === this.root) this.done = true;
@@ -264,8 +270,8 @@ export class CounterBook {
 
   private pseudo(element: Element, which: Which, parent: Counter[], sibling: Counter[] | null, inContents: boolean, inRoot: boolean): Counter[] | null {
     const style = getComputedStyle(element, which);
+    if (drawsNothing(style)) return null;
     const content = style.getPropertyValue('content');
-    if (!content || content === 'none' || content === 'normal' || style.getPropertyValue('display') === 'none') return null;
     if (REPLACED.has(element.localName)) {
       this.doubt(style);
       return null;

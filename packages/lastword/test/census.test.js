@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, lstatSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, lstatSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Census, planBack, recordTurn } from '../dist/hub/restore.js';
 import { startHub } from '../dist/hub/server.js';
-import { folder, writeFiles } from './support.js';
+import { folder, pause, runsIn, talkTo, until, workOf, writeFiles } from './support.js';
 
 /**
  * The census the hub takes of a project before a run of its own agent on a note, so that it can put back what the
@@ -156,23 +156,9 @@ let root;
 let log;
 let planFile;
 
-const call = (method, path, body, at = hub) =>
-  fetch(`http://127.0.0.1:${at.port}${path}`, {
-    method,
-    headers: { 'x-lastword-token': at.token, 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  }).then((response) => response.json());
-const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const call = (method, path, body) => talkTo(hub)(method, path, body);
 const state = () => call('GET', '/api/state');
-const until = async (check, what, ms = 8000) => {
-  for (const end = Date.now() + ms; Date.now() < end; await pause(20)) {
-    const found = await check();
-    if (found) return found;
-  }
-  assert.fail(`timed out waiting for ${what}`);
-};
-const runs = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
-const workOf = (run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1));
+const runs = () => runsIn(log);
 const plan = (value) => writeFileSync(planFile, JSON.stringify(value));
 const editOf = async (id) => (await state()).edits.find((edit) => edit.id === id);
 const settled = (id) =>

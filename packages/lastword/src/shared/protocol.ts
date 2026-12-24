@@ -48,6 +48,9 @@ export const PAGE_TAG = 'page';
 /** Whether a note is a message about the page, pinned to nothing. */
 export const aboutPage = (edit: Pick<Edit, 'target'>): boolean => edit.target.tag === PAGE_TAG;
 
+/** What a note asks for, in words: the last request in its thread that said something, or else the note itself. */
+export const lastAsked = (edit: Edit): string => edit.thread?.findLast((turn) => turn.by === 'person' && turn.text)?.text ?? edit.note ?? '';
+
 /**
  * Where an edit stands. The hub moves it from one to the next: `Store` in `hub/store.ts` says how.
  * - `pending`: made on the page, not sent.

@@ -95,7 +95,7 @@ export class Trial {
    * `page` say which page tries it: the trial ends when that page is gone. Returns the note, which says what came of
    * it, or null when its versions are not to compare.
    */
-  tryVersion(id: string, number: number, tab = '', page = ''): Edit | null {
+  tryVersion(id: string, number: number, tab: string, page: string): Edit | null {
     const edit = this.store.edits.get(id);
     // Versions that are still made, or a version stuck in the code, are not tried.
     if (!edit || !inRound(edit) || edit.status !== 'landed') return null;

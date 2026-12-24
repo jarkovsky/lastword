@@ -30,6 +30,7 @@ import {
   type Version,
   type Versions,
   inRound,
+  lastAsked,
   newRound,
   notOffered,
   versionsToAsk,
@@ -376,7 +377,7 @@ export class Store extends EventEmitter {
 
   /** Keeps how a note's element looked when the note was sent. False when there is no such note, or it is no picture. */
   saveLook(id: string, look: Look): boolean {
-    return this.edits.get(id)?.kind === 'note' && this.looks.writeLook(this.looks.lookFile(id), look);
+    return this.edits.get(id)?.kind === 'note' && this.looks.write(id, 0, look);
   }
 
   /** The picture of a note's element: how it looked when the note was sent, or how `version` of it looked. */
@@ -579,7 +580,7 @@ export class Store extends EventEmitter {
    * and a turn that cannot be kept whole says why: from then on the note's record is not written from.
    */
   addWrote(ids: string[], turn: Wrote): void {
-    // Whose ever it was, a turn known whole moves the elements notes are pinned to.
+    // Whichever note it was for, a turn known whole moves the elements of every note pinned in its files.
     if (turn.incomplete === undefined) this.carryPlaces(turn.files.map(({ file, before, after }) => ({ file, from: before, to: after })));
     const kept = ids.length > 1 && (turn.files.length || turn.incomplete) ? incomplete(SHARED) : turn;
     for (const id of ids) {
@@ -808,7 +809,7 @@ export class Store extends EventEmitter {
     const edit = this.edits.get(id);
     if (!edit || !inRound(edit) || edit.status !== 'working' || edit.versions.waiting !== number) return false;
     const how: Version['seen'] = seen.look ? 'shown' : seen.same ? 'same' : 'unseen';
-    if (seen.look && !this.looks.writeLook(this.looks.lookFile(id, number), seen.look)) return false;
+    if (seen.look && !this.looks.write(id, number, seen.look)) return false;
     this.pictured(edit, how);
     return true;
   }
@@ -826,7 +827,6 @@ export class Store extends EventEmitter {
     this.changed();
   }
 
-
   /**
    * Writes a plan into the code, and has the store look at the code afresh after it. `did` says what the write is
    * for a note, for the agents that saw the code before it (`selfWrites`).
@@ -837,7 +837,7 @@ export class Store extends EventEmitter {
     if (done.ok) {
       this.index.refresh(true);
       this.carryPlaces(plan.changes);
-      const note = (edit.thread?.findLast((turn) => turn.by === 'person' && turn.text)?.text ?? edit.note ?? '').slice(0, MAX_SELF_NOTE);
+      const note = lastAsked(edit).slice(0, MAX_SELF_NOTE);
       for (const file of done.files) this.selfWrites.push({ number: ++this.selfWritten, file, did, note });
       this.selfWrites = this.selfWrites.slice(-MAX_SELF_WRITES);
     }
@@ -845,7 +845,7 @@ export class Store extends EventEmitter {
   }
 
   /** Puts version `number` of a note in the code for the person to try, or takes it out again with 0 (`Trial.tryVersion`). */
-  tryVersion(id: string, number: number, tab = '', page = ''): Edit | null {
+  tryVersion(id: string, number: number, tab: string, page: string): Edit | null {
     return this.trial.tryVersion(id, number, tab, page);
   }
 
@@ -1166,7 +1166,8 @@ export class Store extends EventEmitter {
 
   /** Whether an agent still has an edit in hand, and is at work on it: the person may have taken it back since. */
   holds(agent: string, id: string): boolean {
-    return this.taken.get(id) === agent && this.edits.get(id)?.status === 'working';
+    const edit = this.edits.get(id);
+    return !!edit && this.leftBy(agent, edit);
   }
 
   /** Puts back what an agent took and will not finish, without the agent itself having left. */
@@ -1561,7 +1562,6 @@ export class Store extends EventEmitter {
     }
   }
 }
-
 
 /** How the files of `listOf` are said to be as before: one file as it was, several as they were. */
 const asWas = (files: string[]): string => (files.length === 1 ? 'it was' : 'they were');

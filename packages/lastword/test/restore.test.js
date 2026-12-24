@@ -822,7 +822,7 @@ test('a run that changed a file that may hold secrets is not kept, such a file i
     assert.equal(census.before('.env'), undefined);
     assert.equal(census.before('.env.example').toString(), EXAMPLE);
   }
-  // Never written, whatever a record says, as one that an earlier version of Last Word kept might: nothing is noted
+  // Never written, whatever a record says, as one that an earlier release of Last Word kept might: nothing is noted
   // in .lastword, nothing is put beside it, nothing changes.
   const now = text(root, '.env');
   const written = writePlan(root, { changes: [{ file: 'src/Card.tsx', from: text(root, 'src/Card.tsx'), to: files['src/Card.tsx'] }, { file: '.env', from: now, to: ENV }], make: [], clear: [] });
@@ -831,7 +831,7 @@ test('a run that changed a file that may hold secrets is not kept, such a file i
   assert.equal(text(root, '.env'), now);
   assert.match(text(root, 'src/Card.tsx'), /card light/);
   assert.deepEqual(readdirSync(root).sort(), ['.env', '.env.example', 'src']);
-  // A record that holds one, as an earlier version kept it, holds nothing once it is read.
+  // A record that holds one, as an earlier release kept it, holds nothing once it is read.
   assert.deepEqual(noSecrets({ files: [{ file: 'src/a.tsx', before: 'a\n', after: 'b\n' }, { file: 'config/.env.local', before: ENV, after: ENV }] }), {
     files: [],
     incomplete: 'the record is not complete: a file that may hold secrets is not kept: config/.env.local',

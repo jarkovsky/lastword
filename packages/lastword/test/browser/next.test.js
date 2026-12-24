@@ -16,7 +16,7 @@ const home = 'app/page.tsx';
 const changelog = 'app/changelog/page.mdx';
 const card = 'components/PlanCard.tsx';
 const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/next-demo/', import.meta.url))), [home, changelog, card]);
-const { skip, edits, recorded, plan, open, tidy, read } = demo;
+const { skip, edits, recorded, plan, open, tidy, read, placeOf } = demo;
 const TIMEOUT = 120_000;
 const HEADING = 'Revolutionize the way you get paid';
 
@@ -175,14 +175,6 @@ test('a note on one of several cards a server component renders keeps its place 
     await tidy(page);
   }
 });
-
-/** Where a piece of a demo's file starts as it is now, written as the stamps write it: the file, then line and column from 1. */
-function placeOf(file, piece) {
-  const lines = read(file).split('\n');
-  const line = lines.findIndex((text) => text.includes(piece));
-  assert.notEqual(line, -1, `${piece} is in ${file}`);
-  return `${file}:${line + 1}:${lines[line].indexOf(piece) + 1}`;
-}
 
 test('a note pinned after a hot reload moved the lines around a server component is sent with the places in the code as it now is', { skip, timeout: TIMEOUT }, async () => {
   const page = await open();

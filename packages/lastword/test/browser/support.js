@@ -461,6 +461,32 @@ export const markers = (page) =>
 export const markerOn = async (page, tag) => (await markers(page)).find((marker) => marker.on === tag);
 
 /**
+ * The dot the note's marker carries while a version of the note is in the code, as the browser paints it, with the
+ * ink and the ink's text of the tone the editor is in; null when it carries none.
+ */
+export const markerDot = (page) =>
+  ui(page, '.marker[title^="A note"]').evaluate((marker) => {
+    const dot = marker.querySelector('.in-code');
+    if (!dot) return null;
+    const root = marker.getRootNode();
+    const paint = (value) => {
+      const probe = document.createElement('i');
+      probe.style.color = value;
+      root.append(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    };
+    return {
+      color: getComputedStyle(dot).backgroundColor,
+      size: [dot.offsetWidth, dot.offsetHeight],
+      open: marker.classList.contains('open'),
+      ink: paint('var(--ink)'),
+      inkText: paint('var(--ink-text)'),
+    };
+  });
+
+/**
  * How wide each picture of the strip of a clip in a box or card is, once every one has loaded. An image that is there
  * and shows nothing, as one whose address did not load, is not a picture: it is waited for, and named if it stays so.
  */
@@ -626,6 +652,14 @@ export class Demo {
 
   /** A file of the demo as it is now. */
   read = (file) => readFileSync(join(this.root, file), 'utf8');
+
+  /** Where a piece of a demo's file starts as it is now, written as the stamps write it: the file, then line and column from 1. */
+  placeOf = (file, piece) => {
+    const lines = this.read(file).split('\n');
+    const line = lines.findIndex((text) => text.includes(piece));
+    assert.notEqual(line, -1, `${piece} is in ${file}`);
+    return `${file}:${line + 1}:${lines[line].indexOf(piece) + 1}`;
+  };
 
   /**
    * Stops the demo's hub while its dev server runs on: with SIGTERM, as when the dev server goes down and the hub

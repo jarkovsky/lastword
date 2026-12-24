@@ -37,8 +37,9 @@ export class Looks {
     return /^[\w-]{1,80}$/.test(id) ? join(this.looks, version ? `${id}.${version}.json` : `${id}.json`) : null;
   }
 
-  /** Keeps a picture at `file`. False when it is no picture, or it cannot be written. */
-  writeLook(file: string | null, look: Look): boolean {
+  /** Keeps the picture of a note's element, or of `version` of it. False when it is no picture, or it cannot be written. */
+  write(id: string, version: number, look: Look): boolean {
+    const file = this.lookFile(id, version);
     if (!file || typeof look?.html !== 'string' || typeof look.mark !== 'string' || !(look.width > 0) || !(look.height > 0)) return false;
     try {
       mkdirSync(this.looks, { recursive: true });
