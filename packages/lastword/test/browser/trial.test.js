@@ -30,6 +30,12 @@ const holds = {
   2: (code) => code.includes("background: '#fef3c7'"),
   3: (code) => code.includes('get paid on time'),
 };
+/** Whether the real element shows each version (`real`). */
+const shows = {
+  1: (now) => now.columns === 2,
+  2: (now) => now.band === BAND,
+  3: (now) => now.heading === 'Everything you need to get paid on time',
+};
 
 before(() => demo.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort']));
 after(() => demo.stop());
@@ -125,12 +131,17 @@ async function ready(page, count) {
   await until(async () => !(await tab(page, String(count)).isDisabled()), 'the versions to be there to look at');
 }
 
-/** Flips to version `number` with the mouse and has it put in the code, then waits until the page shows it. */
+/**
+ * Flips to version `number` with the mouse and has it put in the code, then waits until the page shows it. The dev
+ * server hears of a file a moment after it was written, and a page loaded again before then can keep the code as it
+ * was: the update the dev server sends when it hears goes to a page that has not got as far as taking it.
+ */
 async function tryIt(page, number) {
   await click(page, tab(page, String(number)));
   await click(page, cardButton(page, 'Try it'));
   await until(() => holds[number](read(source)), `version ${number} to be in the code`);
   await until(async () => (await head(page)).includes(`Version ${number} is in the code now`), 'the card to say so');
+  await until(async () => shows[number](await real(page)), `the page to show version ${number}`);
 }
 
 test('versions are built and taken out by the dev server one by one, flipped as pictures with nothing written, tried in the code, and the one tried is kept as it is', { skip, timeout: TIMEOUT }, async () => {

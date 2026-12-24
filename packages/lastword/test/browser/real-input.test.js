@@ -13,7 +13,8 @@ import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDow
 
 const source = 'src/App.tsx';
 const data = 'src/data.ts';
-const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/vite-demo/', import.meta.url))), [source, data]);
+const stat = 'src/components/Stat.tsx';
+const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/vite-demo/', import.meta.url))), [source, data, stat]);
 const { skip, api, edits, recorded, discardEdits, plan, lines, open, tidy, read } = demo;
 const TIMEOUT = 60_000;
 const HEADING = 'Unlock the power of seamless invoicing';
@@ -788,6 +789,44 @@ test('a note pinned after a hot reload moved the lines of its element is sent wi
       placeOf(source, '<Card '),
       placeOf(source, '<div className="grid">'),
       moved,
+      placeOf(source, '<main>'),
+      placeOf('src/main.tsx', '<App />'),
+    ]);
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a note pinned after two renders, the second of which left its element alone, is sent with the places in the code as it now is', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    const section = '<section className="features" id="features">';
+    const moveSection = async (comment) => {
+      writeFileSync(join(demo.root, source), read(source).replace(`      ${section}`, `      {/* ${comment} */}\n      ${section}`));
+      const moved = placeOf(source, section);
+      await until(async () => (await page.locator('section.features').getAttribute('data-lw')) === moved, 'the page to take the moved lines');
+    };
+    await moveSection('What it does');
+    await pinNote(page, page.locator('.card h3').first(), 'Bolder');
+    await recorded();
+    // Hidden, the editor reads nothing of the page. React renders the cards again, into the other fiber of each, and
+    // then renders the stats alone: its root is back on the fiber it had when the first note was pinned, while the
+    // cards are on the fibers of the render before.
+    await page.keyboard.press('Alt+KeyL');
+    await ui(page, '.launcher').waitFor();
+    await moveSection('All it does');
+    writeFileSync(join(demo.root, stat), `// The figures of the dashboard.\n${read(stat)}`);
+    await until(async () => (await page.locator('.stat').first().getAttribute('data-lw')) === placeOf(stat, '<div className="stat">'), 'the page to take the moved lines of the stats');
+    await click(page, ui(page, '.launcher'));
+    await ui(page, '.rail').waitFor();
+    await pinNote(page, page.locator('.card h3').nth(1), 'Larger');
+    const note = (await recorded(2)).find((edit) => edit.note === 'Larger');
+    assert.deepEqual([note.target.parent, ...note.target.callers], [
+      placeOf('src/components/Card.tsx', '<h3>'),
+      placeOf('src/components/Card.tsx', '<article'),
+      placeOf(source, '<Card '),
+      placeOf(source, '<div className="grid">'),
+      placeOf(source, section),
       placeOf(source, '<main>'),
       placeOf('src/main.tsx', '<App />'),
     ]);

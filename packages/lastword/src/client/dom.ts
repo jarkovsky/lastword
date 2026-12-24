@@ -99,8 +99,9 @@ interface FiberRoot {
 }
 
 /**
- * The elements of one React root, each with the fiber that is on the page now, and the root they were read from.
- * They stand while the root points to the tree they were read from (`currentFiber`).
+ * The elements of one React root, each with the fiber that is on the page now, and the root and tree they were read
+ * from. They stand until the end of the task they were read in, while the root still points to that tree
+ * (`currentFiber`).
  */
 let drawn: { root: FiberRoot; tree: Fiber; fibers: Map<Element, Fiber> } | null = null;
 
@@ -114,11 +115,13 @@ let drawn: { root: FiberRoot; tree: Fiber; fibers: Map<Element, Fiber> } | null 
  * to its tree as it is now. From there up, each fiber leads to one with the props on the page: React points
  * a fiber up again whenever it renders into it, and renders into it whenever the props above it change.
  *
- * The tree is read once and kept until the root points to another one. React does that each time it puts a
- * render on the page, small or large, and changes nothing in the tree on the page before then: it renders
- * into the other fibers. So what was read stands exactly as long as the root still points to it. Looking
- * that up needs no search for the root, which would take longer than the lookup itself for each of the
- * thousands of elements a page asks about in one go.
+ * The tree is read once in a task and kept to the end of it, unless the root points to another tree before
+ * then. React puts a render on the page between one task and the next, and changes nothing in the tree on the
+ * page until it does: it renders into the other fibers. Looking that up needs no search for the root, which
+ * would take longer than the lookup itself for each of the thousands of elements a page asks about in one go.
+ * It is not kept for a later task: the root has two fibers too and points to them by turns, so two renders
+ * later it points to the very fiber it did, while the elements a render left alone are on the fibers of the
+ * render between.
  */
 function currentFiber(element: Element): Fiber | null {
   const fiber = fiberOf(element);
@@ -140,6 +143,7 @@ function currentFiber(element: Element): Fiber | null {
       if (next.stateNode instanceof Element) fibers.set(next.stateNode, next);
       for (let child = next.child; child; child = child.sibling) stack.push(child);
     }
+    if (!drawn) queueMicrotask(() => (drawn = null));
     drawn = { root, tree: current, fibers };
   }
   return drawn.fibers.get(element) ?? fiber;
