@@ -95,3 +95,9 @@ export function onEnter(field: HTMLElement, act: (event: KeyboardEvent) => void)
     act(event);
   });
 }
+
+/** A button that says more about what it does when the pointer rests on it. */
+export function titled(made: HTMLButtonElement, title: string): HTMLButtonElement {
+  made.title = title;
+  return made;
+}

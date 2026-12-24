@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startHub } from '../dist/hub/server.js';
-import { TRIAL_GONE_MS } from '../dist/hub/store.js';
+import { TRIAL_GONE_MS } from '../dist/hub/trial.js';
 import { CLIP_FRAMES } from '../dist/shared/protocol.js';
 import { describeEdit, workMessage } from '../dist/mcp/describe.js';
 import { tryWhy } from '../dist/shared/why.js';

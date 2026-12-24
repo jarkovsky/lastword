@@ -1,6 +1,6 @@
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CLIPS_DIR, CLIP_FILM_BYTES, CLIP_FRAMES, CLIP_SECONDS, type Clip, type ElementAt, MOTION_LIMITS, type Motion, type Movement, cutText } from '../shared/protocol.js';
+import { CLIPS_DIR, CLIP_FILM_BYTES, CLIP_FRAMES, CLIP_SECONDS, type Clip, type Edit, type ElementAt, MOTION_LIMITS, type Motion, type Movement, cutText } from '../shared/protocol.js';
 
 /**
  * The clips a person recorded for notes, kept in the project's `.lastword/clips`, one folder for each note and in
@@ -9,6 +9,7 @@ import { CLIPS_DIR, CLIP_FILM_BYTES, CLIP_FRAMES, CLIP_SECONDS, type Clip, type 
  * itself. Nothing of what a page sends is used as a name. The film is for the person: it is written only once it
  * is known to be a WebM video within `CLIP_FILM_BYTES`, served only as a video, and no agent is handed its name.
  * What moved, which comes as numbers and words, is cut down to the limits a clip has before it is kept.
+ * A note keeps its latest clips (`fewerClips`), and a clip no note holds is removed (`Clips.keep`).
  */
 
 /** How large one picture, and all the pictures of one clip, may be. A picture the page makes is far smaller. */
@@ -171,6 +172,30 @@ function imageType(bytes: Buffer): 'jpg' | 'png' | null {
 export function clipPicture(path: string): { note: string; clip: string; number: number } | null {
   const named = path.startsWith(CLIPS_DIR) ? NAMED.exec(path.slice(CLIPS_DIR.length)) : null;
   return named ? { note: named[1], clip: named[2], number: Number(named[4]) } : null;
+}
+
+/** How many clips of one note are kept: the latest. An older turn of its conversation is handed over without its pictures. */
+const MAX_CLIPS = 4;
+
+/** Every clip a note holds, with the one an answer took the place of. Clips held by none are removed by `Clips.keep`. */
+export function* heldClips(edits: Iterable<Edit>, answered: Iterable<{ clip?: Clip }>): Iterable<Clip> {
+  for (const edit of edits) {
+    if (edit.clip) yield edit.clip;
+    for (const turn of edit.thread ?? []) if (turn.clip) yield turn.clip;
+  }
+  for (const stood of answered) if (stood.clip) yield stood.clip;
+}
+
+/** Keeps a note's latest clips only: an older turn is handed over without its pictures. */
+export function fewerClips(edit: Edit): void {
+  const held = [...(edit.thread ?? []).filter((turn) => turn.clip), ...(edit.clip ? [edit] : [])];
+  for (const old of held.slice(0, Math.max(0, held.length - MAX_CLIPS))) old.clip = undefined;
+}
+
+/** Lets go of every clip of a note whose code is as it was before it: what was recorded shows what is gone. Removed by `Clips.keep`. */
+export function forgetClips(edit: Edit): void {
+  edit.clip = undefined;
+  for (const turn of edit.thread ?? []) turn.clip = undefined;
 }
 
 /** A file of a clip by its path from the project, a picture or the film, when the path is one the hub makes. */
