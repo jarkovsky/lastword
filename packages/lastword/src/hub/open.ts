@@ -2,6 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { basename, delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { OpenResult } from '../shared/protocol.js';
+import { ownEnvironment } from './environment.js';
 
 /**
  * Opens a place of the project's code in the person's code editor.
@@ -144,8 +145,8 @@ function start(choice: Choice, args: string[]): Promise<boolean> {
       // A command on Windows is often a .cmd file, which only a shell can run.
       if (windows && [choice.command, ...args].some((part) => /["%^&|<>!]/.test(part))) return settle(false);
       const child = windows
-        ? spawn(`"${choice.command}" ${args.map((arg) => `"${arg}"`).join(' ')}`, { shell: true, stdio: 'ignore', detached: true, windowsHide: true })
-        : spawn(choice.command, args, { stdio: 'ignore', detached: true });
+        ? spawn(`"${choice.command}" ${args.map((arg) => `"${arg}"`).join(' ')}`, { shell: true, stdio: 'ignore', detached: true, windowsHide: true, env: ownEnvironment() })
+        : spawn(choice.command, args, { stdio: 'ignore', detached: true, env: ownEnvironment() });
       child.once('error', () => settle(false));
       child.once('exit', (code) => settle(code === 0));
       // An editor that is still running after a moment has taken the file.

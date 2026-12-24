@@ -20,7 +20,8 @@ const HEADING = 'Everything you need to succeed';
 /** Three ways to show the features: in two columns, which is taller, on a warm band, and with another heading. */
 const VERSIONS = [
   { says: 'Cards in two columns', changes: [{ file: source, from: '<div className="grid">', to: `<div className="grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>` }] },
-  { says: 'A warm band behind it', changes: [{ file: source, from: '<section className="features" id="features">', to: `<section className="features" id="features" style={{ background: '#fef3c7' }}>` }] },
+  // Eight words, as the agent is asked for: more than one line of the card holds.
+  { says: 'Feature cards resting on a warm, yellowish background', changes: [{ file: source, from: '<section className="features" id="features">', to: `<section className="features" id="features" style={{ background: '#fef3c7' }}>` }] },
   { says: 'A heading that says more', changes: [{ file: source, from: `<h2>${HEADING}</h2>`, to: '<h2>Everything you need to get paid on time</h2>' }] },
 ];
 
@@ -74,13 +75,23 @@ const look = (page) =>
     };
     const shown = picture?.shadowRoot ?? picture;
     const head = card?.querySelector('.item .head');
+    // The agent's line for the version on show, and how many lines of the card its words take.
+    const line = card?.querySelector('.versions .says');
+    const lines = () => {
+      if (!line?.firstChild) return 0;
+      const range = document.createRange();
+      range.selectNodeContents(line);
+      return Math.round(range.getBoundingClientRect().height / parseFloat(getComputedStyle(line).lineHeight));
+    };
     return {
       card: box(card),
       marker: box(marker),
       dock: box(document.querySelector('last-word-root').shadowRoot.querySelector('.dock')),
       element: box(document.querySelector('section.features')),
       on: card?.querySelector('.versions .tab.on')?.textContent ?? null,
-      says: card?.querySelector('.versions .says')?.textContent ?? null,
+      says: line?.textContent ?? null,
+      saysWhole: !!line && line.scrollHeight <= line.clientHeight && line.scrollWidth <= line.clientWidth,
+      saysLines: lines(),
       gaveWay: !!head && getComputedStyle(head).visibility === 'hidden',
       tabsSeen: !!card?.querySelector('.versions .tabs') && getComputedStyle(card.querySelector('.versions .tabs')).visibility === 'visible',
       picture: box(picture),
@@ -171,7 +182,10 @@ test('versions of an element are made one after another and flipped through in p
     for (const one of seen) {
       assert.deepEqual(one.card, first.card);
       assert.deepEqual(one.marker, first.marker);
+      // Whole, on one line or two, the longer ones as well.
+      assert.equal(one.saysWhole, true, one.says);
     }
+    assert.deepEqual(seen.map((one) => one.saysLines), [1, 2, 1, 2, 1, 1]);
     // Each picture lies on the element's top left corner, and the page under it is not drawn.
     const live = await features.boundingBox();
     for (const one of seen.slice(0, 5)) {

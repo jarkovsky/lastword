@@ -94,8 +94,15 @@ function fiberOf(element: Element): Fiber | null {
   return reactKey<Fiber>(element, '__reactFiber$');
 }
 
-/** The elements of one React root, each with the fiber that is on the page now. Read once for all the lookups a script makes in a row. */
-let drawn: { root: Fiber; fibers: Map<Element, Fiber> } | null = null;
+interface FiberRoot {
+  current?: Fiber;
+}
+
+/**
+ * The elements of one React root, each with the fiber that is on the page now, and the root they were read from.
+ * They stand while the root points to the tree they were read from (`currentFiber`).
+ */
+let drawn: { root: FiberRoot; tree: Fiber; fibers: Map<Element, Fiber> } | null = null;
 
 /**
  * The fiber of an element that holds what is on the page now. React keeps two fibers for each element
@@ -106,26 +113,34 @@ let drawn: { root: Fiber; fibers: Map<Element, Fiber> } | null = null;
  * since both fibers may hold the very same ones. Which is on the page is known from the root, which points
  * to its tree as it is now. From there up, each fiber leads to one with the props on the page: React points
  * a fiber up again whenever it renders into it, and renders into it whenever the props above it change.
+ *
+ * The tree is read once and kept until the root points to another one. React does that each time it puts a
+ * render on the page, small or large, and changes nothing in the tree on the page before then: it renders
+ * into the other fibers. So what was read stands exactly as long as the root still points to it. Looking
+ * that up needs no search for the root, which would take longer than the lookup itself for each of the
+ * thousands of elements a page asks about in one go.
  */
 function currentFiber(element: Element): Fiber | null {
   const fiber = fiberOf(element);
   // A fiber that was never rendered into again has no other one.
   if (!fiber?.alternate) return fiber;
-  let root: Fiber | null = null;
-  for (let node: Node | null = element; node && !root; node = node.parentNode) root = reactKey<Fiber>(node, '__reactContainer$');
-  const current = (root?.stateNode as { current?: Fiber } | null | undefined)?.current;
-  if (!current) return fiber;
-  // React puts a new tree on the page between one task and the next, and the root then points to another
-  // fiber: the elements read in this task stand until the next one, or until the root has moved on.
-  if (drawn?.root !== current) {
+  if (drawn && drawn.root.current === drawn.tree) {
+    const known = drawn.fibers.get(element);
+    if (known) return known;
+  }
+  let container: Fiber | null = null;
+  for (let node: Node | null = element; node && !container; node = node.parentNode) container = reactKey<Fiber>(node, '__reactContainer$');
+  const root = container?.stateNode as FiberRoot | null | undefined;
+  const current = root?.current;
+  if (!root || !current) return fiber;
+  if (drawn?.root !== root || drawn.tree !== current) {
     const fibers = new Map<Element, Fiber>();
     const stack = [current];
     for (let next = stack.pop(); next; next = stack.pop()) {
       if (next.stateNode instanceof Element) fibers.set(next.stateNode, next);
       for (let child = next.child; child; child = child.sibling) stack.push(child);
     }
-    drawn = { root: current, fibers };
-    queueMicrotask(() => (drawn = null));
+    drawn = { root, tree: current, fibers };
   }
   return drawn.fibers.get(element) ?? fiber;
 }
@@ -244,24 +259,52 @@ export function textAt(x: number, y: number): { node: Text; offset: number } | n
 }
 
 const HEADINGS = 'h1,h2,h3,h4,h5,h6';
+/** What HTML counts as a section: the headings in one head what is in it, and nothing outside it. */
+const SECTIONS = 'section,article,aside,nav';
 /** A heading's rank: 1 for `h1`, which outranks every other. */
 const levelOf = (heading: Element): number => Number(heading.localName[1]);
+/**
+ * The headings of the page inside an element, in order, but for those of a section inside it, which head that
+ * section alone. No copy of the page's, and none of the editor's own.
+ */
+const headingsIn = (element: Element): Element[] =>
+  [...element.querySelectorAll(HEADINGS)].filter((heading) => {
+    const section = heading.parentElement?.closest(SECTIONS);
+    return !cloneOf(heading) && !inUi(heading) && (!section || section === element || !element.contains(section));
+  });
+
+/** An element's own heading: the first heading in it, when it outranks every other in it. A list of cards with a title each has none. */
+function ownHeading(element: Element): Element | null {
+  const [first, ...rest] = headingsIn(element);
+  return first && rest.every((other) => levelOf(other) > levelOf(first)) ? first : null;
+}
 
 /**
- * The heading an element sits under, which helps a reader place it: the nearest one before it that
- * outranks every heading inside it. A card with its own h3 is placed by the section's h2, not by the
- * h3 of the card before it. `read` gives a heading's words.
+ * The heading near an element, which helps a reader place it. It is the element's own heading, such as a
+ * section's; or else the nearest heading before it, within its section, that outranks every heading inside it: a
+ * list of cards with an h3 each is placed by the h2 of its section, not by the h3 of a card before it. A heading in
+ * another section heads that section alone, and a section whose own heading comes after the element still heads
+ * it. `read` gives a heading's words.
  */
 export function contextFor(element: Element, read: (heading: Element) => string): string {
-  const inside = [...(element.matches(HEADINGS) ? [element] : []), ...element.querySelectorAll(HEADINGS)];
+  const words = (heading: Element): string => normalize(read(heading)).slice(0, 120);
+  const own = ownHeading(element);
+  if (own) return words(own);
+  const inside = [...(element.matches(HEADINGS) ? [element] : []), ...headingsIn(element)];
   const limit = Math.min(7, ...inside.map(levelOf));
-  const fits = (heading: Element): boolean => levelOf(heading) < limit && !cloneOf(heading) && !inUi(heading);
+  const fits = (heading: Element | null): heading is Element => !!heading && levelOf(heading) < limit;
   for (let current: Element | null = element; current && current !== document.body; current = current.parentElement) {
+    // Every heading before the element in this section was looked at: the section's own may come after it.
+    if (current !== element && current.matches(SECTIONS)) {
+      const heading = ownHeading(current);
+      if (fits(heading)) return words(heading);
+    }
     for (let sibling = current.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
-      const candidates = [...sibling.querySelectorAll(HEADINGS)].reverse();
-      if (sibling.matches(HEADINGS)) candidates.push(sibling);
-      const heading = candidates.find(fits);
-      if (heading) return normalize(read(heading)).slice(0, 120);
+      if (sibling.matches(SECTIONS)) continue;
+      const candidates = headingsIn(sibling);
+      if (sibling.matches(HEADINGS) && !cloneOf(sibling) && !inUi(sibling)) candidates.push(sibling);
+      const heading = candidates.reverse().find(fits);
+      if (heading) return words(heading);
     }
   }
   return '';

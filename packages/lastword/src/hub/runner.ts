@@ -2,10 +2,11 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { noteOf, wordingsOf } from '../mcp/answers.js';
-import { describeEdit, describeVariation, threadSteps, versionSteps } from '../mcp/describe.js';
+import { describeEdit, describeSelfWrites, describeVariation, selfWriteSteps, threadSteps, versionSteps } from '../mcp/describe.js';
 import { runPrompt, wordingsPrompt } from '../mcp/guide.js';
-import { type Edit, type EditResult, type Made, type VariationRequest, aboutPage } from '../shared/protocol.js';
+import { type Edit, type EditResult, type Made, type SelfWrite, type VariationRequest, aboutPage } from '../shared/protocol.js';
 import { clipPicture } from './clips.js';
+import { ownEnvironment } from './environment.js';
 import { type Call, Census, recordTurn } from './restore.js';
 import { OWN_AGENT, type Store } from './store.js';
 
@@ -88,6 +89,8 @@ export class Runner {
    * before it and after it included. Only one is, so that no census is taken over another run's work.
    */
   private editing = false;
+  /** What Last Word changed in the code itself that was handed to a run which never began: told with the next one. */
+  private unsaid: SelfWrite[] = [];
   private wordings = new Set<ChildProcess>();
   private timer: NodeJS.Timeout | null = null;
   private session: { id: string; turns: number } | null = null;
@@ -120,7 +123,7 @@ export class Runner {
   private async look(): Promise<void> {
     const found = await new Promise<boolean>((done) => {
       try {
-        const child = spawn(this.command, ['--version'], { stdio: 'ignore' });
+        const child = spawn(this.command, ['--version'], { stdio: 'ignore', env: ownEnvironment() });
         child.once('error', () => done(false));
         child.once('exit', (code) => done(code === 0));
       } catch {
@@ -154,7 +157,10 @@ export class Runner {
     return [...(this.model ? ['--model', this.model] : []), ...(this.effort ? ['--effort', this.effort] : [])];
   }
 
-  /** Stops the run that is going, or keeps it from starting. What it had in hand waits on the page again, unsent. */
+  /**
+   * Stops the run that is going, or keeps it from starting. What it had in hand waits on the page again, unsent, but
+   * for a note it had changed the code for: that stands answered, with what the code holds (`Store.recallTaken`).
+   */
   stop(): void {
     if (!this.editing) return;
     this.stopping = true;
@@ -190,8 +196,8 @@ export class Runner {
     if (!this.ready() || this.store.externalTakes()) return;
     // Only what nobody has in hand yet: what this agent took before, it is still running.
     if (!this.editing) {
-      const { edits } = this.store.takeWork(OWN_AGENT, 'edits', Infinity, false);
-      if (edits.length) void this.runEdits(edits);
+      const { edits, lastWord } = this.store.takeWork(OWN_AGENT, 'edits', Infinity, false);
+      if (edits.length) void this.runEdits(edits, lastWord);
     }
     while (this.wordings.size < MAX_WORDINGS_AT_ONCE) {
       const [request] = this.store.takeWork(OWN_AGENT, 'variations', 1, false).variations;
@@ -202,7 +208,10 @@ export class Runner {
 
   // ---- Edits ----
 
-  private async runEdits(taken: Edit[]): Promise<void> {
+  /** `since` is what the dev server changed in the code itself since this agent's last turn. */
+  private async runEdits(taken: Edit[], since: SelfWrite[] = []): Promise<void> {
+    const lastWord = [...this.unsaid, ...since];
+    this.unsaid = [];
     const store = this.store;
     this.editing = true;
     store.setOwn({ running: true });
@@ -221,7 +230,9 @@ export class Runner {
       this.editing = false;
       // Nothing was run, so nothing was changed: what a turn of versions may have built, it did not.
       if (census && edits.length) store.addWrote(edits.map((edit) => edit.id), recordTurn(census, [], this.root));
-      const back = store.recallTaken(OWN_AGENT);
+      // The agent was not told what Last Word changed itself: it is told with its next run.
+      this.unsaid = lastWord;
+      const { back } = store.recallTaken(OWN_AGENT);
       store.log('stopped', edits.length ? (back ? 'Stopped before it began. What it had is waiting on the page again.' : 'Stopped before it began.') : 'What it had was taken back before it began.');
       store.setOwn({ running: false });
       this.schedule();
@@ -229,8 +240,9 @@ export class Runner {
     }
 
     const described = edits.map((edit) => describeEdit(edit, this.root, this.root, store.madeFor(edit.id)));
-    const work = JSON.stringify({ edits: described }, null, 1);
-    const steps = [...threadSteps(described), ...versionSteps(described)];
+    const changed = describeSelfWrites(lastWord, this.root, this.root);
+    const work = JSON.stringify({ ...(changed.length ? { lastWordChanged: changed } : {}), edits: described }, null, 1);
+    const steps = [...selfWriteSteps(changed), ...threadSteps(described), ...versionSteps(described)];
     const session = this.session && this.session.turns < MAX_TURNS ? this.session : null;
     let outcome = await this.claude(runPrompt(work, !!session, steps), session?.id);
     const calls = [...outcome.calls];
@@ -247,7 +259,8 @@ export class Runner {
     const ended = outcome.result !== null;
     const after = census && !ended ? await Census.gather(this.root) : undefined;
     this.editing = false;
-    if (census) store.addWrote(edits.map((edit) => edit.id), recordTurn(census, calls, this.root, ended, after));
+    const record = census ? recordTurn(census, calls, this.root, ended, after) : null;
+    if (record) store.addWrote(edits.map((edit) => edit.id), record);
     // What was replaced for a note is kept with it, however the run ended: the code holds it either way.
     // The store keeps it for notes only. A run tells nothing about which of several edits a replacement
     // was for, so each note is told that.
@@ -271,8 +284,14 @@ export class Runner {
     const given = Array.isArray(answer?.results) ? (answer.results as Record<string, unknown>[]) : null;
 
     if (stopped && !given) {
-      const back = store.recallTaken(OWN_AGENT);
-      store.log('stopped', back ? 'Stopped. What it had not finished is waiting on the page again.' : 'Stopped.');
+      // What the code holds of the run: the files of a whole record, or else every file a write was made to or begun on.
+      const wrote =
+        record && record.incomplete === undefined
+          ? record.files.map((one) => one.file)
+          : [...new Set([...made.map((one) => one.file), ...calls.filter((call) => call.done !== false && typeof call.input.file_path === 'string').map((call) => this.shown(String(call.input.file_path)))])];
+      const { back, kept } = store.recallTaken(OWN_AGENT, wrote);
+      const lines = [...(kept ? ['What it had changed is in the code, to resolve or reject.'] : []), ...(back ? ['What it had not finished is waiting on the page again.'] : [])];
+      store.log('stopped', ['Stopped.', ...lines].join(' '));
     } else if (given && outcome.result?.is_error !== true) {
       const results: EditResult[] = edits.map((edit) => {
         const said = given.find((item) => item?.id === edit.id);
@@ -311,7 +330,7 @@ export class Runner {
       const outcome: Outcome = { code: null, result: null, errors: '', began: false, missing: false, made: [], calls: [] };
       let child: ChildProcess;
       try {
-        child = spawn(this.command, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'] });
+        child = spawn(this.command, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'], env: ownEnvironment() });
       } catch {
         done({ ...outcome, missing: true });
         return;
@@ -451,7 +470,7 @@ export class Runner {
     const answer = await new Promise<{ options: string[]; failure?: string }>((done) => {
       let child: ChildProcess;
       try {
-        child = spawn(this.command, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'] });
+        child = spawn(this.command, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'], env: ownEnvironment() });
       } catch {
         done({ options: [], failure: 'Claude Code could not be started.' });
         return;

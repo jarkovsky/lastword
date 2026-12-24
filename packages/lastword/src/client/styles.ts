@@ -344,7 +344,9 @@ button.field:hover { border-color: var(--edge-on); }
 .versions .tab.not { text-decoration: line-through; }
 .versions .tab.busy { animation: pulse 1.2s ease-in-out infinite; }
 .versions .hint { margin-left: auto; padding-right: 4px; font-size: 11.5px; color: var(--muted); }
-.versions .says { margin-top: 6px; padding: 0 4px; height: 18px; font-size: 12.5px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The agent's line for a version, asked for in a few words, is shown whole on up to two lines. Two are always kept,
+   so that a shorter line does not make the card shorter while the person flips. */
+.versions .says { margin-top: 6px; padding: 0 4px; height: 36px; font-size: 12.5px; line-height: 18px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 /* The tab of the version that is in the code now, to try: a dot of ink, the one accent. A tried version has not
    landed, and green is for what landed and for the agent that is there. On the tab on show, which is ink, the dot
    takes the ink's text. */

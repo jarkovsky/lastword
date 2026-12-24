@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { foldTypography } from '../core/markdown.js';
 import { ProjectIndex, linkedPackages, normalizeText } from '../core/project.js';
+import { type FileChange, carryStamps } from './carry.js';
 import { Clips, type Recorded } from './clips.js';
 import { Records, type VersionKept } from './records.js';
 import { NOT_THE_SOURCE, placeFor, writeDirect } from './direct.js';
@@ -22,6 +23,7 @@ import {
   type OwnAgent,
   PAGE_TAG,
   type Reported,
+  type SelfWrite,
   type VariationRequest,
   type Version,
   type Versions,
@@ -76,6 +78,7 @@ const UNSENT = {
   previous: undefined,
   confirmedBy: undefined,
   direct: undefined,
+  stopped: undefined,
   notWritten: undefined,
 } as const satisfies Partial<Edit>;
 
@@ -90,6 +93,9 @@ const isPageMessage = (edit: Edit): boolean => edit.kind === 'note' && edit.targ
 
 /** A note pinned to an element: a conversation the person can answer back, and whose changes they can turn down. */
 const isPinnedNote = (edit: Edit): boolean => edit.kind === 'note' && edit.target.tag !== PAGE_TAG;
+/** How many of Last Word's own changes to files are kept for the agents, and how much of what their note asked. */
+const MAX_SELF_WRITES = 40;
+const MAX_SELF_NOTE = 160;
 
 /**
  * Whether the code may hold one of a note's versions: one being built, one being tried, or one that could not be taken
@@ -116,6 +122,7 @@ interface Answered {
   confirmedBy: Edit['confirmedBy'];
   undo: boolean | undefined;
   direct: boolean | undefined;
+  stopped: boolean | undefined;
   /** The note's versions as they stood: an answer starts a new round, and a choice ends one. */
   versions: Versions | undefined;
   clip: Clip | undefined;
@@ -180,6 +187,14 @@ export class Store extends EventEmitter {
   private tabs = new Map<string, { open: number; page: string }>();
   /** How each note stood before the answer of the person's that an agent now has. */
   private answered = new Map<string, Answered>();
+  /**
+   * What Last Word changed in the code by itself, in order, numbered, for an agent that saw the code before: it may
+   * count on a change of its own that was put back since, or not know of a version that is in. The last few are kept.
+   */
+  private selfWrites: (SelfWrite & { number: number })[] = [];
+  private selfWritten = 0;
+  /** How many of Last Word's own changes there had been when each agent last took work. */
+  private writesSeen = new Map<string, number>();
   /** The agent the hub runs by itself, when it has one. */
   private own: OwnAgent | undefined;
   private activity: AgentActivity[] = [];
@@ -254,7 +269,7 @@ export class Store extends EventEmitter {
     }
     // A write into the code that a hub killed in its middle left half done is undone first.
     const undone = recover(root);
-    if (undone.length) this.log('done', `A write into the code was cut short when the dev server stopped: ${listOf(undone)} went back as they were.`);
+    if (undone.length) this.log('done', `A write into the code was cut short when the dev server stopped: ${listOf(undone)} went back as ${asWas(undone)}.`);
     // What the agent wrote for a note is kept as long as the note; a hub started again still has it.
     this.records.load((id) => this.edits.has(id));
     // A version that was being tried when the hub stopped without taking it out is taken out first thing.
@@ -383,7 +398,7 @@ export class Store extends EventEmitter {
     if (!file || typeof look?.html !== 'string' || typeof look.mark !== 'string' || !(look.width > 0) || !(look.height > 0)) return false;
     try {
       mkdirSync(this.looks, { recursive: true });
-      const kept: Look = { html: look.html, width: look.width, height: look.height, mark: look.mark };
+      const kept: Look = { html: look.html, width: look.width, height: look.height, mark: look.mark, ...(typeof look.moves === 'string' ? { moves: look.moves.slice(0, 40) } : {}) };
       if (Number.isInteger(look.index) && Number.isInteger(look.of)) Object.assign(kept, { index: look.index, of: look.of });
       writeFileSync(file, JSON.stringify(kept));
       return true;
@@ -495,6 +510,7 @@ export class Store extends EventEmitter {
     edit.confirmedBy = stood.confirmedBy;
     edit.undo = stood.undo;
     edit.direct = stood.direct;
+    edit.stopped = stood.stopped;
     edit.notWritten = undefined;
     edit.versions = stood.versions;
     edit.thread = edit.thread?.slice(0, Math.max(0, edit.thread.length - stood.added));
@@ -520,8 +536,8 @@ export class Store extends EventEmitter {
     const clip = edit.clip ? { clip: edit.clip } : {};
     if (edit.undo) thread.push({ by: 'person', text: '', at: edit.updatedAt, undo: true });
     else if (edit.note) thread.push({ by: 'person', text: edit.note, at: edit.updatedAt, ...clip });
-    // What answered it last: the agent, or Last Word itself when it put the code back.
-    if (edit.result) thread.push({ by: edit.direct ? 'lastword' : 'agent', text: edit.result, at: now });
+    // What answered it last: the agent, or Last Word itself when it put the code back or the agent was stopped.
+    if (edit.result) thread.push({ by: edit.direct || edit.stopped ? 'lastword' : 'agent', text: edit.result, at: now });
     this.answered.set(edit.id, {
       note: edit.note,
       result: edit.result,
@@ -529,6 +545,7 @@ export class Store extends EventEmitter {
       confirmedBy: edit.confirmedBy,
       undo: edit.undo,
       direct: edit.direct,
+      stopped: edit.stopped,
       versions: edit.versions && structuredClone(edit.versions),
       clip: edit.clip,
       added: thread.length - before,
@@ -576,7 +593,7 @@ export class Store extends EventEmitter {
     if (!edit || edit.undo || inRound(edit) || (edit.status === 'failed' && !edit.thread?.length)) return null;
     this.turnOver(edit);
     edit.undo = true;
-    const back = this.options.direct ? this.writeTurn(planBack(this.records.of(id))) : null;
+    const back = this.options.direct ? this.writeTurn(planBack(this.records.of(id)), edit, 'put the code back as it was before a note, which the person rejected') : null;
     if (back?.ok) {
       this.atBefore(edit);
       this.wroteItself(
@@ -585,7 +602,7 @@ export class Store extends EventEmitter {
           ? `Last Word put the code back as it was before this note: ${listOf(back.files)}.`
           : 'Nothing in the code was changed for this note, so there was nothing to put back.',
       );
-      this.log('done', back.files.length ? `Put back ${listOf(back.files)} as it was before the note.` : 'Nothing in the code was changed for the note.');
+      this.log('done', back.files.length ? `Put back ${listOf(back.files)} as ${asWas(back.files)} before the note.` : 'Nothing in the code was changed for the note.');
     } else {
       this.handOver(edit, back?.why);
     }
@@ -603,7 +620,7 @@ export class Store extends EventEmitter {
   /** A note whose code Last Word wrote itself: it has landed, as the code holds it, and says what was written. */
   private wroteItself(edit: Edit, result: string): void {
     this.answered.delete(edit.id);
-    Object.assign(edit, { status: 'landed', confirmedBy: 'source', direct: true, previous: undefined, result, updatedAt: Date.now() } satisfies Partial<Edit>);
+    Object.assign(edit, { status: 'landed', confirmedBy: 'source', direct: true, stopped: undefined, previous: undefined, result, updatedAt: Date.now() } satisfies Partial<Edit>);
   }
 
   /**
@@ -612,6 +629,8 @@ export class Store extends EventEmitter {
    * and a turn that cannot be kept whole says why: from then on the note's record is not written from.
    */
   addWrote(ids: string[], turn: Wrote): void {
+    // Whose ever it was, a turn known whole moves the elements notes are pinned to.
+    if (turn.incomplete === undefined) this.carryPlaces(turn.files.map(({ file, before, after }) => ({ file, from: before, to: after })));
     const kept = ids.length > 1 && (turn.files.length || turn.incomplete) ? incomplete(SHARED) : turn;
     for (const id of ids) {
       const edit = this.edits.get(id);
@@ -626,6 +645,27 @@ export class Store extends EventEmitter {
       const turns = [...this.records.of(id), kept];
       this.records.set(id, fits ? turns : [...turns.slice(0, -1), incomplete(TOO_MUCH)]);
     }
+  }
+
+  /**
+   * Carries the places of the elements that notes are pinned to across a change of their files that the hub knows
+   * whole (`carry.ts`), so that the page finds each element by them, also when the agent gave it other words, and an
+   * agent is pointed at where it is now. A note whose places are not all certain keeps the ones it had.
+   */
+  private carryPlaces(changes: FileChange[]): void {
+    const changed = new Map(changes.filter((change) => change.from !== change.to).map((change) => [change.file, change]));
+    if (!changed.size) return;
+    let moved = false;
+    for (const edit of this.edits.values()) {
+      if (!isPinnedNote(edit)) continue;
+      const { parent, callers } = edit.target;
+      const was = parent ? [parent, ...callers] : callers;
+      const carried = carryStamps(was, changed);
+      if (!carried || carried.every((stamp, index) => stamp === was[index])) continue;
+      edit.target = { ...edit.target, ...(parent ? { parent: carried[0], callers: carried.slice(1) } : { callers: carried }) };
+      moved = true;
+    }
+    if (moved) this.changed();
   }
 
   /**
@@ -777,7 +817,7 @@ export class Store extends EventEmitter {
     } else if (typeof kept === 'string' || this.agentAtWork()) {
       why = typeof kept === 'string' ? kept : AGENT_AT_WORK;
     } else {
-      const done = this.writeTurn(planAgain(kept.wrote));
+      const done = this.writeTurn(planAgain(kept.wrote), edit, `put version ${number} of a note in, which the person chose to use`);
       if (done.ok) files = done.files;
       else why = done.why;
     }
@@ -846,7 +886,7 @@ export class Store extends EventEmitter {
   private takeOutBuilt(edit: Edit & { versions: Versions }, number: number): boolean {
     const kept = this.swappable(this.records.version(edit.id, number));
     if (typeof kept === 'string') return false;
-    const done = this.writeTurn(planBack([kept.wrote]));
+    const done = this.writeTurn(planBack([kept.wrote]), edit, `took version ${number} of a note out again, once the page had its picture`);
     if (!done.ok) {
       edit.versions.refused = done.why;
       this.log('failed', `Version ${number} goes back through the agent: Last Word was not certain it could take it out of the code itself.`);
@@ -865,11 +905,20 @@ export class Store extends EventEmitter {
     return notComplete(kept.wrote) ?? kept;
   }
 
-  /** Writes a plan into the code, and has the store look at the code afresh after it. */
-  private writeTurn(plan: ReturnType<typeof planBack>): Restored {
+  /**
+   * Writes a plan into the code, and has the store look at the code afresh after it. `did` says what the write is
+   * for a note, for the agents that saw the code before it (`selfWrites`).
+   */
+  private writeTurn(plan: ReturnType<typeof planBack>, edit: Edit, did: string): Restored {
     if ('why' in plan) return { ok: false, why: plan.why };
     const done = writePlan(this.root, plan);
-    if (done.ok) this.index.refresh(true);
+    if (done.ok) {
+      this.index.refresh(true);
+      this.carryPlaces(plan.changes);
+      const note = (edit.thread?.findLast((turn) => turn.by === 'person' && turn.text)?.text ?? edit.note ?? '').slice(0, MAX_SELF_NOTE);
+      for (const file of done.files) this.selfWrites.push({ number: ++this.selfWritten, file, did, note });
+      this.selfWrites = this.selfWrites.slice(-MAX_SELF_WRITES);
+    }
     return done;
   }
 
@@ -915,7 +964,7 @@ export class Store extends EventEmitter {
     // Said on disk before the code changes: a hub killed a moment later finds the version and takes it out.
     Object.assign(versions, { live: number, liveIn: tab || undefined, dirty: true, refused: undefined });
     this.save();
-    const done = this.writeTurn(planAgain(kept.wrote));
+    const done = this.writeTurn(planAgain(kept.wrote), edit, `put version ${number} of a note in, for the person to try`);
     if (!done.ok) {
       Object.assign(versions, { ...OUT_OF_CODE, refused: done.why });
       this.save();
@@ -942,7 +991,7 @@ export class Store extends EventEmitter {
     if (!number) return true;
     this.endWatch(edit.id);
     const kept = this.swappable(this.records.version(edit.id, number));
-    const done = typeof kept === 'string' ? ({ ok: false, why: kept } as const) : this.writeTurn(planBack([kept.wrote]));
+    const done = typeof kept === 'string' ? ({ ok: false, why: kept } as const) : this.writeTurn(planBack([kept.wrote]), edit, `took version ${number} of a note out again, after the person tried it`);
     if (done.ok) {
       Object.assign(versions, OUT_OF_CODE);
       this.made.delete(edit.id);
@@ -1191,6 +1240,7 @@ export class Store extends EventEmitter {
     edit.result = undefined;
     edit.confirmedBy = undefined;
     edit.direct = undefined;
+    edit.stopped = undefined;
     edit.updatedAt = Date.now();
     this.countForCheck(edit);
     // A message about the page is part of the conversation the person follows.
@@ -1448,10 +1498,13 @@ export class Store extends EventEmitter {
   /**
    * Takes back what an agent had in hand, so it waits on the page again, unsent.
    * A message about the page is not a change that waits there: taken back, it is over.
-   * Returns how many edits wait on the page again.
+   * `wrote` are the files the agent changed before it was stopped, as far as the hub knows: a note the code was
+   * changed for does not wait unsent as if nothing had happened (`stoppedWith`).
+   * Says how many edits wait on the page again, and how many notes stand answered with what is in the code.
    */
-  recallTaken(agent: string): number {
+  recallTaken(agent: string, wrote: string[] = []): { back: number; kept: number } {
     let back = 0;
+    let kept = 0;
     for (const [item, holder] of [...this.taken]) {
       if (holder !== agent) continue;
       this.taken.delete(item);
@@ -1466,12 +1519,39 @@ export class Store extends EventEmitter {
         this.stopRound(edit, STOPPED);
         continue;
       }
+      if (wrote.length && isPinnedNote(edit)) {
+        this.stoppedWith(edit, wrote);
+        kept++;
+        continue;
+      }
       this.backOff(edit);
       // An answer to a note that was taken back does not wait on the page: the note stands as it was answered.
       if (this.edits.get(item)?.status === 'pending') back++;
     }
     this.changed();
-    return back;
+    return { back, kept };
+  }
+
+  /**
+   * A note whose run the person stopped after the agent had changed the code for it. Sent again as if nothing had
+   * happened, it would hide what is in the code. So it stands answered, by Last Word, which says the agent was
+   * stopped and names what it changed: the person resolves it, rejects it, which puts back all that was changed for
+   * the note as any rejection does, or answers it. What was asked, this time and before, stays in its history.
+   */
+  private stoppedWith(edit: Edit, files: string[]): void {
+    this.answered.delete(edit.id);
+    Object.assign(edit, {
+      status: 'landed',
+      confirmedBy: undefined,
+      direct: undefined,
+      stopped: true,
+      // A rejection that was stopped half way can be turned down again: the code holds part of each.
+      undo: undefined,
+      previous: undefined,
+      notWritten: undefined,
+      result: `You stopped the agent before it was done. What it had changed is in the code: ${listOf(files)}.`,
+      updatedAt: Date.now(),
+    } satisfies Partial<Edit>);
   }
 
   /**
@@ -1521,6 +1601,14 @@ export class Store extends EventEmitter {
     if (again.length) work.again = again;
     const made = work.edits.filter((edit) => this.made.has(edit.id)).map((edit) => [edit.id, this.made.get(edit.id)!] as const);
     if (made.length) work.made = Object.fromEntries(made);
+    if (work.edits.length) {
+      // What Last Word changed itself since this agent's last turn. One whose last turn this hub does not know, as
+      // after the dev server started again, may have read the code before: it is told all that is kept.
+      const seen = this.writesSeen.get(agent) ?? 0;
+      const since = this.selfWrites.filter((one) => one.number > seen).map(({ file, did, note }) => ({ file, did, note }));
+      if (since.length) work.lastWord = since;
+      this.writesSeen.set(agent, this.selfWritten);
+    }
     if (fresh) this.changed();
     return work;
   }
@@ -1709,6 +1797,9 @@ export class Store extends EventEmitter {
 function listOf(files: string[]): string {
   return files.length <= 3 ? files.join(', ') : `${files.slice(0, 3).join(', ')} and ${files.length - 3} more`;
 }
+
+/** How the files of `listOf` are said to be as before: one file as it was, several as they were. */
+const asWas = (files: string[]): string => (files.length === 1 ? 'it was' : 'they were');
 
 /** The versions a page asks for with a note: how many, and nothing else. A note without them, or not pinned, has none. */
 function askedVersions(edit: Edit): Versions | undefined {

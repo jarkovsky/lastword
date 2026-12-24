@@ -554,6 +554,35 @@ test('a message written in the page is answered there, and the agent can be stop
   }
 });
 
+test('a note whose agent is stopped after it changed the code stays on its element, says so, and offers Reject and Resolve, not Discard', { skip, timeout: TIMEOUT }, async () => {
+  const changes = [{ file: source, from: '<header className="hero">', to: '<header className="hero" style={{ background: "#fde68a" }}>' }];
+  plan({ mode: 'apply', changes, hangAfter: true });
+  const page = await open();
+  try {
+    const hero = page.locator('header.hero');
+    await pinNote(page, hero, 'Make this warmer', 0.5, 0.03);
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => read(source).includes('#fde68a') && (await edits())[0].status === 'working', 'the agent to change the code');
+    await click(page, ui(page, '.dock .btn:has-text("Stop")'));
+    await until(async () => !(await api('/api/state')).agent.own.running, 'the run to stop');
+    assert.deepEqual((({ status, stopped }) => [status, stopped])((await edits())[0]), ['landed', true]);
+    // Its marker stays, to be decided, and its card says what happened and what is in the code.
+    await clickMarker(page, hero, 'A note. Stopped. The code has its changes');
+    await ui(page, '.popover .item').waitFor();
+    assert.equal(await ui(page, '.popover .reply .cap').last().textContent(), 'Last Word');
+    assert.match(await ui(page, '.popover .reply').last().textContent(), /What it had changed is in the code: src\/App\.tsx\./);
+    assert.deepEqual([await cardButton(page, 'Reject').count(), await cardButton(page, 'Resolve').count(), await cardButton(page, 'Discard').count()], [1, 1, 0]);
+    // Rejected, what was changed is put back.
+    plan({ mode: 'apply' });
+    await click(page, cardButton(page, 'Reject'));
+    await until(async () => !read(source).includes('#fde68a') && (await edits())[0].undo && (await edits())[0].status === 'landed', 'the change to be put back');
+  } finally {
+    plan({ mode: 'apply' });
+    await tidy(page);
+  }
+});
+
 test('the message box grows with what is typed, then stops and scrolls, and Send stays in view and takes the press', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply' });
   const page = await open();
@@ -701,6 +730,38 @@ test('a note is pinned to anything, and one marker shows a text change and a not
   const kinds = (await edits()).map((edit) => `${edit.kind}: ${edit.note ?? edit.after}`);
   assert.deepEqual(kinds, ['text: Invoices that send themselves', 'note: Swap this card with the next one']);
   await tidy(page);
+});
+
+test('a note is handed the heading near its element: its own, such as a section\'s or a card\'s, or else the one before it in its section', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    // A whole section, clicked between its heading and its cards, where nothing else is.
+    const features = await point(page.locator('section.features h2'), 0.5, 1);
+    await switchOn(page, 'note');
+    await page.mouse.click(features.x, features.y + 10);
+    await noteField(page).waitFor();
+    await page.keyboard.type('More room here');
+    await page.keyboard.press('Enter');
+    await noteField(page).waitFor({ state: 'detached' });
+    // A card, clicked on its padding; the words of another card; an item of a list; and a heading, placed by the one above it.
+    await pinNote(page, page.locator('.card').first(), 'Swap this card with the next one', 0.5, 0.04);
+    await pinNote(page, page.locator('.card p').nth(1), 'Shorter');
+    await pinNote(page, page.locator('.activity-list li').nth(2), 'Say which ones');
+    await pinNote(page, page.locator('section.features h2'), 'Bolder');
+    const notes = await recorded(5);
+    assert.deepEqual(
+      notes.map((note) => [note.target.tag, note.target.context]),
+      [
+        ['section', 'Everything you need to succeed'],
+        ['article', 'Seamless invoicing'],
+        ['p', 'Powerful insights'],
+        ['li', 'Recent activity'],
+        ['h2', HEADING],
+      ],
+    );
+  } finally {
+    await tidy(page);
+  }
 });
 
 /** Where a piece of a demo's file starts as it is now, written as the stamps write it: the file, then line and column from 1. */
@@ -1169,6 +1230,77 @@ test('the words a text had are shown in place while a button is held, before it 
   }
 });
 
+/** What an agent did to a heading in a trial: a line above everything, and a badge inside the heading, which now takes three lines. */
+const BADGED = [
+  { file: source, from: "import { Button } from './components/Button';", to: "// The features have a badge now.\nimport { Button } from './components/Button';" },
+  { file: source, from: '        <h2>Everything you need to succeed</h2>', to: '        <h2>\n          Everything you need to succeed <span className="badge">New</span>\n        </h2>' },
+];
+
+/**
+ * Pins a note to the features heading, has `carryOut` see it carried out with the changes above, and checks that the
+ * note stays on the heading, on the page as it is and once it is loaded again, and that its card does not say it is
+ * gone. `cleanUp` runs at the end, however the test went.
+ */
+async function keptOnHeading(carryOut, cleanUp = async () => {}) {
+  const page = await open();
+  try {
+    const heading = page.locator('section.features h2');
+    await pinNote(page, heading, 'Add a badge that says New');
+    const [note] = await recorded();
+    // Where it stands among the headings of its file: the first of two.
+    assert.deepEqual([note.target.among.at, note.target.among.of], [0, 2]);
+    await carryOut(page, note);
+    await until(async () => (await edits())[0].status === 'landed', 'the note to be answered');
+    await until(async () => / New$/.test(await heading.textContent()), 'the page to show the badge');
+    for (const when of ['as it is', 'loaded again']) {
+      if (when === 'loaded again') {
+        await page.reload();
+        await page.locator('last-word-root .rail').waitFor();
+      }
+      await until(async () => (await markerOn(page, 'h2')) ?? null, `the marker on the heading, ${when}`);
+      await clickMarker(page, heading, 'A note');
+      await ui(page, '.popover .item').waitFor();
+      assert.equal(await ui(page, '.popover .foot').filter({ hasText: 'Not on the page right now.' }).count(), 0, when);
+      // On that heading, and not on the other one of the file.
+      assert.equal((await markers(page)).length, 1, when);
+      assert.equal(await heading.evaluate((element) => element.hasAttribute('data-lw-pin')), true, when);
+      await page.keyboard.press('Escape');
+    }
+  } finally {
+    await cleanUp();
+    await tidy(page);
+  }
+}
+
+test("a note stays on its element when the hub's agent puts a line above it and changes its words, and on the page loaded again", { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', changes: BADGED, reply: 'The heading has a badge.' });
+  await keptOnHeading((page) => click(page, ui(page, '.dock .send')));
+});
+
+test("a note stays on its element when an agent of the person's own, which leaves the hub no record, puts a line above it and changes its words", { skip, timeout: TIMEOUT }, async () => {
+  const mine = (path, init) => api(`/agent/${path}${path.includes('?') ? '&' : '?'}agent=mine`, init);
+  await keptOnHeading(
+    async (page) => {
+      // Waiting for work, it comes first: the hub's own agent takes nothing.
+      await mine('hello', { method: 'POST' });
+      await mine('waiting', { method: 'POST', body: JSON.stringify({ waiting: true }) });
+      await click(page, ui(page, '.dock .send'));
+      const work = await until(async () => {
+        const got = await mine('work?wait=0');
+        return got.edits?.length ? got : null;
+      }, 'the agent of the person\'s own to be handed the note');
+      let code = read(source);
+      for (const change of BADGED) code = code.replace(change.from, change.to);
+      writeFileSync(join(demo.root, source), code);
+      await mine('results', { method: 'POST', body: JSON.stringify({ results: [{ id: work.edits[0].id, status: 'applied', note: 'The heading has a badge.' }] }) });
+    },
+    async () => {
+      await mine('waiting', { method: 'POST', body: JSON.stringify({ waiting: false }) });
+      await mine('bye', { method: 'POST' });
+    },
+  );
+});
+
 test('a note that is done while its element looks as it did says so, and offers to load the page again', { skip, timeout: TIMEOUT }, async () => {
   // The agent says it is done and the page shows nothing new: here because it changed nothing, elsewhere because the page missed the change.
   plan({ mode: 'apply', delay: 300, reply: 'Made it stand out.' });
@@ -1196,6 +1328,31 @@ test('a note that is done while its element looks as it did says so, and offers 
     // The page was loaded again once, by the person. The note waits for them there as it did before.
     await until(async () => (await markerOn(page, 'header'))?.title.startsWith('A note. Done, says the agent'), 'the marker to wait on the page that was loaded again');
     assert.equal(await page.evaluate(() => window.__kept), undefined);
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a note whose change does not show at rest says that it may be in how the element moves, and offers no reload', { skip, timeout: TIMEOUT }, async () => {
+  // The agent gives the hero a transition. The page has it, and the hero looks at rest just as it did.
+  const softer = { file: source, from: '<header className="hero">', to: '<header className="hero" style={{ transition: "opacity 300ms ease-out" }}>' };
+  plan({ mode: 'apply', delay: 300, changes: [softer] });
+  const page = await open();
+  try {
+    const hero = page.locator('header.hero');
+    await pinNote(page, hero, 'Let this fade in softly', 0.5, 0.03);
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the note to be answered');
+    await until(async () => (await hero.evaluate((element) => element.style.transition)).includes('opacity'), 'the page to have the new code');
+    await clickMarker(page, hero, 'A note');
+    await ui(page, '.popover .reply').waitFor();
+    const meta = () => ui(page, '.popover .meta').textContent();
+    await until(async () => /looks the same at rest/.test(await meta()), 'the card to say what may have changed', 12_000);
+    assert.match(await meta(), /This looks the same at rest\. What changed may be in how it moves\./);
+    // Loading the page again would show nothing new, and there is nothing at rest to compare.
+    assert.equal(await cardButton(page, 'Reload the page').count(), 0);
+    assert.equal(await cardButton(page, 'Hold to see before').count(), 0);
   } finally {
     await tidy(page);
   }

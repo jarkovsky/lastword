@@ -362,6 +362,12 @@ test('a place in the code is opened in the person\'s editor, and only inside the
   writeFileSync(outside, 'not part of the project');
   const opened = join(project, 'opened.jsonl');
   process.env.FAKE_EDITOR_LOG = opened;
+  // Started from a Claude Code terminal, the dev server has what that session sets: the editor is not given it.
+  const env = join(project, 'env.jsonl');
+  process.env.FAKE_EDITOR_ENV = env;
+  process.env.CLAUDECODE = '1';
+  process.env.CLAUDE_CODE_SESSION_ID = 'the-terminal-session';
+  process.env.CLAUDE_CONFIG_DIR = join(project, '.claude');
   const other = await startHub(project, { editor });
   const open = (place) => talkTo(other)('POST', '/api/open', { place });
   try {
@@ -369,6 +375,9 @@ test('a place in the code is opened in the person\'s editor, and only inside the
     // The hub answers once the editor is started; the stand-in writes its line a moment later.
     for (let i = 0; i < 100 && !(existsSync(opened) && readFileSync(opened, 'utf8').trim()); i++) await new Promise((done) => setTimeout(done, 50));
     assert.deepEqual(JSON.parse(readFileSync(opened, 'utf8').trim()), [`${join(project, 'src/App.tsx')}:2:14`]);
+    for (let i = 0; i < 100 && !(existsSync(env) && readFileSync(env, 'utf8').trim()); i++) await new Promise((done) => setTimeout(done, 50));
+    const names = JSON.parse(readFileSync(env, 'utf8').trim());
+    assert.deepEqual([names.includes('CLAUDECODE'), names.includes('CLAUDE_CODE_SESSION_ID'), names.includes('CLAUDE_CONFIG_DIR')], [false, false, true]);
 
     for (const place of [`${outside}:1:1`, '../secret.txt:1:1', 'src/Missing.tsx:1:1', '']) {
       const refused = await open(place);
@@ -378,7 +387,7 @@ test('a place in the code is opened in the person\'s editor, and only inside the
     assert.equal(readFileSync(opened, 'utf8').trim().split('\n').length, 1);
     assert.ok(existsSync(outside));
   } finally {
-    delete process.env.FAKE_EDITOR_LOG;
+    for (const name of ['FAKE_EDITOR_LOG', 'FAKE_EDITOR_ENV', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONFIG_DIR']) delete process.env[name];
     await other.close();
   }
 });

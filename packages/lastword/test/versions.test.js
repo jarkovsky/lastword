@@ -128,6 +128,8 @@ test('versions are built, pictured and put back one at a time, and when they are
   assert.match(turns[1].prompt, /A note with "putBack" holds one of its versions in the code/);
   assert.doesNotMatch(turns[1].prompt, /Build the one "build" numbers now/);
   assert.match(turns[2].prompt, /Build the one "build" numbers now: carry out the note in one way that differs in approach/);
+  // What a version is, the card shows whole: a line of a few words, not a sentence.
+  assert.match(turns[2].prompt, /with a "note" of at most eight words that says what this version is/);
   // Each turn goes on in the same conversation.
   assert.ok(turns.slice(1).every((run) => run.args.includes('--resume')));
   // The pictures are for the page: no agent reads them.

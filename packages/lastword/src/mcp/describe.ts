@@ -1,5 +1,5 @@
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { type Clip, type Edit, type MadeLog, PAGE_TAG, type SourceRange, type VariationRequest, type Versions } from '../shared/protocol.js';
+import { type Clip, type Edit, type MadeLog, PAGE_TAG, type SelfWrite, type SourceRange, type VariationRequest, type Versions } from '../shared/protocol.js';
 import { DATA_NOTICE } from './guide.js';
 
 /**
@@ -172,6 +172,23 @@ export function describeVariation(request: VariationRequest, base: string, hubRo
 export interface Described {
   edits: Record<string, unknown>[];
   variations: Record<string, unknown>[];
+  /** What the dev server changed in the code itself since the agent's last turn (`describeSelfWrites`). */
+  lastWordChanged?: Record<string, unknown>[];
+}
+
+/**
+ * What the dev server changed in the code by itself since the agent's last turn, file by file, as data: the file
+ * from the agent's folder, what was done there, and what the note it was done for asked.
+ */
+export function describeSelfWrites(writes: SelfWrite[], base: string, hubRoot: string): Record<string, unknown>[] {
+  return writes.map((one) => ({ file: pathFrom(base, hubRoot, one.file), lastWord: one.did, note: clip(one.note, MAX_TURN) }));
+}
+
+/** What the agent is told of what the dev server changed itself, outside the data, and only when there is something. */
+export function selfWriteSteps(described: Record<string, unknown>[] | undefined): string[] {
+  return described?.length
+    ? ['"lastWordChanged" lists the files the dev server changed itself since your last turn, oldest first: a note it put back, or a version of a note it took out of the code or put in. They are not as you last saw them: read them again before you change them, and do not count on what was put back or taken out.']
+    : [];
 }
 
 /**
@@ -208,7 +225,7 @@ export function versionSteps(edits: Record<string, unknown>[], bridge = false): 
   const steps: string[] = [];
   if (turns.some((turn) => turn.build)) {
     steps.push(
-      'A note with "versions" asks for several versions of its element, for the person to compare on the page. They are built one at a time. Build the one "build" numbers now: carry out the note in one way that differs in approach from those in "built", not only in detail. Leave it in the code and report the note applied, with a "note" of one short line that says what this version is, such as "Cards in a 2×2 grid".' +
+      'A note with "versions" asks for several versions of its element, for the person to compare on the page. They are built one at a time. Build the one "build" numbers now: carry out the note in one way that differs in approach from those in "built", not only in detail. Leave it in the code and report the note applied, with a "note" of at most eight words that says what this version is, such as "Cards in a 2×2 grid".' +
         (bridge
           ? ' report_edits answers once the page has taken its picture. The note then waits for you again, to be put back.'
           : ' The page then takes its picture, and the code is put back: by the dev server when it is certain of what you wrote, or else by you, when asked.'),
@@ -262,13 +279,14 @@ export function workMessage(work: Described, more: number, once = false): string
   if ([...work.edits, ...work.variations].some((item) => item.handedBefore)) {
     steps.push('Those marked "handedBefore" were given to you earlier and never reported: look whether the change is already in the code, and report them this time.');
   }
-  steps.push(...threadSteps(work.edits), ...versionSteps(work.edits, true));
+  steps.push(...selfWriteSteps(work.lastWordChanged), ...threadSteps(work.edits), ...versionSteps(work.edits, true));
   steps.push(
     more
       ? `${more} more are waiting: call wait_for_edits again when these are done.`
       : `When these are done, ${nextStep(once)}.`,
   );
   const body: Record<string, unknown> = {};
+  if (work.lastWordChanged?.length) body.lastWordChanged = work.lastWordChanged;
   if (work.edits.length) body.edits = work.edits;
   if (work.variations.length) body.variations = work.variations;
   return [

@@ -223,6 +223,13 @@ test('a clip on an element hands the agent how it moved, as numbers: its transit
     const run = lines('claude.jsonl').at(-1);
     assert.match(run.prompt, /the person judges the movement/);
     assert.match(run.prompt, /"durationMs": 300/);
+
+    // The heading looks at rest as it did. The note was about how it moves, so the card does not offer a reload for that.
+    await clickMarker(page, page.locator('h1'), 'A note');
+    const meta = () => ui(page, '.popover .meta').textContent();
+    await until(async () => /looks the same at rest/.test(await meta()), 'the card to say what may have changed', 12_000);
+    assert.match(await meta(), /What changed may be in how it moves\./);
+    assert.equal(await ui(page, '.popover .btn:has-text("Reload the page")').count(), 0);
   } finally {
     await page.evaluate(() => {
       document.querySelector('#moves')?.remove();
@@ -463,6 +470,107 @@ test('a message about the page and an answer to a note record a clip too, and a 
     assert.equal(answered.thread[0].clip, undefined);
     assert.equal(answered.clip.seconds, 10);
     assert.equal(await ui(page, '.popover .answering .clip').count(), 0);
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a card that holds a clip of the note keeps its box to answer in, and the buttons under it, in view when a clip is recorded for the answer', { skip, timeout: TIMEOUT * 2 }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  try {
+    // A note on a section in the middle of the page, as in a trial: the card has the room beside it, and no more.
+    const section = page.locator('section.dashboard');
+    await section.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    const reminders = section.locator('button:has-text("Send reminders")');
+    // What is recorded: the dialog the section opens, opened and closed again, so that the clip keeps several pictures.
+    const show = async () => {
+      for (let round = 0; round < 2; round++) {
+        await page.waitForTimeout(500);
+        await click(page, reminders);
+        await page.locator('.dialog').waitFor();
+        await page.waitForTimeout(700);
+        await click(page, page.locator('.dialog button:has-text("Cancel")'));
+        await page.locator('.dialog').waitFor({ state: 'hidden' });
+      }
+      await page.waitForTimeout(500);
+    };
+    await switchOn(page, 'note');
+    await click(page, section, 0.97, 0.985);
+    await noteField(page).waitFor();
+    await page.keyboard.type('The dialog just pops in');
+    await click(page, ui(page, '.sheet.note .rec'));
+    await stop(page).waitFor();
+    await show();
+    await page.keyboard.press('Escape');
+    await stop(page).waitFor({ state: 'hidden' });
+    await pictures(page, '.sheet.note');
+    await click(page, ui(page, '.sheet.note .btn:has-text("Add note")'));
+    const [note] = await recorded();
+    assert.equal(note.target.tag, 'section');
+    await page.keyboard.press('Escape');
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the note to be answered');
+
+    // Its card, answered, with the clip's pictures; then a clip for the answer, a second strip on the card.
+    await clickMarker(page, section, 'A note');
+    await pictures(page, '.popover .item');
+    const field = ui(page, '.popover textarea[aria-label="Answer to the agent"]');
+    await click(page, field);
+    await page.keyboard.type('Quicker still, see the clip');
+    await click(page, ui(page, '.popover .answering .rec'));
+    await stop(page).waitFor();
+    await show();
+    // On a busy machine the pictures of the new clip come a moment after their strip, and the strip grows when they do.
+    // Here they always do: each image first waits on an address that does not answer, then gets its picture.
+    await page.route('**/held-picture', () => {});
+    await page.evaluate(() => {
+      const source = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+      Object.defineProperty(HTMLImageElement.prototype, 'src', {
+        configurable: true,
+        get() {
+          return source.get.call(this);
+        },
+        set(value) {
+          if (!String(value).startsWith('blob:')) return source.set.call(this, value);
+          source.set.call(this, `${location.origin}/held-picture`);
+          setTimeout(() => source.set.call(this, value), 800);
+        },
+      });
+    });
+    await page.keyboard.press('Escape');
+    await stop(page).waitFor({ state: 'hidden' });
+    await pictures(page, '.popover .answering');
+    assert.equal(await ui(page, '.popover .clip').count(), 2);
+
+    // Once the card has settled, what the person goes on with is in view: the box, its send button, Reject and Resolve.
+    let last = '';
+    const seen = await until(async () => {
+      const now = await page.evaluate(() => {
+        const card = [...document.querySelectorAll('last-word-pin')].map((pin) => pin.shadowRoot?.querySelector('.popover')).find(Boolean);
+        const list = card.querySelector('.items');
+        const top = list.getBoundingClientRect().top + list.clientTop;
+        const bottom = top + list.clientHeight;
+        const inSight = (element) => {
+          const box = element.getBoundingClientRect();
+          return box.top >= top && box.bottom <= bottom;
+        };
+        const button = (words) => [...card.querySelectorAll('.btn')].find((one) => one.textContent.trim() === words);
+        return {
+          scrolls: list.scrollHeight > list.clientHeight,
+          box: inSight(card.querySelector('.answer')),
+          send: inSight(card.querySelector('.answer .plane')),
+          Reject: inSight(button('Reject')),
+          Resolve: inSight(button('Resolve')),
+        };
+      });
+      // Twice the same: the card has settled.
+      const still = JSON.stringify(now) === last;
+      last = JSON.stringify(now);
+      return still && now;
+    }, 'the card to settle');
+    assert.deepEqual(seen, { scrolls: true, box: true, send: true, Reject: true, Resolve: true });
+    assert.equal(await field.inputValue(), 'Quicker still, see the clip');
   } finally {
     await tidy(page);
   }

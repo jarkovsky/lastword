@@ -29,7 +29,7 @@ import {
   withoutStamps,
   wordsOf,
 } from './dom.js';
-import { looksLike, takeLook } from './look.js';
+import { compareLook, takeLook } from './look.js';
 import { type Taken, toUpload } from './record.js';
 import { type Atom, type Change, atomsOf, keepEdgeSpace, lockAtom, textChanges, unlock } from './retype.js';
 import { Shots } from './shots.js';
@@ -119,6 +119,9 @@ const WIDEN_EVERY_MS = 2000;
 const BURST_MS = 60;
 /** How much of an element's words a note keeps, to find the element again by them. */
 const NOTE_WORDS = 400;
+/** How many elements of a kind from one file a note counts its element among, and how much of each one's words it keeps. */
+const MOST_AMONG = 30;
+const AMONG_WORDS = 60;
 
 /** How the element of a finished note compares with the picture taken of it when the note was sent. */
 export interface Before {
@@ -129,8 +132,9 @@ export interface Before {
    * - `changed`: it looks different now. The picture is worth showing.
    * - `same`: it looks exactly as it did. Either the change is not one to be seen here, or the page has not taken it.
    * - `settling`: it looks as it did, and the agent finished a moment ago: the page may be about to change.
+   * - `moved`: it looks as it did at rest, and its transitions or animations are not what they were.
    */
-  state: 'changed' | 'same' | 'settling';
+  state: 'changed' | 'same' | 'settling' | 'moved';
 }
 
 /**
@@ -187,7 +191,7 @@ export class Session {
    * Whether an element still looks like its picture, as last compared. Comparing takes a moment, so it is not
    * done on every redraw: `wait` is how long until it is done again, longer for an element that is slow to compare.
    */
-  private likeness = new Map<string, { at: number; like: boolean; wait: number }>();
+  private likeness = new Map<string, { at: number; like: boolean; moved: boolean; wait: number }>();
   /**
    * The pictures of notes' versions, by note and number, with when each was taken. Null while it is on its way
    * (`asking`), and when the hub could not be asked or had none: then it is asked for again when it is looked for
@@ -389,18 +393,57 @@ export class Session {
     return nodes.every((node) => resolutions.get(node)?.kind === 'data');
   }
 
-  /** Where an edit's elements may be, from the stamps it was made with. `loose` means the stamps no longer match. */
-  private elementsFor(target: EditTarget): { elements: HTMLElement[]; loose: boolean } {
+  /**
+   * Where an edit's elements may be, from the stamps it was made with. `exact` means every one of them matches;
+   * `loose` means the element's own no longer does.
+   */
+  private elementsFor(target: EditTarget): { elements: HTMLElement[]; loose: boolean; exact?: boolean } {
     const { parent, callers, tag } = target;
     if (!parent) return { elements: this.unstamped(tag, callers), loose: true };
     const wanted = [parent, ...callers];
     const stamped = elementsWithStamp(parent);
     const exact = stamped.filter((element) => sameChain(this.fullChain(element), wanted));
-    if (exact.length) return { elements: exact, loose: false };
-    if (stamped.length) return { elements: stamped, loose: false };
+    if (exact.length) return { elements: exact, loose: false, exact: true };
+    // Lines that moved may have put another element at the place: one of another kind is not it.
+    const same = stamped.filter((element) => element.localName === tag);
+    if (same.length) return { elements: same, loose: false };
     // The code changed and lines moved. Look at every element of the same kind from the same file.
-    const elements = queryAll(document, `${tag}[${STAMP_ATTR}^="${escapeAttribute(stampFile(parent))}:"]`);
-    return { elements: elements.filter((element) => !cloneOf(element)), loose: true };
+    return { elements: this.kindIn(stampFile(parent), tag), loose: true };
+  }
+
+  /** The elements of a kind that a file put on the page, in the page's order. */
+  private kindIn(file: string, tag: string): HTMLElement[] {
+    return queryAll(document, `${tag}[${STAMP_ATTR}^="${escapeAttribute(file)}:"]`).filter((element) => !cloneOf(element) && !inUi(element));
+  }
+
+  /** The first words of an element, by which it is known again among the others of its kind. */
+  private firstWords(element: Element): string {
+    return normalize(this.truthText(element)).slice(0, AMONG_WORDS);
+  }
+
+  /** Where a note's element stands among the elements of its kind from its file (`EditTarget.among`), when they are few enough. */
+  private amongOf(element: HTMLElement): EditTarget['among'] {
+    const own = element.getAttribute(STAMP_ATTR);
+    if (!own) return undefined;
+    const kind = this.kindIn(stampFile(own), element.localName);
+    const at = kind.indexOf(element);
+    if (at < 0 || kind.length > MOST_AMONG) return undefined;
+    return { at, of: kind.length, words: kind.map((one) => this.firstWords(one)) };
+  }
+
+  /**
+   * The element in a note's place among its kind, which is the note's element though its places and words have
+   * changed: there are as many of its kind as when the note was made, and every other one reads as it did, but
+   * for one that holds it or that it holds, whose words are partly its own. Null when that is not so.
+   */
+  private placed(target: EditTarget): HTMLElement | null {
+    const { among, parent, tag } = target;
+    if (!among || !parent) return null;
+    const kind = this.kindIn(stampFile(parent), tag);
+    const element = kind.length === among.of ? kind[among.at] : undefined;
+    if (!element) return null;
+    const others = kind.every((other, index) => other === element || other.contains(element) || element.contains(other) || this.firstWords(other) === among.words[index]);
+    return others ? element : null;
   }
 
   /**
@@ -485,17 +528,31 @@ export class Session {
   }
 
   private lookUpBlock(edit: Edit): HTMLElement | null {
-    const { elements, loose } = this.elementsFor(edit.target);
+    const { elements, loose, exact } = this.elementsFor(edit.target);
     if (!elements.length) return null;
     const wanted = wordsFor(edit);
     const matches = (element: HTMLElement): boolean =>
       wanted.includes(edit.kind === 'note' ? this.noteWords(element) : normalize(this.truthText(element)));
-    const match = elements.find(matches);
-    if (match) return match;
-    if (!loose && elements.length === 1) return elements[0];
-    // An agent's change may have given it other words. Among as many elements as there were, it is the one in the same place.
-    const was = this.lookOf(edit);
-    return was && was.of === elements.length && was.index !== undefined ? (elements[was.index] ?? null) : null;
+    const { among } = edit.target;
+    if (exact || !among) {
+      const match = elements.find(matches);
+      if (match) return match;
+      if (!loose && elements.length === 1) return elements[0];
+      // An agent's change may have given it other words. Among as many elements as there were, it is the one in the same
+      // place: among those of its kind in its file, when the others read as they did, or else among those written at
+      // its place in the code, the cards of one list.
+      const placed = among ? this.placed(edit.target) : null;
+      if (placed) return placed;
+      const was = this.lookOf(edit);
+      return was && was.of === elements.length && was.index !== undefined ? (elements[was.index] ?? null) : null;
+    }
+    // Its places no longer all match: the code changed, and lines moved. Another element may be at its own place now,
+    // so the note goes on the one element that has its words, or else on the one in its place among its kind.
+    const matching = elements.filter(matches);
+    if (matching.length === 1) return matching[0];
+    const placed = this.placed(edit.target);
+    if (placed && (!matching.length || matching.includes(placed))) return placed;
+    return matching[0] ?? null;
   }
 
   /**
@@ -839,7 +896,7 @@ export class Session {
       id: previous?.id ?? randomId(),
       kind: 'note',
       page: previous?.page ?? this.page,
-      target: previous?.target ?? (target ? this.targetOf(target) : { callers: [], tag: PAGE_TAG }),
+      target: previous?.target ?? (target ? { ...this.targetOf(target), among: this.amongOf(target) } : { callers: [], tag: PAGE_TAG }),
       before: previous?.before ?? (target ? this.noteWords(target) : ''),
       after: '',
       note,
@@ -1045,11 +1102,12 @@ export class Session {
     const thread = [...(edit.thread ?? [])];
     if (edit.undo) thread.push({ by: 'person', text: '', at: edit.updatedAt, undo: true });
     else if (edit.note) thread.push({ by: 'person', text: edit.note, at: edit.updatedAt, ...(edit.clip ? { clip: edit.clip } : {}) });
-    if (edit.result) thread.push({ by: 'agent', text: edit.result, at: now });
+    // As the hub keeps it: Last Word answered a note it put back itself, or whose agent was stopped.
+    if (edit.result) thread.push({ by: edit.direct || edit.stopped ? 'lastword' : 'agent', text: edit.result, at: now });
     this.reported.delete(edit.id);
     this.likeness.delete(edit.id);
     // A clip that comes with the answer is known once the hub has it.
-    this.putEdit({ ...edit, ...next, thread, clip: undefined, result: undefined, confirmedBy: undefined, status: 'sent', updatedAt: now });
+    this.putEdit({ ...edit, ...next, thread, clip: undefined, result: undefined, confirmedBy: undefined, direct: undefined, stopped: undefined, status: 'sent', updatedAt: now });
     this.refresh();
   }
 
@@ -1133,16 +1191,16 @@ export class Session {
     const now = Date.now();
     let known = this.likeness.get(edit.id);
     if (!known || now - known.at > known.wait / 2) {
-      let like = false;
+      let compared = { like: false, moved: false };
       const started = performance.now();
       try {
-        like = looksLike(block, look);
+        compared = compareLook(block, look);
       } catch {
         // Not comparable: the picture is offered, and the person judges.
       }
       // Looking at a large element takes a while, and the page stands still meanwhile: it is looked at less often,
       // twenty times as long as it took to look at, and again once half of that has passed.
-      known = { at: now, like, wait: Math.max(LOOK_AGAIN_MS, (performance.now() - started) * 20) };
+      known = { at: now, ...compared, wait: Math.max(LOOK_AGAIN_MS, (performance.now() - started) * 20) };
       this.likeness.set(edit.id, known);
     }
     if (!known.like) {
@@ -1154,7 +1212,7 @@ export class Session {
     }
     // A page takes a change of the code without a word. Until it does, this is looked at again.
     this.later(`look:${edit.id}`, known.wait);
-    return { look, block, state: now - edit.updatedAt < LOOK_GRACE_MS ? 'settling' : 'same' };
+    return { look, block, state: now - edit.updatedAt < LOOK_GRACE_MS ? 'settling' : known.moved ? 'moved' : 'same' };
   }
 
   /**

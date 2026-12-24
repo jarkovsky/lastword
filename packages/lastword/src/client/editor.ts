@@ -150,6 +150,9 @@ const toDecide = (edit: Edit): boolean => edit.kind === 'note' && !aboutPage(edi
 /** Whether the dev server starts Claude Code for what is sent: it is switched on, and not known to be missing. */
 const startsClaudeCode = (agent: HubState['agent']): boolean => !!(agent.own?.enabled && agent.own.available !== false);
 
+/** Whether a clip the person recorded for a note, now or before, caught something moving: the note is about movement. */
+const aboutMovement = (edit: Edit): boolean => [edit.clip, ...(edit.thread ?? []).map((turn) => turn.clip)].some((clip) => !!clip?.motion?.movements.length);
+
 /** Whether a note has been answered by an agent, so that the person can answer back. */
 const answered = (edit: Edit): boolean => edit.kind === 'note' && !aboutPage(edit) && (edit.status === 'landed' || edit.status === 'failed');
 
@@ -170,6 +173,7 @@ function statusLine(edit: Edit, agent: HubState['agent']): string {
     case 'applied':
       return 'Changed in the code. Checking the page';
     case 'landed':
+      if (edit.stopped) return 'Stopped. The code has its changes';
       if (edit.undo) return edit.direct ? 'Put back by Last Word' : 'Put back, says the agent';
       if (edit.confirmedBy === 'agent') return 'Done, says the agent';
       if (edit.direct) return edit.confirmedBy === 'page' ? 'Landed. Written straight into the code' : 'Written into the code. Checking the page';
@@ -200,6 +204,16 @@ function toneOf(edits: Edit[]): Edit['status'] {
   if (has('sent')) return 'sent';
   if (has('pending')) return 'pending';
   return 'landed';
+}
+
+/** Scrolls the list of a card, if it must, so that a note's box to answer in and the buttons under it are in view. */
+function showAnswer(box: HTMLElement): void {
+  const list = box.closest<HTMLElement>('.items');
+  const item = box.closest<HTMLElement>('.item');
+  if (!list || !item) return;
+  const end = list.getBoundingClientRect().top + list.clientTop + list.clientHeight - parseFloat(getComputedStyle(list).paddingBottom);
+  const below = item.getBoundingClientRect().bottom - end;
+  if (below > 0) list.scrollTop += Math.ceil(below);
 }
 
 /** One wording of a text, with what changed marked: struck out in the old one, underlaid in the new. */
@@ -1475,6 +1489,16 @@ class Editor {
       onEnter(field, go);
       const box = h('div', { class: 'answering' }, recorded.el, h('div', { class: 'answer' }, field, recorded.control(), plane));
       answers.set(id, box);
+      // The box grows as a clip is recorded into it, as that clip's pictures come, and as what is typed takes more
+      // lines. Each time, the card is scrolled so that the box and the buttons under it are in view, wherever the list
+      // was: a card that already holds a clip of the note is taller than it shows. How tall it was first is no reason.
+      let tall = 0;
+      new ResizeObserver(() => {
+        const height = box.offsetHeight;
+        const grew = tall > 0 && height > tall;
+        if (height) tall = height;
+        if (grew) showAnswer(box);
+      }).observe(box);
       // Measured once it is on the page.
       requestAnimationFrame(fit);
       return box;
@@ -1516,6 +1540,25 @@ class Editor {
 
     /** What the card shows now, as markup: it is drawn again only when that has changed. */
     let shown: string | null = null;
+    /** Watches what the list of the card holds, from one drawing to the next (`keepEnd`). */
+    let growth: ResizeObserver | null = null;
+    /**
+     * A list that is read at its end stays there as what it holds grows after it was drawn: the pictures of a clip
+     * come a moment later, and push the box to answer in and its buttons down, out of sight.
+     */
+    const keepEnd = (list: HTMLElement): void => {
+      growth?.disconnect();
+      // A scroll is judged by how tall the list was when it was last looked at: the browser tells of one a frame
+      // later, and what the list holds may have grown again in that frame, which would make the end look left.
+      let height = list.scrollHeight;
+      let atEnd = height - list.scrollTop - list.clientHeight < 8;
+      list.addEventListener('scroll', () => (atEnd = height - list.scrollTop - list.clientHeight < 8), { passive: true });
+      growth = new ResizeObserver(() => {
+        if (atEnd && list.isConnected) list.scrollTop = list.scrollHeight;
+        height = list.scrollHeight;
+      });
+      for (const item of list.children) growth.observe(item);
+    };
     const draw = (nodes: Child[]): void => {
       const parts = solid(nodes);
       const markup = parts.map((part) => (part instanceof Element ? part.outerHTML : String(part))).join('');
@@ -1542,6 +1585,7 @@ class Editor {
       const toEnd = (first && ids.length === 1) || atEnd;
       next.scrollTop = toEnd ? next.scrollHeight : top;
       if (toEnd) requestAnimationFrame(() => (next.scrollTop = next.scrollHeight));
+      keepEnd(next);
     };
 
     // A picture of a version that did not come when the card was last open is asked for again.
@@ -1644,8 +1688,8 @@ class Editor {
       code.setAttribute('aria-label', 'Open in editor');
       item.firstElementChild?.append(code);
     }
-    // A note that Last Word put back itself was answered by Last Word, not by the agent.
-    const by = edit.kind === 'note' && edit.direct ? 'Last Word' : 'Agent';
+    // A note that Last Word put back itself, or whose agent was stopped, was answered by Last Word, not by the agent.
+    const by = edit.kind === 'note' && (edit.direct || edit.stopped) ? 'Last Word' : 'Agent';
     if (edit.result && !failed && !round) item.append(h('div', { class: 'reply' }, h('span', { class: 'cap' }, by), edit.result));
     if (round && edit.status !== 'pending') {
       item.append(
@@ -1755,9 +1799,13 @@ class Editor {
           if (!picture || !this.peek.showBefore(picture)) return null;
           return () => this.peek.showBefore(null);
         });
-      } else if (was?.state === 'same' && edit.status === 'landed') {
-        meta.append(h('span', null, 'This looks the same as when the note was sent. The page may not have the new code yet.'));
-        actions.append(reload());
+      } else if ((was?.state === 'same' || was?.state === 'moved') && edit.status === 'landed') {
+        // A change of how the element moves does not show at rest, so loading the page again would show nothing new.
+        if (was.state === 'moved' || aboutMovement(edit)) meta.append(h('span', null, 'This looks the same at rest. What changed may be in how it moves.'));
+        else {
+          meta.append(h('span', null, 'This looks the same as when the note was sent. The page may not have the new code yet.'));
+          actions.append(reload());
+        }
       }
       actions.append(h('span', { class: 'grow' }));
       if (putBack) {

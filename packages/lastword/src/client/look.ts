@@ -49,6 +49,16 @@ const INHERITED = new Set([
  */
 const SKIPPED_STYLES = /^(?:animation|transition|cursor$|anchor-|position-anchor|position-try|position-visibility|view-transition|view-timeline|scroll-timeline|container-name|will-change|d$)|(?:^|-)(?:block|inline)(?:-|$)/;
 
+/**
+ * What says how an element moves by itself: its transitions and animations. A picture leaves them out, since they
+ * do not show at rest, so they are kept apart (`Look.moves`), to tell a change of them from no change at all.
+ */
+const MOTION = [
+  'transition-property', 'transition-duration', 'transition-timing-function', 'transition-delay', 'transition-behavior',
+  'animation-name', 'animation-duration', 'animation-timing-function', 'animation-delay', 'animation-iteration-count',
+  'animation-direction', 'animation-fill-mode', 'animation-play-state', 'animation-composition',
+];
+
 /** Elements that are left out of a picture altogether. */
 const DROPPED = new Set(['script', 'style', 'link', 'meta', 'base', 'title', 'template', 'noscript', 'slot']);
 /** Elements that would load or run something: a picture has an empty box of their size in their place. */
@@ -120,6 +130,8 @@ interface Taking {
   size: number;
   /** What tells this look from another one. */
   mark: string[];
+  /** The transitions and animations of each element, in the same order. */
+  moves: string[];
   /** The element the picture is of. */
   root: Element;
   /** The numbers the page draws with counters, read the first time the picture meets one. */
@@ -188,6 +200,7 @@ function copyElement(original: Element, parent: CSSStyleDeclaration | null, taki
   // An element in the middle of a movement looks different at every moment: only what it is counts.
   const moving = typeof original.getAnimations === 'function' && original.getAnimations().length > 0;
   taking.mark.push(`<${name} ${original.getAttribute('class') ?? ''}>${moving ? '' : styles}`);
+  taking.moves.push(MOTION.map((property) => style.getPropertyValue(property)).join(' '));
 
   if (canvas || BOXED.has(name)) return copy;
   if (original instanceof HTMLTextAreaElement) {
@@ -231,7 +244,7 @@ export function takeLook(element: HTMLElement): Look | null {
   if (!box.width || !box.height) return null;
   // Counted before anything is read: a large part of a page is turned down at once.
   if (element.getElementsByTagName('*').length >= MAX_ELEMENTS * 2) return null;
-  const taking: Taking = { elements: 0, size: 0, mark: [], root: element, counters: null };
+  const taking: Taking = { elements: 0, size: 0, mark: [], moves: [], root: element, counters: null };
   let copy: Element | null;
   try {
     // The outermost element is written out in full: where the picture is shown, nothing is handed down to it.
@@ -245,12 +258,23 @@ export function takeLook(element: HTMLElement): Look | null {
   copy.setAttribute('style', `${copy.getAttribute('style') ?? ''}margin:0;position:relative;inset:auto;float:none;transform:none;translate:none;rotate:none;scale:none;`);
   const html = copy.outerHTML;
   if (html.length > MAX_HTML) return null;
-  return { html, width: Math.round(box.width * 100) / 100, height: Math.round(box.height * 100) / 100, mark: digest(taking.mark.join('')) };
+  return {
+    html,
+    width: Math.round(box.width * 100) / 100,
+    height: Math.round(box.height * 100) / 100,
+    mark: digest(taking.mark.join('')),
+    moves: digest(taking.moves.join('\n')),
+  };
 }
 
-/** Whether an element looks now as it did in a picture of it. */
-export function looksLike(element: HTMLElement, look: Look): boolean {
-  return takeLook(element)?.mark === look.mark;
+/**
+ * Whether an element looks now as it did in a picture of it (`like`), and, when it does, whether it moves otherwise
+ * than it did then (`moved`): its transitions or animations changed, which the picture does not show.
+ */
+export function compareLook(element: HTMLElement, look: Look): { like: boolean; moved: boolean } {
+  const now = takeLook(element);
+  const like = now?.mark === look.mark;
+  return { like, moved: like && look.moves !== undefined && now?.moves !== look.moves };
 }
 
 /**

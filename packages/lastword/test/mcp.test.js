@@ -13,7 +13,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { ErrorCode, ListResourcesResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { startHub } from '../dist/hub/server.js';
 import { FILM, clipOf } from './support.js';
-import { CHANNEL_INSTRUCTIONS, CHANNEL_MESSAGE, INSTRUCTIONS } from '../dist/mcp/guide.js';
+import { CHANNEL_INSTRUCTIONS, CHANNEL_MESSAGE, DATA_NOTICE, INSTRUCTIONS } from '../dist/mcp/guide.js';
+import { describeSelfWrites, workMessage } from '../dist/mcp/describe.js';
 import { Hubs } from '../dist/mcp/hubs.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -203,6 +204,20 @@ test('an agent that only came for what was waiting is not told to keep watching'
   // Asked to wait, it is a watching agent again.
   const watching = await waitForEdits(1);
   assert.match(watching, /Call wait_for_edits again to keep watching\./);
+});
+
+test('what the dev server changed in the code itself since the last turn is handed to an agent of the person\'s own as data, file by file, from the folder it works in', () => {
+  const changed = describeSelfWrites(
+    [{ file: 'src/Card.tsx', did: 'took version 2 of a note out again, after the person tried it', note: 'Show the cards in another way' }],
+    root,
+    app,
+  );
+  const message = workMessage({ edits: [{ id: 'n1', kind: 'note', note: 'Bolder' }], variations: [], lastWordChanged: changed }, 0);
+  const data = JSON.parse(message.slice(message.indexOf('{')));
+  assert.deepEqual(data.lastWordChanged, [{ file: 'apps/web/src/Card.tsx', lastWord: 'took version 2 of a note out again, after the person tried it', note: 'Show the cards in another way' }]);
+  // What it means is said with the work, above the data; without any, nothing is said of it.
+  assert.ok(message.indexOf('"lastWordChanged" lists the files') < message.indexOf(DATA_NOTICE));
+  assert.doesNotMatch(workMessage({ edits: [{ id: 'n1', kind: 'note', note: 'Bolder' }], variations: [] }, 0), /lastWordChanged/);
 });
 
 test('variations are asked of the agent and shown to the person', async () => {

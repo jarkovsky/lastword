@@ -558,7 +558,7 @@ test('Reject puts back at once what the agent wrote, when Last Word is certain: 
     await pause(700);
     assert.equal(runs().length, before);
     const lines = (await talk.call('GET', '/api/state')).activity.map((line) => `${line.kind}: ${line.text}`);
-    assert.ok(lines.includes('done: Put back src/Card.tsx, src/styles.css, src/Badge.tsx as it was before the note.'));
+    assert.ok(lines.includes('done: Put back src/Card.tsx, src/styles.css, src/Badge.tsx as they were before the note.'));
     // Turned down again: there is nothing to turn down.
     assert.match((await talk.call('POST', '/api/reject', { id: 'p1' })).error, /turned down/);
 
@@ -620,6 +620,86 @@ test('two pages that reject the same note at once: it is put back once, and the 
   }
 });
 
+test('what a run that was stopped had written for a note is put back by the hub, when it is certain', async () => {
+  writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
+  const hub = await hubFor();
+  const talk = caller(hub);
+  try {
+    plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }, { file: 'src/styles.css', from: 'red', to: 'pink' }], hangAfter: true });
+    await talk.call('POST', '/api/edits', note('p9', 'Make the card lighter'));
+    await talk.call('POST', '/api/send', { ids: ['p9'] });
+    await until(async () => text(root, 'src/styles.css').includes('pink') && (await talk.editOf('p9')).status === 'working', 'the agent to change the code');
+    await talk.call('POST', '/api/agent/stop', {});
+    const stopped = await until(async () => {
+      const state = await talk.call('GET', '/api/state');
+      return state.agent.own.running ? null : state.edits.find((item) => item.id === 'p9');
+    }, 'the run to stop');
+    assert.deepEqual([stopped.status, stopped.stopped], ['landed', true]);
+    assert.equal(stopped.result, 'You stopped the agent before it was done. What it had changed is in the code: src/Card.tsx, src/styles.css.');
+    const rejected = await talk.call('POST', '/api/reject', { id: 'p9' });
+    assert.deepEqual([rejected.direct, rejected.undo, rejected.stopped], [true, true, undefined]);
+    assert.equal(card(), CARD);
+    assert.equal(text(root, 'src/styles.css'), '.card { color: red; }\n');
+    // What was asked, and that Last Word said the agent was stopped, are in the note's history.
+    assert.deepEqual(rejected.thread.map((turn) => turn.by), ['person', 'lastword']);
+    await talk.call('POST', '/api/dismiss', { ids: ['p9'] });
+  } finally {
+    plan({ mode: 'apply' });
+    await hub.close();
+  }
+});
+
+test('the next turn of each agent is told, as data, what Last Word put back in the code by itself since its last one, file by file', async () => {
+  writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
+  const hub = await hubFor();
+  const talk = caller(hub);
+  const mine = (path, body) => talk.call(path.startsWith('work') ? 'GET' : 'POST', `/agent/${path}${path.includes('?') ? '&' : '?'}agent=mine`, body);
+  try {
+    // An agent of the person's own has a turn first. Waiting, it comes before the hub's own agent.
+    await mine('hello');
+    await mine('waiting', { waiting: true });
+    await talk.call('POST', '/api/edits', note('q0', 'Say hello'));
+    await talk.call('POST', '/api/send', { ids: ['q0'] });
+    const first = await mine('work?wait=0');
+    assert.deepEqual([first.edits.map((edit) => edit.id), first.lastWord], [['q0'], undefined]);
+    await mine('results', { results: [{ id: 'q0', status: 'applied' }] });
+    await mine('waiting', { waiting: false });
+
+    // The hub's agent changes two files for a note, which is rejected: Last Word puts them back itself.
+    await answered(talk, 'q1', [
+      { file: 'src/Card.tsx', from: 'card warm', to: 'card light' },
+      { file: 'src/styles.css', from: 'red', to: 'pink' },
+    ]);
+    assert.equal(workOf(runs().at(-1)).lastWordChanged, undefined);
+    assert.equal((await talk.call('POST', '/api/reject', { id: 'q1' })).direct, true);
+    const back = [
+      { file: 'src/Card.tsx', lastWord: 'put the code back as it was before a note, which the person rejected', note: 'Make the card lighter' },
+      { file: 'src/styles.css', lastWord: 'put the code back as it was before a note, which the person rejected', note: 'Make the card lighter' },
+    ];
+
+    // Its next turn is told, and told once.
+    await answered(talk, 'q2', []);
+    assert.deepEqual(workOf(runs().at(-1)).lastWordChanged, back);
+    assert.match(runs().at(-1).prompt, /"lastWordChanged" lists the files the dev server changed itself since your last turn/);
+    await answered(talk, 'q3', []);
+    assert.equal(workOf(runs().at(-1)).lastWordChanged, undefined);
+    assert.doesNotMatch(runs().at(-1).prompt, /"lastWordChanged" lists/);
+
+    // The agent of the person's own is told at its next turn as well: it saw the code before.
+    await mine('waiting', { waiting: true });
+    await talk.call('POST', '/api/edits', note('q4', 'Say goodbye'));
+    await talk.call('POST', '/api/send', { ids: ['q4'] });
+    const next = await mine('work?wait=0');
+    assert.deepEqual(next.lastWord.map(({ file, did, note: asked }) => ({ file, lastWord: did, note: asked })), back);
+    await mine('results', { results: [{ id: 'q4', status: 'applied' }] });
+    await talk.call('POST', '/api/dismiss', { ids: ['q0', 'q1', 'q2', 'q3', 'q4'] });
+  } finally {
+    await mine('waiting', { waiting: false });
+    await mine('bye');
+    await hub.close();
+  }
+});
+
 test('a hub that is started again still puts back what its agent wrote before', async () => {
   writeFiles(root, { 'src/Card.tsx': CARD });
   const first = await hubFor();
@@ -630,6 +710,8 @@ test('a hub that is started again still puts back what its agent wrote before', 
     const rejected = await caller(second).call('POST', '/api/reject', { id: 'p3' });
     assert.equal(rejected.direct, true);
     assert.equal(card(), CARD);
+    // One file is said to be as it was; several, as they were.
+    assert.equal((await caller(second).call('GET', '/api/state')).activity.at(-1).text, 'Put back src/Card.tsx as it was before the note.');
     await caller(second).call('POST', '/api/dismiss', { ids: ['p3'] });
   } finally {
     await second.close();

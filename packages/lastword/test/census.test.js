@@ -290,6 +290,38 @@ test('a run stopped while its census is taken never starts Claude Code, and what
   }
 });
 
+test('what Last Word put back itself, handed to a run that was stopped while its census was taken, is told to the next run', async () => {
+  writeFileSync(join(root, 'src/Card.tsx'), CARD);
+  try {
+    plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
+    await call('POST', '/api/edits', note('c9'));
+    await call('POST', '/api/send', { ids: ['c9'] });
+    await settled('c9');
+    assert.equal((await call('POST', '/api/reject', { id: 'c9' })).direct, true);
+    assert.equal(readFileSync(join(root, 'src/Card.tsx'), 'utf8'), CARD);
+    plan({ mode: 'apply' });
+    // The next run is stopped before Claude Code starts, so its agent heard nothing of the put-back.
+    const from = runs().length;
+    const held = holdCensus();
+    try {
+      await call('POST', '/api/edits', note('c10'));
+      await call('POST', '/api/send', { ids: ['c10'] });
+      await until(() => held.started === 1, 'the census to begin');
+      await call('POST', '/api/agent/stop', {});
+    } finally {
+      held.restore();
+    }
+    await until(async () => !(await state()).agent.own.running && (await editOf('c10')).status === 'pending', 'the run to end');
+    assert.equal(runs().length, from);
+    await call('POST', '/api/send', { ids: ['c10'] });
+    await settled('c10');
+    assert.deepEqual(workOf(runs().at(-1)).lastWordChanged?.map((one) => one.file), ['src/Card.tsx']);
+  } finally {
+    plan({ mode: 'apply' });
+    await call('POST', '/api/dismiss', { ids: ['c9', 'c10'] });
+  }
+});
+
 test('an edit taken back while the census is taken is left out of the run, and the run goes on with the rest', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), CARD);
   const from = runs().length;

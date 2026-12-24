@@ -71,6 +71,12 @@ export interface EditTarget {
   tag: string;
   /** Nearby text that helps a reader place the element, such as the closest heading. */
   context?: string;
+  /**
+   * Where a note's element stood when the note was made among the elements of its kind (`tag`) that its file put
+   * on the page, in the page's order: the `at`th of `of`, from 0, and the first words of each of them. It is found
+   * there again when its places and its words have changed, as long as nothing else among them did.
+   */
+  among?: { at: number; of: number; words: string[] };
 }
 
 /** One thing said about a note before the request that stands now. `lastword` is the dev server, which put the code back itself. */
@@ -316,6 +322,11 @@ export interface Edit {
    */
   direct?: boolean;
   /**
+   * For a note: the person stopped the hub's agent after it had changed the code for the note. The note stands
+   * answered by Last Word, which says so and names what was changed, to be resolved or rejected like any other.
+   */
+  stopped?: boolean;
+  /**
    * For a retyped text that went to the agent: why the dev server did not write it into the code itself.
    * For a note that went to the agent: why the dev server did not put its code back, or a chosen version in, itself.
    * In the dev server's own words: a person is told it only in plain words (`shared/why.ts`).
@@ -349,6 +360,11 @@ export interface Look {
   height: number;
   /** Two looks of the same element with the same mark look the same. */
   mark: string;
+  /**
+   * Two looks of the same element with the same `moves` have the same transitions and animations, which a
+   * picture leaves out: they do not show at rest.
+   */
+  moves?: string;
   /**
    * Which of the elements written at the same place of the code it was, and how many there were:
    * a card in a row of cards. That finds it again when the agent's change gave it other words.
@@ -444,6 +460,18 @@ export interface AgentWork {
   again?: string[];
   /** What the dev server's own agent replaced in the code for a note so far, by the note's id. */
   made?: Record<string, MadeLog>;
+  /** What the dev server changed in the code itself since this agent last took work, file by file, oldest first. */
+  lastWord?: SelfWrite[];
+}
+
+/**
+ * One file the dev server changed by itself, without an agent: it put the code back as it was before a note, or took
+ * a version of a note out of the code or put one in. `note` is what the note asked, as the person wrote it.
+ */
+export interface SelfWrite {
+  file: string;
+  did: string;
+  note: string;
 }
 
 export interface EditResult {

@@ -1,7 +1,7 @@
 import type { EditResult, Reported } from '../shared/protocol.js';
 import { packageVersion } from '../version.js';
 import { noteOf, wordingsOf } from './answers.js';
-import { type Described, describeEdit, describeVariation, nextStep, workMessage } from './describe.js';
+import { type Described, describeEdit, describeSelfWrites, describeVariation, nextStep, workMessage } from './describe.js';
 import {
   CHANNEL_INSTRUCTIONS,
   CHANNEL_MESSAGE,
@@ -47,6 +47,8 @@ const text = (message: string, isError = false): ToolResult => ({
 export async function runBridge(options: BridgeOptions): Promise<void> {
   const hubs = new Hubs(options.root, options.channel);
   const queue: Queued[] = [];
+  /** What the dev servers changed in the code themselves since the agent's last turn, for the next batch it gets. */
+  let changed: Record<string, unknown>[] = [];
   /** Which dev server each edit or request came from, by its project folder. */
   const origin = new Map<string, string>();
   let waiters = 0;
@@ -55,6 +57,7 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
 
   const enqueue = (taken: TakenWork[]): void => {
     for (const { link, work } of taken) {
+      changed.push(...describeSelfWrites(work.lastWord ?? [], options.root, link.info.root));
       const again = new Set(work.again);
       for (const edit of work.edits) {
         origin.set(edit.id, link.info.root);
@@ -73,7 +76,8 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
 
   /** Hands over as much of the queue as fits in one result. */
   const nextBatch = (): ToolResult => {
-    const batch: Described = { edits: [], variations: [] };
+    const batch: Described = { edits: [], variations: [], ...(changed.length ? { lastWordChanged: changed } : {}) };
+    changed = [];
     let size = 0;
     while (queue.length) {
       const next = queue[0];

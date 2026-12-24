@@ -352,6 +352,69 @@ test('a note is a conversation: an answer goes on from what was said, and a note
   assert.deepEqual(saved.made, {});
 });
 
+test('a note whose run is stopped after the agent changed the code stands answered, says so, and is rejected or resolved; one stopped before any change waits unsent', async () => {
+  writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
+  const stop = async (id) => {
+    await call('POST', '/api/agent/stop', {});
+    await until(async () => !(await state()).agent.own.running, 'the run to stop');
+    return editOf(id);
+  };
+  const lastLine = async () => (({ kind, text }) => `${kind}: ${text}`)((await state()).activity.at(-1));
+
+  // Stopped before it changed anything: the note waits on the page again, unsent, as before.
+  plan({ mode: 'hang' });
+  await call('POST', '/api/edits', cardNote('s1', 'Make the card lighter'));
+  await call('POST', '/api/send', { ids: ['s1'] });
+  await until(async () => (await editOf('s1')).status === 'working' && (await state()).agent.own.running, 'the run to start');
+  let note = await stop('s1');
+  assert.deepEqual([note.status, note.stopped, note.result], ['pending', undefined, undefined]);
+  assert.equal(await lastLine(), 'stopped: Stopped. What it had not finished is waiting on the page again.');
+
+  // Stopped after it changed the code: the note does not go back unsent as if nothing had happened.
+  plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }], hangAfter: true });
+  await call('POST', '/api/send', { ids: ['s1'] });
+  await until(async () => cardFile().includes('card light') && (await editOf('s1')).status === 'working', 'the agent to change the code');
+  note = await stop('s1');
+  assert.deepEqual([note.status, note.stopped, note.note], ['landed', true, 'Make the card lighter']);
+  assert.equal(note.result, 'You stopped the agent before it was done. What it had changed is in the code: src/Card.tsx.');
+  assert.equal(await lastLine(), 'stopped: Stopped. What it had changed is in the code, to resolve or reject.');
+  // Rejected, what it changed is put back, by the agent here, which is told what was replaced.
+  plan({ mode: 'apply' });
+  await call('POST', '/api/reject', { id: 's1' });
+  await settled('s1');
+  note = await editOf('s1');
+  assert.deepEqual([note.status, note.undo, note.stopped], ['landed', true, undefined]);
+  assert.deepEqual(handed('s1').edit.made, [{ file: 'src/Card.tsx', replaced: 'card warm', with: 'card light' }]);
+  assert.match(cardFile(), /card warm"/);
+  // Last Word said it was stopped; that is in the note's history as Last Word's.
+  assert.deepEqual(note.thread.map((turn) => turn.by), ['person', 'lastword']);
+  await call('POST', '/api/dismiss', { ids: ['s1'] });
+
+  // An answer, stopped after it changed the code: the note stands answered with it, what was asked before in its history.
+  plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
+  await call('POST', '/api/edits', cardNote('s2', 'Make the card lighter'));
+  await call('POST', '/api/send', { ids: ['s2'] });
+  await settled('s2');
+  // Stopped before it changed anything, an answer leaves the note as it was answered.
+  plan({ mode: 'hang' });
+  await call('POST', '/api/follow', { id: 's2', note: 'Even lighter' });
+  await until(async () => (await editOf('s2')).status === 'working' && (await state()).agent.own.running, 'the answer to be taken');
+  note = await stop('s2');
+  assert.deepEqual([note.status, note.note, note.result, note.thread, note.stopped], ['landed', 'Make the card lighter', 'Looked at: Make the card lighter', undefined, undefined]);
+  plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card light', to: 'card lighter' }], hangAfter: true });
+  await call('POST', '/api/follow', { id: 's2', note: 'Even lighter' });
+  await until(async () => cardFile().includes('card lighter') && (await editOf('s2')).status === 'working', 'the agent to change the code');
+  note = await stop('s2');
+  assert.deepEqual([note.status, note.stopped, note.note], ['landed', true, 'Even lighter']);
+  assert.deepEqual(note.thread.map((turn) => `${turn.by}: ${turn.text}`), ['person: Make the card lighter', 'agent: Looked at: Make the card lighter']);
+  assert.match(note.result, /^You stopped the agent before it was done/);
+  // Resolved, it is gone, and the code keeps what was changed.
+  await call('POST', '/api/dismiss', { ids: ['s2'] });
+  assert.equal(await editOf('s2'), undefined);
+  assert.match(cardFile(), /card lighter"/);
+  plan({ mode: 'apply' });
+});
+
 test('only a note the agent has answered is answered back, and an answer that is taken back leaves the note as it stood', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
   plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
@@ -532,5 +595,38 @@ test('without Claude Code the page is told why, and what was sent waits', async 
     assert.equal((await state(other)).edits[0].status, 'sent');
   } finally {
     await other.close();
+  }
+});
+
+test('the agent is a session of its own: what made the dev server part of a Claude Code session is left out, and what sets Claude Code up stays', async () => {
+  // What a Claude Code session sets for what it runs, as for a dev server started from its terminal.
+  const session = {
+    CLAUDECODE: '1',
+    CLAUDE_CODE_CHILD_SESSION: '1',
+    CLAUDE_CODE_CHILD_NOTES_DIR: join(root, '.notes'),
+    CLAUDE_CODE_SESSION_ID: 'the-terminal-session',
+    CLAUDE_CODE_SESSION_ATTENDED: '1',
+    CLAUDE_CODE_MESSAGING_SOCKET: join(root, '.socket'),
+    CLAUDE_CODE_MESSAGING_TOKEN: 'a-token',
+    CLAUDE_CODE_ENTRYPOINT: 'cli',
+    CLAUDE_PID: '4242',
+    AI_AGENT: 'claude-code',
+    CLAUDE_EFFORT: 'max',
+  };
+  // What sets Claude Code up for the person.
+  const setup = { ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', CLAUDE_CONFIG_DIR: join(root, '.claude'), CLAUDE_CODE_USE_BEDROCK: '0' };
+  Object.assign(process.env, session, setup);
+  try {
+    plan({ mode: 'apply' });
+    const message = { ...edit('env1', '', ''), kind: 'note', note: 'Who are you?', target: { callers: [], tag: 'page' }, resolution: undefined };
+    await call('POST', '/api/edits', message);
+    await call('POST', '/api/send', { ids: ['env1'] });
+    await until(async () => !(await editOf('env1')) && !(await state()).agent.own.running, 'the message to be answered');
+    const { env } = runs().at(-1);
+    for (const name of Object.keys(session)) assert.equal(env.includes(name), false, `${name} is left out`);
+    for (const name of Object.keys(setup)) assert.equal(env.includes(name), true, `${name} stays`);
+    assert.ok(env.includes('PATH'));
+  } finally {
+    for (const name of [...Object.keys(session), ...Object.keys(setup)]) delete process.env[name];
   }
 });
