@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { type HubChoices, ensureHub } from './hub/ensure.js';
+import { packageVersion } from './version.js';
 
 /** The parts of a Next.js config this wrapper reads or writes. */
 interface LooseConfig {
@@ -49,7 +49,7 @@ export function withLastWord<Config extends object = Record<string, unknown>>(
 
     // Turbopack keeps compiled files between runs and does not notice a new version of
     // a loader. The version is an option so that an upgrade compiles everything again.
-    const loader = { loader: fileURLToPath(new URL('./loader.cjs', import.meta.url)), options: { root, version: ownVersion() } };
+    const loader = { loader: fileURLToPath(new URL('./loader.cjs', import.meta.url)), options: { root, version: packageVersion() ?? '' } };
     const rule = { loaders: [loader], condition: { not: 'foreign' } };
     const loose = resolved as LooseConfig;
     const userWebpack = loose.webpack;
@@ -72,15 +72,6 @@ export function withLastWord<Config extends object = Record<string, unknown>>(
     };
     return wrapped as Config;
   };
-}
-
-function ownVersion(): string {
-  try {
-    const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: string };
-    return manifest.version ?? '';
-  } catch {
-    return '';
-  }
 }
 
 export default withLastWord;

@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs';
-import type { EditResult } from '../shared/protocol.js';
-import { type Described, describeEdit, describeVariation, nextStep, workMessage } from './describe.js';
+import type { EditResult, Reported } from '../shared/protocol.js';
+import { packageVersion } from '../version.js';
+import { noteOf, wordingsOf } from './answers.js';
+import { type Described, describeEdit, describeSelfWrites, describeVariation, nextStep, workMessage } from './describe.js';
 import {
   CHANNEL_INSTRUCTIONS,
   CHANNEL_MESSAGE,
@@ -43,18 +44,11 @@ const text = (message: string, isError = false): ToolResult => ({
   ...(isError ? { isError: true } : {}),
 });
 
-function version(): string {
-  try {
-    const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version?: string };
-    return manifest.version ?? '0.0.0';
-  } catch {
-    return '0.0.0';
-  }
-}
-
 export async function runBridge(options: BridgeOptions): Promise<void> {
   const hubs = new Hubs(options.root, options.channel);
   const queue: Queued[] = [];
+  /** What the dev servers changed in the code themselves since the agent's last turn, for the next batch it gets. */
+  let changed: Record<string, unknown>[] = [];
   /** Which dev server each edit or request came from, by its project folder. */
   const origin = new Map<string, string>();
   let waiters = 0;
@@ -63,6 +57,7 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
 
   const enqueue = (taken: TakenWork[]): void => {
     for (const { link, work } of taken) {
+      changed.push(...describeSelfWrites(work.lastWord ?? [], options.root, link.info.root));
       const again = new Set(work.again);
       for (const edit of work.edits) {
         origin.set(edit.id, link.info.root);
@@ -81,7 +76,8 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
 
   /** Hands over as much of the queue as fits in one result. */
   const nextBatch = (): ToolResult => {
-    const batch: Described = { edits: [], variations: [] };
+    const batch: Described = { edits: [], variations: [], ...(changed.length ? { lastWordChanged: changed } : {}) };
+    changed = [];
     let size = 0;
     while (queue.length) {
       const next = queue[0];
@@ -162,7 +158,7 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
         const answer = await link.report(items);
         for (const item of answer.results) {
           origin.delete(item.id);
-          lines.push(`${item.id}: ${verdict(item.status)}`);
+          lines.push(`${item.id}: ${verdict(item.version ?? item.status)}`);
         }
       } catch (error) {
         for (const item of items) lines.push(`${item.id}: not recorded (${String((error as Error).message ?? error)})`);
@@ -172,12 +168,12 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
     return text(`${lines.join('\n')}\n\n${then()}${waiting}`);
   }
 
-  async function submitVariations(id: string, options_: string[], failure?: string): Promise<ToolResult> {
+  async function submitVariations(id: string, wordings: string[], failure?: string): Promise<ToolResult> {
     await hubs.discover();
     const link = linkFor(id);
     if (!link) return text(`No running dev server knows the request ${id}.`, true);
     try {
-      await link.answerVariation(id, options_, failure);
+      await link.answerVariation(id, wordings, failure);
       origin.delete(id);
       return text(`Shown to the person. ${then()}`);
     } catch {
@@ -251,19 +247,17 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
             .map((result) => ({
               id: String(result.id),
               status: result.status === 'failed' ? 'failed' : 'applied',
-              note: typeof result.note === 'string' && result.note.trim() ? result.note.trim().slice(0, 600) : undefined,
+              note: noteOf(result.note),
             }));
           if (!clean.length) return text('Pass "results": one {id, status} for each edit.', true);
           return await reportEdits(clean);
         }
         case 'submit_variations': {
           const id = typeof input.id === 'string' ? input.id : '';
-          const options_ = Array.isArray(input.options)
-            ? input.options.filter((option): option is string => typeof option === 'string' && !!option.trim()).map((option) => option.trim())
-            : [];
+          const wordings = wordingsOf(input.options);
           const failure = typeof input.failed === 'string' && input.failed.trim() ? input.failed.trim() : undefined;
-          if (!id || (!options_.length && !failure)) return text('Pass the request "id" and "options", or "failed" with a reason.', true);
-          return await submitVariations(id, options_, options_.length ? undefined : failure);
+          if (!id || (!wordings.length && !failure)) return text('Pass the request "id" and "options", or "failed" with a reason.', true);
+          return await submitVariations(id, wordings, wordings.length ? undefined : failure);
         }
         default:
           return text(`Last Word has no tool named ${name}.`, true);
@@ -284,7 +278,7 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
   };
 
   const server = new StdioServer({
-    info: { name: 'lastword', version: version() },
+    info: { name: 'lastword', version: packageVersion() ?? '0.0.0' },
     capabilities: {
       tools: {},
       ...(options.channel ? { experimental: { 'claude/channel': {} } } : {}),
@@ -318,7 +312,7 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
   server.start();
 }
 
-function verdict(status: string): string {
+function verdict(status: Reported['status'] | NonNullable<Reported['version']>): string {
   switch (status) {
     case 'landed':
       return 'landed. The change was confirmed.';
@@ -330,6 +324,17 @@ function verdict(status: string): string {
       return 'the person took this edit back before you finished. Nothing more to do.';
     case 'unknown':
       return 'no such edit. The person may have discarded it.';
+    // A turn of a note's versions.
+    case 'shown':
+      return 'the page has taken the picture of this version. Its next step, putting it back, is waiting for you.';
+    case 'same':
+      return 'this version looked exactly as the element did before, so it is not offered. Its next step, putting it back, is waiting for you.';
+    case 'unseen':
+      return 'no page took a picture of this version. Its next step, putting it back, is waiting for you.';
+    case 'next':
+      return 'recorded. Its next step is waiting for you.';
+    case 'ready':
+      return 'the code is as it was, and the versions are ready for the person to compare.';
     default:
       return status;
   }

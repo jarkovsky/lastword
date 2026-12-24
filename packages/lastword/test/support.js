@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+/** What the unit tests share: small projects on disk, the stamps a page would send for them, and a way to talk to a hub. */
+
+/** A new empty folder, by its real path: on macOS the temporary folder is reached through a link. */
+export const folder = (prefix) => realpathSync(mkdtempSync(join(tmpdir(), `lw-${prefix}-`)));
+
+/** Writes files by their path in `root`, making the folders they need. A value that is not a string is written as JSON. */
+export function writeFiles(root, files) {
+  for (const [file, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), typeof content === 'string' ? content : JSON.stringify(content));
+  }
+  return root;
+}
+
+/** What a package manager does for a package of a monorepo: a link in node_modules, not a copy. */
+export function linkPackage(root, name, folder) {
+  mkdirSync(dirname(join(root, 'node_modules', name)), { recursive: true });
+  symlinkSync(join(root, folder), join(root, 'node_modules', name));
+}
+
+/** The stamp a page sends for the `nth` element that opens with `opening` in `code`: where its `<` is. */
+export function stampOf(code, file, opening, nth = 0) {
+  let at = -1;
+  for (let i = 0; i <= nth; i++) at = code.indexOf(opening, at + 1);
+  assert.notEqual(at, -1, `${opening} is in ${file}`);
+  const lines = code.slice(0, at).split('\n');
+  return `${file}:${lines.length}:${lines[lines.length - 1].length + 1}`;
+}
+
+/** Asks a hub what a page or an agent would, with its token, and reads the answer as JSON. */
+export function talkTo(hub) {
+  return (method, path, body) =>
+    fetch(`http://127.0.0.1:${hub.port}${path}`, {
+      method,
+      headers: { 'x-lastword-token': hub.token, 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }).then((response) => response.json());
+}
+
+export const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Asks `check` again and again until it gives something, and gives that; fails the test when `ms` go by first. */
+export async function until(check, what, ms = 8000) {
+  for (const end = Date.now() + ms; Date.now() < end; await pause(40)) {
+    const found = await check();
+    if (found) return found;
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+/** The runs of the stand-in for Claude Code (`fixtures/fake-claude.mjs`), as it logs them in `log`, oldest first. */
+export const runsIn = (log) => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+
+/** The work a run was handed: the JSON at the end of its prompt. */
+export const workOf = (run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1));
+
+/**
+ * Opens a page's stream of a hub's state, as an open tab does: with a ticket it asks for with the token in a header,
+ * since the stream's address never holds the token. `query` names the tab and the page. Gives what closes it.
+ */
+export async function openStream(hub, query = '') {
+  const { ticket } = await talkTo(hub)('POST', '/api/ticket');
+  const stop = new AbortController();
+  const response = await fetch(`http://127.0.0.1:${hub.port}/api/events?ticket=${ticket}${query ? `&${query}` : ''}`, { signal: stop.signal });
+  assert.equal(response.status, 200);
+  void response.body.pipeTo(new WritableStream()).catch(() => undefined);
+  return stop;
+}
+
+/** A small JPEG image, and the same as a page sends it with a clip: as a `data:` URL. */
+export const FRAME = readFileSync(new URL('./fixtures/frame.jpg', import.meta.url));
+export const PICTURE = `data:image/jpeg;base64,${FRAME.toString('base64')}`;
+
+/**
+ * The start of a WebM video as a browser's recorder writes it: an EBML header that names its kind, and a segment of
+ * unknown length, then bytes. The hub reads no further than that, so this stands in for a film. `size` is its length.
+ */
+export const filmOf = (size = 2048) => {
+  const head = Buffer.from([
+    0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01, 0x42, 0xf2, 0x81, 0x04, 0x42, 0xf3, 0x81, 0x08,
+    0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d, 0x42, 0x87, 0x81, 0x04, 0x42, 0x85, 0x81, 0x02,
+    0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  ]);
+  return Buffer.concat([head, Buffer.alloc(Math.max(0, size - head.length), 0x2a)]);
+};
+export const FILM = `data:video/webm;base64,${filmOf().toString('base64')}`;
+
+/** A clip as a page sends it: so many pictures, a second and a half apart. */
+export const clipOf = (count = 2) => ({
+  frames: Array.from({ length: count }, (_, index) => ({ at: index * 1.5, data: PICTURE })),
+  seconds: (count - 1) * 1.5 + 0.2,
+});
+
+/** A component that shows the rows a page hands it, each with a label only a screen reader hears. */
+export const BEFORE_AFTER = [
+  'export function BeforeAfter({ rows, afterLabel }) {',
+  '  return rows.map((row) => (',
+  '    <p key={row.after}>',
+  '      <span>',
+  '        <span className="sr-only">{afterLabel}: </span>',
+  '        {row.after}',
+  '      </span>',
+  '    </p>',
+  '  ));',
+  '}',
+  '',
+].join('\n');

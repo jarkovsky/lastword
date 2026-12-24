@@ -1,10 +1,11 @@
-import { type Edit, type EditTarget, type HubState, type Look, PAGE_TAG, type Resolution, type TextPart, type VariationRequest } from '../shared/protocol.js';
+import { type Edit, type EditTarget, type HubState, type Look, PAGE_TAG, type Resolution, type VariationRequest, aboutPage } from '../shared/protocol.js';
 import type { HubClient } from './api.js';
 import {
   CLONE_ATTR,
+  DATA_TAG,
   HIDDEN_ATTR,
-  LOCKED_ATTR,
   STAMP_ATTR,
+  UNSEEN_ATTR,
   caretOffsetIn,
   chainOf,
   cleanHtml,
@@ -18,6 +19,7 @@ import {
   inUi,
   layoutOf,
   normalize,
+  pagesOwn,
   placeCaret,
   randomId,
   sameChain,
@@ -26,38 +28,18 @@ import {
   textNodesIn,
   withoutStamps,
   wordsOf,
-  type Layout,
 } from './dom.js';
-import { looksLike, takeLook } from './look.js';
+import { compareLook, takeLook } from './look.js';
+import { type Taken, toUpload } from './record.js';
+import { type Atom, type Change, atomsOf, keepEdgeSpace, lockAtom, textChanges, unlock } from './retype.js';
+import { Shots } from './shots.js';
+import { type SetAside, putBack, setUnseenAside } from './unseen.js';
 
 /** A text node that shows an edit instead of what the framework last rendered. */
 interface Override {
   editId: string;
   /** What the framework rendered: the text as it is in source. */
   truth: string;
-}
-
-/** One stretch of a text node that mixes written words with data. */
-interface Piece {
-  fixed: boolean;
-  /** The text as the framework rendered it. */
-  text: string;
-  /** The text the page showed when editing began. */
-  shown: string;
-  lock?: HTMLElement;
-}
-
-/** One text node of the block being edited, and what stands for it in the copy. */
-interface Atom {
-  original: Text;
-  truth: string;
-  shown: string;
-  /** The copy's node. Null once it has been split into pieces. */
-  copy: Text | null;
-  pristine: Text | null;
-  kind: 'fixed' | 'data' | 'mixed';
-  lock?: HTMLElement;
-  pieces?: Piece[];
 }
 
 /** A block being edited right now. The person types into `clone`; `block` is hidden and untouched. */
@@ -72,6 +54,8 @@ export interface ActiveEdit {
   shape: string;
   /** Set when the copy is the preview of an edit that already exists. */
   editId?: string;
+  /** Words hidden from the eye that are out of the copy while it is typed into (`unseen.ts`). */
+  aside: SetAside[];
 }
 
 /** A copy that stands in for a block until the code catches up. */
@@ -81,41 +65,63 @@ interface Preview {
   clone: HTMLElement;
 }
 
-interface Change {
-  atom: Atom;
-  after: string;
-}
-
 export interface SessionHooks {
   /** Something visible changed: edits, statuses, or where they sit on the page. */
   changed(): void;
   notify(message: string): void;
 }
 
+/** What a person is told when a request to the hub got no answer. */
+export const UNREACHABLE = 'Could not reach the dev server.';
+
 /** Statuses in which an edit can still be retyped or thrown away without asking the agent. */
 const REPLACEABLE = new Set<Edit['status']>(['pending', 'sent', 'failed', 'mismatch']);
+/** Statuses in which the page shows an edit by writing it in itself, since the framework does not show it yet. */
 const SHOWN = new Set<Edit['status']>(['pending', 'sent', 'working', 'applied']);
+/** Whether an agent has an edit in hand: what it touches cannot be retyped until the agent is done. */
+export const inHand = (edit: Edit): boolean => edit.status === 'working' || edit.status === 'applied';
+/** Whether an edit did not work out. Retyping its text starts it over. */
+const gaveUp = (edit: Edit): boolean => edit.status === 'failed' || edit.status === 'mismatch';
 /**
  * Whether the code is said to hold an edit while this page has yet to show it by itself:
- * an agent reported it done, or Last Word wrote it into the file. Either way the page is
- * the proof, and the edit is watched until the framework renders the new text.
+ * an agent reported it done, the hub found its words in the code, or Last Word wrote it into
+ * the file. Either way the page is the proof, and the edit is watched until the framework
+ * renders the new text. Words found in the code may be another copy of them, in another place.
  */
 const unproven = (edit: Edit | undefined): boolean =>
-  !!edit && (edit.status === 'applied' || (edit.status === 'landed' && !!edit.direct && edit.confirmedBy === 'source'));
-/** How long the page waits for a code change to show after the agent reports it. */
+  !!edit && (edit.status === 'applied' || (edit.status === 'landed' && edit.confirmedBy === 'source'));
+/** How long the page waits for a code change to show after the code is said to hold it (`unproven`). */
 const APPLIED_GRACE_MS = 8000;
 /** How long the page is given to change by itself before the server is asked what it sends now. */
-const PEEK_AFTER_MS = 2500;
-const PEEK_EVERY_MS = 3000;
+const FETCH_AFTER_MS = 2500;
+/** The page is fetched from the server again at most this often while an edit waits to show. */
+const FETCH_EVERY_MS = 3000;
 /** Where the edits this page was already reloaded for are remembered, so it happens once for each. */
 const RELOADED_KEY = 'lastword:reloaded';
 /** How long a mirrored text may keep showing an edit after the edit landed elsewhere on the page. */
 const LANDED_GRACE_MS = 3000;
-const OPTIMISTIC_MS = 5000;
+/**
+ * How long a change made here is shown over what the hub says while the hub has yet to echo it, and how
+ * long an edit thrown away here stays away while the hub may still list it.
+ */
+const ECHO_WAIT_MS = 5000;
 /** How long after the agent reports a note done the page is given to show the change, before it is said to look as before. */
 const LOOK_GRACE_MS = 4000;
 /** How often an element that looks as before is looked at again, while its card is open. */
 const LOOK_AGAIN_MS = 2000;
+/** After loading, how long React is given to hydrate what it hydrates at once. */
+const SETTLE_MS = 1200;
+/** After loading, how long until an element React has still not claimed is taken never to be claimed. */
+const PATIENT_MS = 6000;
+/** How often the page is searched again for other places that show an edit's text. */
+const WIDEN_EVERY_MS = 2000;
+/** A framework writes in bursts: the page is brought in line once a burst is over. */
+const BURST_MS = 60;
+/** How much of an element's words a note keeps, to find the element again by them. */
+const NOTE_WORDS = 400;
+/** How many elements of a kind from one file a note counts its element among, and how much of each one's words it keeps. */
+const MOST_AMONG = 30;
+const AMONG_WORDS = 60;
 
 /** How the element of a finished note compares with the picture taken of it when the note was sent. */
 export interface Before {
@@ -126,8 +132,9 @@ export interface Before {
    * - `changed`: it looks different now. The picture is worth showing.
    * - `same`: it looks exactly as it did. Either the change is not one to be seen here, or the page has not taken it.
    * - `settling`: it looks as it did, and the agent finished a moment ago: the page may be about to change.
+   * - `moved`: it looks as it did at rest, and its transitions or animations are not what they were.
    */
-  state: 'changed' | 'same' | 'settling';
+  state: 'changed' | 'same' | 'settling' | 'moved';
 }
 
 /**
@@ -142,34 +149,59 @@ export class Session {
   online = false;
 
   private overrides = new Map<Text, Override>();
+  /** Block edits, each shown by a copy that stands in for its block. */
   private previews = new Map<string, Preview>();
   /** Texts elsewhere on the page that come from the same place in source as an edit. */
   private mirrors = new Map<string, Set<Text>>();
+  /** Where each text node comes from, as the hub answered. Forgotten when the framework writes to the node. */
   private resolutions = new WeakMap<Text, Resolution>();
+  /** What the hub was last told the page shows for each edit, so that the same is not told twice. */
   private reported = new Map<string, string>();
-  private appliedSince = new Map<string, number>();
+  /** Since when each edit has been `unproven`. */
+  private unprovenSince = new Map<string, number>();
   /** Edits the server already sends in the page, while this page still shows the old version. */
   private behind = new Set<string>();
-  private peeking = false;
-  private peekedAt = 0;
+  private fetching = false;
+  private fetchedAt = 0;
+  /** When the page was last searched for other places that show each edit's text. */
   private widenedAt = new Map<string, number>();
   /** Changes made here that the hub has not echoed back yet. */
   private optimistic = new Map<string, { edit: Edit; at: number }>();
-  private tombstones = new Map<string, number>();
-  private trial: { node: Text; shown: string } | null = null;
+  /** Edits thrown away here, with when: the hub may list them a moment longer, and they are not shown again meanwhile. */
+  private discardedAt = new Map<string, number>();
+  /**
+   * Texts that show something for a moment without anything being recorded: a wording tried on, or the
+   * words an edit replaced while "Hold to see before" is held. Each with what it showed before, to go back to.
+   */
+  private trial = new Map<Text, string>();
+  /** The keys of `later` calls that are waiting. */
   private timers = new Set<string>();
+  /** Saves and lookups still on their way to the hub. A send waits for them. */
   private tasks = new Set<Promise<unknown>>();
   /** The page has loaded and had a moment: what React was going to hydrate at once, it has. */
   private settled = false;
   /** Long enough after loading that an element React has still not claimed is not going to be. */
   private patient = false;
+  /** React has been seen rendering this page. Once seen, it is not looked for again. */
   private reactSeen = false;
   private observer: MutationObserver;
-  private reconcileTimer: number | null = null;
   /** How the element of each note looked when the note was sent. Null when the hub holds no picture of it. */
   private looks = new Map<string, Look | null>();
-  /** Whether an element still looks like its picture, as last compared. Comparing takes a moment, so it is not done on every redraw. */
-  private likeness = new Map<string, { at: number; like: boolean; wait: number }>();
+  /**
+   * Whether an element still looks like its picture, as last compared. Comparing takes a moment, so it is not
+   * done on every redraw: `wait` is how long until it is done again, longer for an element that is slow to compare.
+   */
+  private likeness = new Map<string, { at: number; like: boolean; moved: boolean; wait: number }>();
+  /**
+   * The pictures of notes' versions, by note and number, with when each was taken. Null while it is on its way
+   * (`asking`), and when the hub could not be asked or had none: then it is asked for again when it is looked for
+   * again (`lookAgain`).
+   */
+  private versionLooks = new Map<string, { at: number | undefined; look: Look | null; asking: boolean }>();
+  /** The element each note with versions was last found on. A version may give it other words and move it in the code. */
+  private noteBlocks = new Map<string, HTMLElement>();
+  /** Takes the picture of each version of a note while the code holds it. */
+  private readonly shots: Shots;
 
   constructor(
     private readonly api: HubClient,
@@ -177,15 +209,21 @@ export class Session {
   ) {
     this.observer = new MutationObserver((records) => this.observed(records));
     this.observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+    this.shots = new Shots(
+      api,
+      (edit) => this.findBlock(edit),
+      (edit) => this.lookOf(edit),
+      (id) => this.edit(id),
+    );
     const settle = (): void => {
       window.setTimeout(() => {
         this.settled = true;
         this.refresh();
-      }, 1200);
+      }, SETTLE_MS);
       window.setTimeout(() => {
         this.patient = true;
         this.refresh();
-      }, 6000);
+      }, PATIENT_MS);
     };
     if (document.readyState === 'complete') settle();
     else window.addEventListener('load', settle, { once: true });
@@ -207,13 +245,13 @@ export class Session {
   setState(remote: HubState): void {
     const now = Date.now();
     const remoteIds = new Set(remote.edits.map((edit) => edit.id));
-    for (const [id, at] of this.tombstones) {
-      if (!remoteIds.has(id) || now - at > OPTIMISTIC_MS) this.tombstones.delete(id);
+    for (const [id, at] of this.discardedAt) {
+      if (!remoteIds.has(id) || now - at > ECHO_WAIT_MS) this.discardedAt.delete(id);
     }
-    let edits = remote.edits.filter((edit) => !this.tombstones.has(edit.id));
+    let edits = remote.edits.filter((edit) => !this.discardedAt.has(edit.id));
     for (const [id, local] of this.optimistic) {
       const theirs = remote.edits.find((edit) => edit.id === id);
-      if ((theirs && theirs.updatedAt >= local.edit.updatedAt) || now - local.at > OPTIMISTIC_MS) {
+      if ((theirs && theirs.updatedAt >= local.edit.updatedAt) || now - local.at > ECHO_WAIT_MS) {
         this.optimistic.delete(id);
         continue;
       }
@@ -223,12 +261,14 @@ export class Session {
     edits.sort((a, b) => a.createdAt - b.createdAt);
     for (const edit of edits) {
       if (unproven(edit)) {
-        if (!this.appliedSince.has(edit.id)) this.appliedSince.set(edit.id, now);
+        if (!this.unprovenSince.has(edit.id)) this.unprovenSince.set(edit.id, now);
       } else {
-        this.appliedSince.delete(edit.id);
+        this.unprovenSince.delete(edit.id);
       }
     }
     this.state = { ...remote, edits };
+    // A hub that is back may have the pictures it could not give while it was away.
+    if (!this.online) this.lookAgain();
     this.online = true;
     this.refresh();
   }
@@ -241,7 +281,17 @@ export class Session {
 
   private refresh(): void {
     this.reconcile();
+    this.shots.update(this.pageEdits());
+    this.forgetVersions();
+    // A page that moved on to another page of the app has left the version it tried.
+    for (const edit of this.state.edits) if (this.triesHere(edit) && edit.page !== this.page) void this.tryVersion(edit.id, 0);
     this.hooks.changed();
+  }
+
+  /** Lets go of the pictures and elements kept for notes' versions that are gone. */
+  private forgetVersions(): void {
+    for (const key of this.versionLooks.keys()) if (!this.edit(key.slice(0, key.lastIndexOf(':')))?.versions) this.versionLooks.delete(key);
+    for (const [id, block] of this.noteBlocks) if (!this.edit(id)?.versions || !block.isConnected) this.noteBlocks.delete(id);
   }
 
   // ---- Looking things up ----
@@ -253,12 +303,16 @@ export class Session {
     return own && chain[0] !== own ? [own, ...chain] : chain;
   }
 
-  targetOf(element: Element): EditTarget {
+  /** Where an element was written (`parent`, when it carries a stamp of its own), and what rendered it. */
+  private stampsOf(element: Element): Pick<EditTarget, 'parent' | 'callers'> {
     const chain = this.fullChain(element);
     const own = element.getAttribute(STAMP_ATTR) ?? undefined;
+    return { parent: own, callers: own ? chain.slice(1) : chain };
+  }
+
+  targetOf(element: Element): EditTarget {
     return {
-      parent: own,
-      callers: own ? chain.slice(1) : chain,
+      ...this.stampsOf(element),
       tag: element.localName,
       context: contextFor(element, (heading) => this.truthText(heading)),
     };
@@ -268,11 +322,7 @@ export class Session {
   async resolve(nodes: Text[]): Promise<Map<Text, Resolution>> {
     const unknown = nodes.filter((node) => !this.resolutions.has(node) && node.parentElement);
     if (unknown.length) {
-      const items = unknown.map((node) => {
-        const chain = this.fullChain(node.parentElement as Element);
-        const own = (node.parentElement as Element).getAttribute(STAMP_ATTR) ?? undefined;
-        return { text: this.truthOf(node), parent: own, callers: own ? chain.slice(1) : chain };
-      });
+      const items = unknown.map((node) => ({ text: this.truthOf(node), ...this.stampsOf(node.parentElement as Element) }));
       try {
         const answers = await this.api.resolve(items);
         unknown.forEach((node, index) => this.resolutions.set(node, answers[index]));
@@ -294,28 +344,25 @@ export class Session {
   }
 
   /** The text the framework last rendered into a node, whatever the page shows now. */
-  truthOf(node: Text): string {
-    if (this.trial?.node === node && !this.overrides.has(node)) return this.trial.shown;
+  private truthOf(node: Text): string {
+    const tried = this.trial.get(node);
+    if (tried !== undefined && !this.overrides.has(node)) return tried;
     return this.overrides.get(node)?.truth ?? node.data;
-  }
-
-  /** The edit a text node is showing, if any. */
-  editOn(node: Text): Edit | undefined {
-    const override = this.overrides.get(node);
-    return override ? this.edit(override.editId) : undefined;
   }
 
   /** An edit the agent has in hand that touches a block. Such a block cannot be edited until the agent is done. */
   busy(block: HTMLElement): Edit | null {
-    const inHand = (id: string): Edit | null => {
+    const held = (id: string): Edit | null => {
       const edit = this.edit(id);
-      return edit && (edit.status === 'working' || edit.status === 'applied') ? edit : null;
+      return edit && inHand(edit) ? edit : null;
     };
     for (const [node, override] of this.overrides) {
-      if (block.contains(node) && inHand(override.editId)) return inHand(override.editId);
+      const edit = block.contains(node) ? held(override.editId) : null;
+      if (edit) return edit;
     }
     for (const [id, preview] of this.previews) {
-      if ((preview.clone === block || preview.clone.contains(block)) && inHand(id)) return inHand(id);
+      const edit = preview.clone === block || preview.clone.contains(block) ? held(id) : null;
+      if (edit) return edit;
     }
     return null;
   }
@@ -346,24 +393,57 @@ export class Session {
     return nodes.every((node) => resolutions.get(node)?.kind === 'data');
   }
 
-  /** Where an edit's elements may be, from the stamps it was made with. `loose` means the stamps no longer match. */
-  private elementsFor(edit: Edit): { elements: HTMLElement[]; loose: boolean } {
-    const { parent, callers, tag } = edit.target;
+  /**
+   * Where an edit's elements may be, from the stamps it was made with. `exact` means every one of them matches;
+   * `loose` means the element's own no longer does.
+   */
+  private elementsFor(target: EditTarget): { elements: HTMLElement[]; loose: boolean; exact?: boolean } {
+    const { parent, callers, tag } = target;
     if (!parent) return { elements: this.unstamped(tag, callers), loose: true };
     const wanted = [parent, ...callers];
     const stamped = elementsWithStamp(parent);
     const exact = stamped.filter((element) => sameChain(this.fullChain(element), wanted));
-    if (exact.length) return { elements: exact, loose: false };
-    if (stamped.length) return { elements: stamped, loose: false };
+    if (exact.length) return { elements: exact, loose: false, exact: true };
+    // Lines that moved may have put another element at the place: one of another kind is not it.
+    const same = stamped.filter((element) => element.localName === tag);
+    if (same.length) return { elements: same, loose: false };
     // The code changed and lines moved. Look at every element of the same kind from the same file.
-    let elements: HTMLElement[] = [];
-    try {
-      const selector = `${tag}[${STAMP_ATTR}^="${escapeAttribute(stampFile(parent))}:"]`;
-      elements = [...document.querySelectorAll<HTMLElement>(selector)].filter((element) => !cloneOf(element));
-    } catch {
-      // An unusual tag name; nothing to find.
-    }
-    return { elements, loose: true };
+    return { elements: this.kindIn(stampFile(parent), tag), loose: true };
+  }
+
+  /** The elements of a kind that a file put on the page, in the page's order. */
+  private kindIn(file: string, tag: string): HTMLElement[] {
+    return queryAll(document, `${tag}[${STAMP_ATTR}^="${escapeAttribute(file)}:"]`).filter((element) => !cloneOf(element) && !inUi(element));
+  }
+
+  /** The first words of an element, by which it is known again among the others of its kind. */
+  private firstWords(element: Element): string {
+    return normalize(this.truthText(element)).slice(0, AMONG_WORDS);
+  }
+
+  /** Where a note's element stands among the elements of its kind from its file (`EditTarget.among`), when they are few enough. */
+  private amongOf(element: HTMLElement): EditTarget['among'] {
+    const own = element.getAttribute(STAMP_ATTR);
+    if (!own) return undefined;
+    const kind = this.kindIn(stampFile(own), element.localName);
+    const at = kind.indexOf(element);
+    if (at < 0 || kind.length > MOST_AMONG) return undefined;
+    return { at, of: kind.length, words: kind.map((one) => this.firstWords(one)) };
+  }
+
+  /**
+   * The element in a note's place among its kind, which is the note's element though its places and words have
+   * changed: there are as many of its kind as when the note was made, and every other one reads as it did, but
+   * for one that holds it or that it holds, whose words are partly its own. Null when that is not so.
+   */
+  private placed(target: EditTarget): HTMLElement | null {
+    const { among, parent, tag } = target;
+    if (!among || !parent) return null;
+    const kind = this.kindIn(stampFile(parent), tag);
+    const element = kind.length === among.of ? kind[among.at] : undefined;
+    if (!element) return null;
+    const others = kind.every((other, index) => other === element || other.contains(element) || element.contains(other) || this.firstWords(other) === among.words[index]);
+    return others ? element : null;
   }
 
   /**
@@ -371,15 +451,15 @@ export class Session {
    * every element of that kind that the same components put on the page.
    */
   private unstamped(tag: string, callers: string[]): HTMLElement[] {
-    let elements: HTMLElement[] = [];
-    try {
-      elements = [...document.querySelectorAll<HTMLElement>(`${tag}:not([${STAMP_ATTR}])`)];
-    } catch {
-      // An unusual tag name; nothing to find.
-    }
-    return elements.filter(
+    return queryAll(document, `${tag}:not([${STAMP_ATTR}])`).filter(
       (element) => !inUi(element) && !cloneOf(element) && sameChain(this.fullChain(element), callers),
     );
+  }
+
+  /** The one element a text was retyped in, when its stamps still find exactly that one. */
+  private elementOf(edit: Edit): HTMLElement | null {
+    const { elements, loose } = this.elementsFor(edit.target);
+    return !loose && elements.length === 1 ? elements[0] : null;
   }
 
   /** The framework's text nodes an edit applies to: every place on the page fed by the same source. */
@@ -396,7 +476,7 @@ export class Session {
     for (const [node, override] of this.overrides) {
       if (override.editId === edit.id && node.isConnected) nodes.add(node);
     }
-    for (const element of this.elementsFor(edit).elements) {
+    for (const element of this.elementsFor(edit.target).elements) {
       for (const node of directTextNodes(element)) if (fits(node)) nodes.add(node);
     }
     for (const node of this.mirrors.get(edit.id) ?? []) {
@@ -415,11 +495,15 @@ export class Session {
   anchors(edit: Edit): (HTMLElement | Text)[] {
     if (edit.page !== this.page) return [];
     // A message about the page is pinned to nothing.
-    if (edit.target.tag === PAGE_TAG) return [];
+    if (aboutPage(edit)) return [];
     const preview = this.previews.get(edit.id);
     if (preview?.clone.isConnected) return [preview.clone];
     if (edit.kind === 'text') {
-      return this.locate(edit).filter((node) => !node.parentElement?.closest(`[${HIDDEN_ATTR}]`));
+      const nodes = this.locate(edit);
+      if (nodes.length) return nodes.filter((node) => !hiddenBlock(node));
+      // Neither wording is on the page, as when the code under the text was changed by hand: its element carries the marker.
+      const element = this.elementOf(edit);
+      return element && !element.closest(`[${HIDDEN_ATTR}]`) ? [element] : [];
     }
     const block = this.findBlock(edit);
     if (!block) return [];
@@ -430,21 +514,45 @@ export class Session {
     return [block];
   }
 
-  /** The framework's block a block-level edit or a note points at. */
+  /**
+   * The framework's block a block-level edit or a note points at. While versions of a note are built, its element
+   * may lose the words and the place in the code it is found by: React keeps the same element across such a change,
+   * so the one it was last found on stands in.
+   */
   private findBlock(edit: Edit): HTMLElement | null {
-    const { elements, loose } = this.elementsFor(edit);
+    const found = this.lookUpBlock(edit);
+    if (!edit.versions) return found;
+    if (found) this.noteBlocks.set(edit.id, found);
+    const kept = this.noteBlocks.get(edit.id);
+    return found ?? (kept?.isConnected ? kept : null);
+  }
+
+  private lookUpBlock(edit: Edit): HTMLElement | null {
+    const { elements, loose, exact } = this.elementsFor(edit.target);
     if (!elements.length) return null;
     const wanted = wordsFor(edit);
-    const matches = (element: HTMLElement): boolean => {
-      const text = normalize(this.truthText(element));
-      return wanted.includes(edit.kind === 'note' ? text.slice(0, 400) : text);
-    };
-    const match = elements.find(matches);
-    if (match) return match;
-    if (!loose && elements.length === 1) return elements[0];
-    // An agent's change may have given it other words. Among as many elements as there were, it is the one in the same place.
-    const was = this.lookOf(edit);
-    return was && was.of === elements.length && was.index !== undefined ? (elements[was.index] ?? null) : null;
+    const matches = (element: HTMLElement): boolean =>
+      wanted.includes(edit.kind === 'note' ? this.noteWords(element) : normalize(this.truthText(element)));
+    const { among } = edit.target;
+    if (exact || !among) {
+      const match = elements.find(matches);
+      if (match) return match;
+      if (!loose && elements.length === 1) return elements[0];
+      // An agent's change may have given it other words. Among as many elements as there were, it is the one in the same
+      // place: among those of its kind in its file, when the others read as they did, or else among those written at
+      // its place in the code, the cards of one list.
+      const placed = this.placed(edit.target);
+      if (placed) return placed;
+      const was = this.lookOf(edit);
+      return was && was.of === elements.length && was.index !== undefined ? (elements[was.index] ?? null) : null;
+    }
+    // Its places no longer all match: the code changed, and lines moved. Another element may be at its own place now,
+    // so the note goes on the one element that has its words, or else on the one in its place among its kind.
+    const matching = elements.filter(matches);
+    if (matching.length === 1) return matching[0];
+    const placed = this.placed(edit.target);
+    if (placed && (!matching.length || matching.includes(placed))) return placed;
+    return matching[0] ?? null;
   }
 
   /**
@@ -454,7 +562,7 @@ export class Session {
    * another keeps every element it had.
    */
   private reused(edit: Edit, block: HTMLElement): boolean {
-    if (edit.status !== 'working' && edit.status !== 'applied') return false;
+    if (!inHand(edit)) return false;
     return !wordsFor(edit).includes(normalize(this.truthText(block)));
   }
 
@@ -480,6 +588,11 @@ export class Session {
     );
   }
 
+  /** The words a note keeps of the element it is pinned to. */
+  private noteWords(block: Element): string {
+    return normalize(this.truthText(block)).slice(0, NOTE_WORDS);
+  }
+
   /** The markup of a block as the framework rendered it. */
   private truthHtml(block: HTMLElement): string {
     const copy = copyOf(block);
@@ -492,7 +605,8 @@ export class Session {
     return cleanHtml(copy);
   }
 
-  private previewOf(element: HTMLElement): [string, Preview] | null {
+  /** The block edit whose copy is this element or holds it, with its preview. */
+  private previewOf(element: Element): [string, Preview] | null {
     const clone = cloneOf(element);
     for (const entry of this.previews) {
       if (entry[1].clone === element || (clone && entry[1].clone === clone)) return entry;
@@ -515,40 +629,23 @@ export class Session {
     if (existing) {
       const [editId, preview] = existing;
       preview.clone.contentEditable = 'true';
-      this.active = { block: preview.block, clone: preview.clone, pristine: null, runs: null, shape: '', editId };
+      const aside = setUnseenAside(preview.clone);
+      this.active = { block: preview.block, clone: preview.clone, pristine: null, runs: null, shape: '', editId, aside };
       return this.active;
     }
 
     const clone = copyOf(block);
     const pristine = clone.cloneNode(true) as HTMLElement;
-    const original = layoutOf(block);
     const copy = layoutOf(clone);
-    const clean = layoutOf(pristine);
-    const aligned =
-      original.runs.length === copy.runs.length && original.runs.every((run, i) => run.length === copy.runs[i].length);
-    let runs: Atom[][] | null = null;
-    if (aligned) {
-      runs = [];
-      original.runs.forEach((run, i) => {
-        if (!original.visible[i]) return;
-        runs?.push(
-          run.map((node, j): Atom => {
-            const text = node as Text;
-            const truth = this.truthOf(text);
-            const twin = clean.runs[i][j] as Text;
-            twin.data = truth;
-            return { original: text, truth, shown: text.data, copy: copy.runs[i][j] as Text, pristine: twin, kind: 'fixed' };
-          }),
-        );
-      });
-    }
+    const runs = atomsOf(layoutOf(block), copy, layoutOf(pristine), (node) => this.truthOf(node));
 
-    block.after(clone);
-    block.setAttribute(HIDDEN_ATTR, '');
+    standIn(block, clone);
     clone.contentEditable = 'true';
     clone.spellcheck = false;
+    // Measured in the page, where the copy is styled as the block is.
+    const aside = setUnseenAside(clone);
 
-    this.active = { block, clone, pristine, runs, shape: copy.shape };
+    this.active = { block, clone, pristine, runs, shape: copy.shape, aside };
     void this.lockData(this.active);
     return this.active;
   }
@@ -563,14 +660,7 @@ export class Session {
     let locked = false;
     for (const atom of atoms) {
       const resolution = resolutions.get(atom.original);
-      if (!resolution || !atom.copy?.isConnected) continue;
-      if (resolution.kind === 'data') {
-        lockWhole(atom, 'data');
-        locked = true;
-      } else if (resolution.kind === 'mixed') {
-        if (!lockParts(atom, resolution.parts)) lockWhole(atom, 'mixed');
-        locked = true;
-      }
+      if (resolution && atom.copy?.isConnected && lockAtom(atom, resolution)) locked = true;
     }
     if (!locked) return;
     if (caret !== null) placeCaret(active.clone, caret);
@@ -581,14 +671,14 @@ export class Session {
     const active = this.active;
     if (!active) return;
     this.active = null;
+    putBack(active.aside);
     if (active.editId) {
       // The copy is an existing preview: put its saved content back.
       const edit = this.edit(active.editId);
       if (edit?.afterHtml) fillPreview(active.clone, edit.afterHtml);
       active.clone.contentEditable = 'false';
     } else {
-      active.clone.remove();
-      active.block.removeAttribute(HIDDEN_ATTR);
+      standDown(active.block, active.clone);
     }
     this.observer.takeRecords();
     this.hooks.changed();
@@ -599,13 +689,17 @@ export class Session {
     const active = this.active;
     if (!active) return;
     this.active = null;
+    putBack(active.aside);
     semanticize(active.clone);
+    // A line break cannot be typed here. One the block did not have is what the browser leaves to hold the caret
+    // in a text that was emptied beside words that cannot be typed into, and it is not part of what was typed.
+    if (active.pristine && !active.pristine.querySelector('br')) for (const br of active.clone.querySelectorAll('br')) br.remove();
 
     if (active.editId) {
       this.commitPreview(active);
     } else {
       const layout = layoutOf(active.clone);
-      const changes = layout.shape === active.shape ? textChanges(active, layout) : null;
+      const changes = layout.shape === active.shape ? textChanges(active.runs, layout) : null;
       if (changes) this.commitText(active, changes);
       else this.commitBlock(active);
     }
@@ -614,8 +708,7 @@ export class Session {
 
   /** The structure is unchanged: each retyped text becomes its own edit. */
   private commitText(active: ActiveEdit, changes: Change[]): void {
-    active.clone.remove();
-    active.block.removeAttribute(HIDDEN_ATTR);
+    standDown(active.block, active.clone);
     for (const change of changes) this.setTextEdit(change.atom.original, change.after);
   }
 
@@ -623,17 +716,14 @@ export class Session {
   private commitBlock(active: ActiveEdit): void {
     const beforeHtml = active.pristine ? cleanHtml(active.pristine) : this.truthHtml(active.block);
     const afterHtml = cleanHtml(active.clone);
-    const restore = (): void => {
-      active.clone.remove();
-      active.block.removeAttribute(HIDDEN_ATTR);
-    };
     if (afterHtml === beforeHtml) {
-      restore();
+      standDown(active.block, active.clone);
       return;
     }
-    if (!normalize(wordsOf(active.clone)) && normalize(this.truthText(active.block))) {
-      // Every word was removed. Taking an element out is not a change of words: that is what a note is for.
-      restore();
+    const seen = wordsOf(active.clone, undefined, (element) => element.hasAttribute(UNSEEN_ATTR));
+    if (!normalize(seen) && normalize(this.truthText(active.block))) {
+      // Every word that is seen was removed. Taking an element out is not a change of words: that is what a note is for.
+      standDown(active.block, active.clone);
       this.hooks.notify('Nothing was changed. To have this removed, pin a note to it.');
       return;
     }
@@ -692,7 +782,7 @@ export class Session {
     }
     // A new edit replaces an earlier one on the same text that did not work out.
     for (const other of this.pageEdits()) {
-      if (other.kind !== 'text' || (other.status !== 'failed' && other.status !== 'mismatch')) continue;
+      if (other.kind !== 'text' || !gaveUp(other)) continue;
       if (this.locate(other).includes(node)) this.discard(other.id);
     }
 
@@ -715,11 +805,11 @@ export class Session {
     };
     this.putEdit(edit);
 
-    this.flush();
-    this.overrides.set(node, { editId: edit.id, truth });
-    if (this.trial?.node === node) this.trial = null;
-    node.data = edit.after;
-    this.observer.takeRecords();
+    this.writing(() => {
+      this.overrides.set(node, { editId: edit.id, truth });
+      this.trial.delete(node);
+      node.data = edit.after;
+    });
     edit.reach = Math.max(0, this.applyText(edit) - 1);
     this.track(this.finishTextEdit(edit, node));
   }
@@ -751,13 +841,13 @@ export class Session {
     const source = edit.resolution?.kind === 'literal' ? edit.resolution.source : null;
     if (!source) return;
     const now = Date.now();
-    if (!force && now - (this.widenedAt.get(edit.id) ?? 0) < 2000) return;
+    if (!force && now - (this.widenedAt.get(edit.id) ?? 0) < WIDEN_EVERY_MS) return;
     this.widenedAt.set(edit.id, now);
 
     const before = normalize(edit.before);
     const known = new Set(this.locate(edit));
     const candidates = textNodesIn(document.body).filter(
-      (node) => !known.has(node) && !this.overrides.has(node) && !inUi(node) && !cloneOf(node) && normalize(node.data) === before,
+      (node) => normalize(node.data) === before && !known.has(node) && !this.overrides.has(node) && !inUi(node) && !cloneOf(node),
     );
     if (!candidates.length) return;
     const resolutions = await this.resolve(candidates);
@@ -795,8 +885,10 @@ export class Session {
    * Pins a request in words to an element, or rewords one that is already there.
    * `quote` holds the words the person had selected, when the note is about those.
    * Without an element the note is a message about the page as a whole.
+   * `versions` is how many versions of the element it asks for, if it does.
+   * `clip` is what the person recorded of the page for it: null takes away the clip it had, and nothing leaves it.
    */
-  setNote(block: HTMLElement | null, note: string, existingId?: string, quote?: string): string {
+  setNote(block: HTMLElement | null, note: string, existingId?: string, quote?: string, versions?: number, clip?: Taken | null): string {
     const previous = existingId ? this.edit(existingId) : undefined;
     const target = block ? (this.previewOf(block)?.[1].block ?? block) : null;
     const now = Date.now();
@@ -804,18 +896,26 @@ export class Session {
       id: previous?.id ?? randomId(),
       kind: 'note',
       page: previous?.page ?? this.page,
-      target: previous?.target ?? (target ? this.targetOf(target) : { callers: [], tag: PAGE_TAG }),
-      before: previous?.before ?? (target ? normalize(this.truthText(target)).slice(0, 400) : ''),
+      target: previous?.target ?? (target ? { ...this.targetOf(target), among: this.amongOf(target) } : { callers: [], tag: PAGE_TAG }),
+      before: previous?.before ?? (target ? this.noteWords(target) : ''),
       after: '',
       note,
-      quote: previous?.quote ?? (quote ? normalize(quote).slice(0, 400) : undefined),
+      quote: previous?.quote ?? (quote ? normalize(quote).slice(0, NOTE_WORDS) : undefined),
+      // Asked for: how many. The hub keeps what becomes of them.
+      versions: versions && block ? { count: versions, list: [] } : undefined,
       reach: 0,
       status: 'pending',
+      clip: clip === undefined ? previous?.clip : undefined,
       createdAt: previous?.createdAt ?? now,
       updatedAt: now,
     };
     this.putEdit(edit);
-    this.save(edit);
+    // The clip goes once the note is there to take it, and before a send: a send waits for it.
+    const upload = clip && toUpload(clip);
+    this.save(edit, () => {
+      if (clip === null) return this.api.removeClip(edit.id);
+      return upload ? upload.then((pictures) => this.api.saveClip(edit.id, pictures)) : Promise.resolve();
+    });
     this.hooks.changed();
     return edit.id;
   }
@@ -825,20 +925,14 @@ export class Session {
    * in a code editor. Null when the page does not know, as for data.
    */
   placeOf(target: Text | Element | Edit): string | null {
-    const ofRange = (resolution: Resolution | undefined): string | null =>
-      resolution && (resolution.kind === 'literal' || resolution.kind === 'mixed')
-        ? `${resolution.source.file}:${resolution.source.line}:${resolution.source.column}`
-        : resolution?.kind === 'ambiguous' && resolution.candidates[0]
-          ? `${resolution.candidates[0].file}:${resolution.candidates[0].line}:${resolution.candidates[0].column}`
-          : null;
     if (target instanceof Text) {
-      return ofRange(this.resolutions.get(target)) ?? (target.parentElement ? this.placeOf(target.parentElement) : null);
+      return placeIn(this.resolutions.get(target)) ?? (target.parentElement ? this.placeOf(target.parentElement) : null);
     }
     if (target instanceof Element) {
-      const source = this.previewOf(target as HTMLElement)?.[1].block ?? target;
+      const source = this.previewOf(target)?.[1].block ?? target;
       return source.closest(`[${STAMP_ATTR}]`)?.getAttribute(STAMP_ATTR) ?? null;
     }
-    return ofRange(target.kind === 'text' ? target.resolution : undefined) ?? target.target.parent ?? target.target.callers[0] ?? ofRange(target.resolution);
+    return placeIn(target.kind === 'text' ? target.resolution : undefined) ?? target.target.parent ?? target.target.callers[0] ?? placeIn(target.resolution);
   }
 
   /** Asks the hub to open a place of the code in the person's editor. */
@@ -856,7 +950,7 @@ export class Session {
       );
       this.hooks.notify(`${result.detail} ${copied ? `Copied ${short} instead.` : `It is at ${short}.`}`);
     } catch {
-      this.hooks.notify('Could not reach the dev server.');
+      this.hooks.notify(UNREACHABLE);
     }
   }
 
@@ -870,23 +964,57 @@ export class Session {
 
   /** Shows a text in place without recording anything, to try a suggestion on. Null puts the page back. */
   tryOn(node: Text | null, text?: string): void {
-    if (!this.trial && !node) return;
-    this.flush();
-    if (this.trial && this.trial.node !== node) {
-      if (this.trial.node.isConnected) this.trial.node.data = this.trial.shown;
-      this.trial = null;
-    }
-    if (node && text !== undefined) {
-      if (!this.trial) this.trial = { node, shown: node.data };
-      node.data = text;
-    }
-    this.observer.takeRecords();
+    if (!this.trial.size && !node) return;
+    this.writing(() => {
+      for (const [other, shown] of this.trial) {
+        if (other === node) continue;
+        if (other.isConnected) other.data = shown;
+        this.trial.delete(other);
+      }
+      if (node && text !== undefined) {
+        if (!this.trial.has(node)) this.trial.set(node, node.data);
+        node.data = text;
+      }
+    });
+  }
+
+  /**
+   * Shows the words a text edit replaced, in every place on this page that shows its new words, the way
+   * the editor shows any change: by writing them into those text nodes. Nothing is recorded. Null puts
+   * the new words back; a node the framework wrote to meanwhile is left as the framework wrote it.
+   * Returns whether there was a place to show them in.
+   */
+  showWas(edit: Edit | null): boolean {
+    this.tryOn(null);
+    const nodes = edit ? this.showingNew(edit) : [];
+    if (!edit || !nodes.length) return false;
+    this.writing(() => {
+      for (const node of nodes) {
+        this.trial.set(node, node.data);
+        node.data = edit.before;
+      }
+    });
+    return true;
+  }
+
+  /** The texts on this page that show a text edit's new words, or are showing its old ones for a moment. */
+  private showingNew(edit: Edit): Text[] {
+    if (edit.kind !== 'text' || edit.page !== this.page) return [];
+    const after = normalize(edit.after);
+    return this.locate(edit).filter((node) => normalize(this.trial.get(node) ?? node.data) === after && !hiddenBlock(node));
+  }
+
+  /** Whether the words a text edit replaced can be shown in place: the page shows its new words somewhere. */
+  canPeek(edit: Edit): boolean {
+    return this.showingNew(edit).length > 0;
   }
 
   // ---- Sending and undoing ----
 
-  /** Sends what is waiting on every page, or only the edits named. */
-  /** Sends what waits. Returns how many of those changes are left for an agent: the rest is in the code already. */
+  /**
+   * Sends what waits, on every page or only the edits named. Returns how many of them are left for an agent:
+   * the rest is in the code already.
+   */
   async send(only?: string[]): Promise<number> {
     if (this.active) this.commit();
     // Edits made a moment ago may still be on their way to the hub.
@@ -942,15 +1070,19 @@ export class Session {
    * Answers what the agent made of a note with another request, such as "even lighter".
    * The note goes to the agent again, with everything that was said about it before.
    */
-  async follow(id: string, note: string): Promise<void> {
+  async follow(id: string, note: string, clip?: Taken): Promise<void> {
     const edit = this.edit(id);
     const text = note.trim();
     if (!edit || !text) return;
     // What the element reads now: the agent may have given it other words, and it is found by its words.
     const block = edit.page === this.page ? this.findBlock(edit) : null;
-    const shows = block ? normalize(this.truthText(block)).slice(0, 400) : undefined;
+    const shows = block ? this.noteWords(block) : undefined;
     this.answer(edit, { note: text, undo: undefined, before: shows ?? edit.before });
-    await this.api.follow(id, text, shows).catch(() => this.unanswer(edit, 'Could not send. Is the dev server still running?'));
+    try {
+      await this.api.follow(id, text, shows, clip && (await toUpload(clip)));
+    } catch {
+      this.unanswer(edit, 'Could not send. Is the dev server still running?');
+    }
   }
 
   /**
@@ -969,11 +1101,13 @@ export class Session {
     const now = Date.now();
     const thread = [...(edit.thread ?? [])];
     if (edit.undo) thread.push({ by: 'person', text: '', at: edit.updatedAt, undo: true });
-    else if (edit.note) thread.push({ by: 'person', text: edit.note, at: edit.updatedAt });
-    if (edit.result) thread.push({ by: 'agent', text: edit.result, at: now });
+    else if (edit.note) thread.push({ by: 'person', text: edit.note, at: edit.updatedAt, ...(edit.clip ? { clip: edit.clip } : {}) });
+    // As the hub keeps it: Last Word answered a note it put back itself, or whose agent was stopped.
+    if (edit.result) thread.push({ by: edit.direct || edit.stopped ? 'lastword' : 'agent', text: edit.result, at: now });
     this.reported.delete(edit.id);
     this.likeness.delete(edit.id);
-    this.putEdit({ ...edit, ...next, thread, result: undefined, confirmedBy: undefined, status: 'sent', updatedAt: now });
+    // A clip that comes with the answer is known once the hub has it.
+    this.putEdit({ ...edit, ...next, thread, clip: undefined, result: undefined, confirmedBy: undefined, direct: undefined, stopped: undefined, status: 'sent', updatedAt: now });
     this.refresh();
   }
 
@@ -1003,9 +1137,10 @@ export class Session {
    * What the agent makes of it cannot be shown beforehand, so this is what "before" will mean.
    */
   private picture(edit: Edit): void {
-    if (edit.kind !== 'note' || edit.page !== this.page || edit.target.tag === PAGE_TAG) return;
+    if (edit.kind !== 'note' || edit.page !== this.page || aboutPage(edit)) return;
     // A note that was answered has its picture: "before" stays what was there before the first answer.
-    if (edit.thread?.length) return;
+    // So does one whose version may still be in the code: what the page shows is not how it was.
+    if (edit.thread?.length || edit.versions?.dirty) return;
     // Found by what it reads now, not by where an earlier picture had it.
     this.looks.delete(edit.id);
     const block = this.findBlock(edit);
@@ -1016,7 +1151,7 @@ export class Session {
       // A page that cannot be pictured is still a page a note can be sent from.
     }
     if (look && block) {
-      const { elements } = this.elementsFor(edit);
+      const { elements } = this.elementsFor(edit.target);
       const index = elements.indexOf(block);
       if (index >= 0) Object.assign(look, { index, of: elements.length });
     }
@@ -1029,8 +1164,8 @@ export class Session {
    * The picture taken of a note's element when the note was sent, once it is known. A page that was
    * loaded since, or another tab, asks the hub for it once, and the editor is told when it is there.
    */
-  private lookOf(edit: Edit): Look | null {
-    if (edit.kind !== 'note' || edit.status === 'pending' || edit.page !== this.page || edit.target.tag === PAGE_TAG) return null;
+  lookOf(edit: Edit): Look | null {
+    if (edit.kind !== 'note' || edit.status === 'pending' || edit.page !== this.page || aboutPage(edit)) return null;
     if (!this.looks.has(edit.id)) {
       this.looks.set(edit.id, null);
       void this.api.look(edit.id).then((look) => {
@@ -1050,28 +1185,147 @@ export class Session {
    * A note that failed after an earlier answer has one too: the code may hold what was made before.
    */
   before(edit: Edit): Before | null {
-    if (edit.status !== 'landed' && !(edit.status === 'failed' && edit.thread?.length)) return null;
-    const look = this.lookOf(edit);
-    const block = look ? this.findBlock(edit) : null;
-    if (!look || !block?.isConnected) return null;
+    const pictured = this.pictureOf(edit);
+    if (!pictured) return null;
+    const { look, block } = pictured;
     const now = Date.now();
     let known = this.likeness.get(edit.id);
     if (!known || now - known.at > known.wait / 2) {
-      let like = false;
+      let compared = { like: false, moved: false };
       const started = performance.now();
       try {
-        like = looksLike(block, look);
+        compared = compareLook(block, look);
       } catch {
         // Not comparable: the picture is offered, and the person judges.
       }
-      // Looking at a large element takes a while, and the page stands still meanwhile: it is looked at less often.
-      known = { at: now, like, wait: Math.max(LOOK_AGAIN_MS, (performance.now() - started) * 20) };
+      // Looking at a large element takes a while, and the page stands still meanwhile: it is looked at less often,
+      // twenty times as long as it took to look at, and again once half of that has passed.
+      known = { at: now, ...compared, wait: Math.max(LOOK_AGAIN_MS, (performance.now() - started) * 20) };
       this.likeness.set(edit.id, known);
     }
-    if (!known.like) return { look, block, state: 'changed' };
+    if (!known.like) {
+      // Right after the code changed, as when it was put back at once, the page may not have the change yet: until
+      // it has had the time, this is looked at again, or the card would go on saying what is no longer so.
+      if (now - edit.updatedAt < LOOK_GRACE_MS * 2) this.later(`look:${edit.id}`, known.wait);
+      // Code that was just put back is given the same time to show as code that was just changed.
+      return { look, block, state: edit.undo && now - edit.updatedAt < LOOK_GRACE_MS ? 'settling' : 'changed' };
+    }
     // A page takes a change of the code without a word. Until it does, this is looked at again.
     this.later(`look:${edit.id}`, known.wait);
-    return { look, block, state: now - edit.updatedAt < LOOK_GRACE_MS ? 'settling' : 'same' };
+    return { look, block, state: now - edit.updatedAt < LOOK_GRACE_MS ? 'settling' : known.moved ? 'moved' : 'same' };
+  }
+
+  /**
+   * The picture of a note's element and that element as it is now, as `before` finds them but without
+   * comparing the two: comparing looks at every part of the element, which is slow on a large one, and
+   * at the press of a button the picture is wanted at once.
+   */
+  pictureOf(edit: Edit): Pick<Before, 'look' | 'block'> | null {
+    if (edit.status !== 'landed' && !(edit.status === 'failed' && edit.thread?.length)) return null;
+    return this.original(edit);
+  }
+
+  /**
+   * How a note's element looked when the note was sent, and the element now, whatever the note's state: the "original"
+   * among its versions. Null when either is not there, or the picture is not known yet.
+   */
+  original(edit: Edit): Pick<Before, 'look' | 'block'> | null {
+    return this.over(edit, this.lookOf(edit));
+  }
+
+  /** The picture of a version of a note, and the element to lay it over. Null until the picture is there. */
+  version(edit: Edit, number: number): Pick<Before, 'look' | 'block'> | null {
+    return this.over(edit, this.versionLook(edit, number));
+  }
+
+  /** A picture of a note's element, with the element to lay it over while that is on the page. */
+  private over(edit: Edit, look: Look | null): Pick<Before, 'look' | 'block'> | null {
+    const block = look ? this.findBlock(edit) : null;
+    return look && block?.isConnected ? { look, block } : null;
+  }
+
+  /**
+   * The picture of a version of a note. The hub is asked for it once, and again for the same number in a new round,
+   * or after it did not come; the editor is told when it is there. Null until then, and when the page did not take one.
+   */
+  versionLook(edit: Edit, number: number): Look | null {
+    const version = edit.versions?.list[number - 1];
+    if (version?.seen !== 'shown' || edit.page !== this.page) return null;
+    const key = `${edit.id}:${number}`;
+    if (this.versionLooks.get(key)?.at !== version.at) {
+      this.versionLooks.set(key, { at: version.at, look: null, asking: true });
+      void this.api.look(edit.id, number).then((look) => {
+        if (this.versionLooks.get(key)?.at !== version.at) return;
+        this.versionLooks.set(key, { at: version.at, look, asking: false });
+        if (look) this.hooks.changed();
+      });
+    }
+    return this.versionLooks.get(key)?.look ?? null;
+  }
+
+  /**
+   * Has the pictures of a note's versions that did not come asked for again the next time they are looked for, or
+   * only that of version `number`; with no note, those of every note. Never one that is still on its way.
+   */
+  lookAgain(id?: string, number?: number): void {
+    for (const [key, known] of this.versionLooks) {
+      const asked = !id || (number === undefined ? key.startsWith(`${id}:`) : key === `${id}:${number}`);
+      if (asked && !known.look && !known.asking) this.versionLooks.delete(key);
+    }
+  }
+
+  /** Keeps the version the person chose: the hub leaves it in the code or puts it in, or else the agent builds it again. */
+  async useVersion(id: string, number: number): Promise<void> {
+    await this.api.useVersion(id, number).catch(() => this.hooks.notify('Could not send. Is the dev server still running?'));
+  }
+
+  /**
+   * The tab this page is in, by a name kept in it for as long as it is open: a page loaded again in it has the same.
+   * The hub ends a trial when the tab that tries a version is gone, or has gone to another page.
+   */
+  readonly tab = ((): string => {
+    try {
+      const kept = sessionStorage.getItem('lastword:tab');
+      if (kept) return kept;
+      const made = randomId();
+      sessionStorage.setItem('lastword:tab', made);
+      return made;
+    } catch {
+      return randomId();
+    }
+  })();
+
+  /** Whether this page tries a version of a note in the code now. */
+  triesHere(edit: Edit): boolean {
+    return !!edit.versions?.live && !edit.versions.chosen && edit.status === 'landed' && edit.versions.liveIn === this.tab;
+  }
+
+  /** Puts a version of a note in the code for this page to try; 0 takes it out. */
+  async tryVersion(id: string, number: number): Promise<void> {
+    // Asked once to take it out: the page draws again many times before the hub's answer comes.
+    const now = Date.now();
+    if (!number && now - (this.ending.get(id) ?? 0) < 2000) return;
+    if (number) this.ending.delete(id);
+    else this.ending.set(id, now);
+    await this.api.tryVersion(id, number, this.tab, this.page).catch(() => this.hooks.notify('Could not reach the dev server. Is it still running?'));
+  }
+
+  /** When this page last asked for the version of each note to come out of the code. */
+  private ending = new Map<string, number>();
+
+  /** Takes out of the code every version this page tries. */
+  endTrials(): void {
+    for (const edit of this.state.edits) if (this.triesHere(edit)) void this.tryVersion(edit.id, 0);
+  }
+
+  /** Keeps the original of a note's versions: one in the code comes out, and the note goes. */
+  async keepOriginal(id: string): Promise<void> {
+    await this.api.keepOriginal(id).catch(() => this.hooks.notify('Could not reach the dev server. Is it still running?'));
+  }
+
+  /** Stops the making of a note's versions. What the agent built is put back, and what was pictured is kept. */
+  async stopVersions(id: string): Promise<void> {
+    await this.api.recall(id).catch(() => this.hooks.notify('Could not stop it. Is the dev server still running?'));
   }
 
   /** Asks the agent to put back what an edit replaced. */
@@ -1094,27 +1348,30 @@ export class Session {
   textFor(request: VariationRequest): Text | null {
     if (request.page !== this.page) return null;
     const words = normalize(request.text);
-    const probe = { id: request.id, kind: 'text', page: request.page, target: request.target, before: request.text, after: request.text } as Edit;
-    for (const element of this.elementsFor(probe).elements) {
+    for (const element of this.elementsFor(request.target).elements) {
       for (const node of directTextNodes(element)) if (normalize(this.truthOf(node)) === words) return node;
     }
     return null;
   }
 
   stopAgent(): void {
-    void this.api.stopAgent().catch(() => this.hooks.notify('Could not reach the dev server.'));
+    void this.api.stopAgent().catch(() => this.hooks.notify(UNREACHABLE));
   }
 
   /** Picks the model the dev server's Claude Code is asked for, how hard it thinks, or both. */
   setAgent(choice: { model?: string; effort?: string }): void {
-    void this.api.setAgent(choice).catch(() => this.hooks.notify('Could not reach the dev server.'));
+    void this.api.setAgent(choice).catch(() => this.hooks.notify(UNREACHABLE));
   }
 
   // ---- Keeping the page in step ----
 
-  private save(edit: Edit): void {
+  /** Saves an edit with the hub, and does `then` once it is saved. A send waits for both. */
+  private save(edit: Edit, then?: () => Promise<unknown>): void {
     this.track(
-      this.api.saveEdit(edit).catch(() => this.hooks.notify('Could not save the edit. Is the dev server still running?')),
+      this.api.saveEdit(edit).then(
+        () => then?.().catch(() => this.hooks.notify('Could not keep the clip. Is the dev server still running?')),
+        () => this.hooks.notify('Could not save the edit. Is the dev server still running?'),
+      ),
     );
   }
 
@@ -1126,59 +1383,65 @@ export class Session {
 
   private putEdit(edit: Edit): void {
     this.optimistic.set(edit.id, { edit, at: Date.now() });
-    this.tombstones.delete(edit.id);
+    this.discardedAt.delete(edit.id);
     this.state = { ...this.state, edits: [...this.state.edits.filter((other) => other.id !== edit.id), edit] };
   }
 
   private dropEdit(id: string): void {
     this.looks.delete(id);
     this.likeness.delete(id);
+    this.widenedAt.delete(id);
+    this.unprovenSince.delete(id);
     this.optimistic.delete(id);
-    this.tombstones.set(id, Date.now());
+    this.discardedAt.set(id, Date.now());
     this.state = { ...this.state, edits: this.state.edits.filter((edit) => edit.id !== id) };
+  }
+
+  /** Whether some text still shows an edit because the editor wrote it there, not the framework. */
+  private showsByHand(id: string): boolean {
+    for (const override of this.overrides.values()) if (override.editId === id) return true;
+    return false;
   }
 
   /** Stops showing an edit. With `restore`, texts go back to what the framework rendered. */
   private release(id: string, restore: boolean): void {
-    this.flush();
-    for (const [node, override] of this.overrides) {
-      if (override.editId !== id) continue;
-      if (restore && node.isConnected) node.data = override.truth;
-      this.overrides.delete(node);
-    }
-    const preview = this.previews.get(id);
-    if (preview) {
-      preview.clone.remove();
-      this.previews.delete(id);
-      const stillCovered = [...this.previews.values()].some((other) => other.block === preview.block);
-      if (!stillCovered) preview.block.removeAttribute(HIDDEN_ATTR);
-    }
-    this.mirrors.delete(id);
-    this.reported.delete(id);
-    this.observer.takeRecords();
+    this.writing(() => {
+      for (const [node, override] of this.overrides) {
+        if (override.editId !== id) continue;
+        // A text that shows something for a moment goes back to the framework's words once that moment is over.
+        if (restore && this.trial.has(node)) this.trial.set(node, override.truth);
+        else if (restore && node.isConnected) node.data = override.truth;
+        this.overrides.delete(node);
+      }
+      const preview = this.previews.get(id);
+      if (preview) {
+        this.previews.delete(id);
+        // Another edit of the same block may still stand in for it.
+        const stillCovered = [...this.previews.values()].some((other) => other.block === preview.block);
+        if (stillCovered) preview.clone.remove();
+        else standDown(preview.block, preview.clone);
+      }
+      this.mirrors.delete(id);
+      this.reported.delete(id);
+    });
   }
 
   /**
-   * Whether the editor may change an element yet. On a server-rendered page React
-   * has to hydrate it first: markup that changed under React before that makes it
-   * throw the page away and build it again. An element React has claimed carries
-   * its fiber. One that never gets a fiber, such as markup React did not render,
-   * is free once the page has settled.
+   * Whether the editor may change an element of the page yet, or put a mark of its own on it. On a
+   * server-rendered page React has to hydrate it first: markup that changed under React before that makes
+   * it throw the page away and build it again. An element React has claimed carries its fiber. One that
+   * never gets a fiber, such as markup React did not render, is free once the page has settled.
    */
-  /** Whether the editor may put a mark of its own on an element of the page yet. */
   settledFor(element: Element | null): boolean {
-    return this.ready(element);
-  }
-
-  private ready(element: Element | null): boolean {
     if (!element) return false;
     if (hasFiber(element)) return true;
     const free = this.patient || (this.settled && !(element.closest(`[${STAMP_ATTR}]`) && this.reactRuns()));
+    // Looked at again soon: it may have been hydrated meanwhile.
     if (!free) this.later('ready', 150);
     return free;
   }
 
-  /** Whether React renders this page: some element written in JSX carries a fiber. */
+  /** Whether React renders this page: some element written in JSX carries a fiber. A page without one is told by a sample. */
   private reactRuns(): boolean {
     if (this.reactSeen) return true;
     let checked = 0;
@@ -1192,41 +1455,51 @@ export class Session {
   /** Shows a text edit in every place fed by the same source. Returns how many places. */
   private applyText(edit: Edit): number {
     const nodes = this.locate(edit);
-    this.flush();
     const before = normalize(edit.before);
-    let count = 0;
-    for (const node of nodes) {
-      const override = this.overrides.get(node);
-      if (override) {
-        if (node.data !== edit.after) node.data = edit.after;
-        count++;
-      } else if (normalize(node.data) === before && this.ready(node.parentElement)) {
-        this.overrides.set(node, { editId: edit.id, truth: node.data });
-        node.data = edit.after;
-        count++;
+    return this.writing(() => {
+      let count = 0;
+      for (const node of nodes) {
+        const override = this.overrides.get(node);
+        if (this.trial.has(node)) {
+          // Shows something else for a moment. What it goes back to afterwards is the edit.
+          if (override) this.trial.set(node, edit.after);
+          count++;
+        } else if (override) {
+          if (node.data !== edit.after) node.data = edit.after;
+          count++;
+        } else if (normalize(node.data) === before && this.settledFor(node.parentElement)) {
+          this.overrides.set(node, { editId: edit.id, truth: node.data });
+          node.data = edit.after;
+          count++;
+        }
       }
-    }
-    this.observer.takeRecords();
-    return count;
+      return count;
+    });
   }
 
-  /** Handles framework updates that were queued before the editor writes to the page itself. */
-  private flush(): void {
+  /**
+   * Writes to the page. What the framework changed before is handled first, so that it is told apart
+   * from what the editor writes; what the editor wrote is then forgotten, so that it is not taken for
+   * a change the framework made.
+   */
+  private writing<T>(write: () => T): T {
     const records = this.observer.takeRecords();
     if (records.length) this.observed(records);
+    const result = write();
+    this.observer.takeRecords();
+    return result;
   }
 
   private observed(records: MutationRecord[]): void {
     let foreign = false;
     for (const record of records) {
-      if (inUi(record.target)) continue;
-      if (cloneOf(record.target)) continue;
-      // The editor's own element being put in place is not a change of the page.
-      if (record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].every((node) => inUi(node))) continue;
+      // Once the page is known to have changed, only a change of a text can tell more.
+      if (foreign && record.type !== 'characterData') continue;
+      if (!pagesOwn(record)) continue;
       foreign = true;
       if (record.type !== 'characterData') continue;
       const node = record.target as Text;
-      if (this.trial?.node === node) this.trial = null;
+      this.trial.delete(node);
       const override = this.overrides.get(node);
       if (!override) continue;
       // The framework wrote to a text the editor had changed: the page now shows what the code says.
@@ -1234,18 +1507,10 @@ export class Session {
       this.resolutions.delete(node);
       this.report(override.editId, node.data);
     }
-    if (foreign) this.scheduleReconcile();
+    if (foreign) this.later('observed', BURST_MS);
   }
 
-  private scheduleReconcile(): void {
-    if (this.reconcileTimer !== null) return;
-    this.reconcileTimer = window.setTimeout(() => {
-      this.reconcileTimer = null;
-      this.refresh();
-    }, 60);
-  }
-
-  /** Runs `reconcile` once after a delay, however often it is asked for under the same key. */
+  /** Runs `refresh` once after a delay, however often it is asked for under the same key. */
   private later(key: string, ms: number): void {
     if (this.timers.has(key)) return;
     this.timers.add(key);
@@ -1269,7 +1534,7 @@ export class Session {
    * Brings the page in line with the edits: shows the unfinished ones, removes
    * what is finished or gone, and reports what the page shows for the ones an agent has applied.
    */
-  reconcile(): void {
+  private reconcile(): void {
     if (this.active) return;
     if (this.behind.size && this.catchUp()) return;
     const known = new Set(this.state.edits.map((edit) => edit.id));
@@ -1292,35 +1557,35 @@ export class Session {
   /** True once the agent has said "done" for long enough that the page should have caught up. */
   private overdue(edit: Edit): boolean {
     if (!unproven(edit)) return false;
-    const since = this.appliedSince.get(edit.id) ?? Date.now();
+    const since = this.unprovenSince.get(edit.id) ?? Date.now();
     const waited = Date.now() - since;
-    if (waited < PEEK_AFTER_MS) {
-      this.later(`peek:${edit.id}`, PEEK_AFTER_MS - waited + 50);
+    if (waited < FETCH_AFTER_MS) {
+      this.later(`fetch:${edit.id}`, FETCH_AFTER_MS - waited + 50);
       return false;
     }
     // Not every page changes by itself: some read their content when the page is asked
     // for. So before this page is believed, look at what the server sends now.
-    const recent = Date.now() - this.peekedAt < PEEK_EVERY_MS;
+    const recent = Date.now() - this.fetchedAt < FETCH_EVERY_MS;
     if (waited < APPLIED_GRACE_MS) {
-      if (!recent) this.peek();
+      if (!recent) this.fetchFresh();
       this.later(`applied:${edit.id}`, APPLIED_GRACE_MS - waited + 50);
       return false;
     }
-    if (this.peeking) return false;
+    if (this.fetching) return false;
     if (!recent) {
-      this.peek();
+      this.fetchFresh();
       return false;
     }
     return !this.behind.has(edit.id);
   }
 
   /** Asks the server for this page again and notes which applied edits it already holds. */
-  private peek(): void {
-    if (this.peeking) return;
-    this.peeking = true;
+  private fetchFresh(): void {
+    if (this.fetching) return;
+    this.fetching = true;
     const done = (): void => {
-      this.peeking = false;
-      this.peekedAt = Date.now();
+      this.fetching = false;
+      this.fetchedAt = Date.now();
       this.refresh();
     };
     fetch(location.href, { headers: { accept: 'text/html' }, cache: 'no-store' })
@@ -1389,7 +1654,7 @@ export class Session {
   }
 
   private reconcileText(edit: Edit): void {
-    if (edit.status === 'failed' || edit.status === 'mismatch') {
+    if (gaveUp(edit)) {
       this.release(edit.id, true);
       return;
     }
@@ -1399,19 +1664,21 @@ export class Session {
       if (edit.status === 'pending' || edit.status === 'sent') return;
       // An agent has it, or the code is said to hold it. A text that reads the new way by itself is the proof.
       const after = normalize(edit.after);
-      for (const node of this.locate(edit)) {
+      const nodes = this.locate(edit);
+      for (const node of nodes) {
         if (!this.overrides.has(node) && normalize(node.data) === after) this.report(edit.id, node.data);
       }
-      if (shown > 0 && this.overdue(edit)) {
+      // Neither wording is on the page, but the element the text was retyped in is: it reads some other way.
+      const other = nodes.length ? null : this.elementOf(edit);
+      if ((shown > 0 || (other && this.settledFor(other))) && this.overdue(edit)) {
         // The code is said to hold it, but the framework never rendered the new text.
         this.release(edit.id, true);
-        this.report(edit.id, edit.before);
+        this.report(edit.id, other ? normalize(this.truthText(other)) : edit.before);
       }
       return;
     }
     // Landed. Texts the framework has not rewritten are still showing the edit by hand.
-    const held = [...this.overrides.values()].some((override) => override.editId === edit.id);
-    if (!held || edit.confirmedBy !== 'page') return;
+    if (edit.confirmedBy !== 'page' || !this.showsByHand(edit.id)) return;
     const left = LANDED_GRACE_MS - (Date.now() - edit.updatedAt);
     if (left <= 0) this.release(edit.id, true);
     else this.later(`landed:${edit.id}`, left + 50);
@@ -1429,23 +1696,25 @@ export class Session {
       if (preview) this.release(edit.id, false);
       return;
     }
-    const inHand = edit.status === 'working' || edit.status === 'applied';
-    const text = normalize(this.truthText(block));
-    const changed = withoutStamps(this.truthHtml(block)) !== withoutStamps(edit.beforeHtml ?? '');
-    if (inHand && changed && text === normalize(edit.after)) {
+    // What the block shows matters only once the code is said to change: before that it shows the copy.
+    // Reading its markup is the costly part of this pass, so a block edit that waits to be sent skips it.
+    const held = inHand(edit);
+    const text = held ? normalize(this.truthText(block)) : '';
+    const changed = held && withoutStamps(this.truthHtml(block)) !== withoutStamps(edit.beforeHtml ?? '');
+    if (held && changed && text === normalize(edit.after)) {
       this.release(edit.id, false);
       this.report(edit.id, text);
       return;
     }
     if (!preview || !preview.clone.isConnected || preview.block !== block) {
       if (preview) this.release(edit.id, false);
-      if (!this.ready(block)) return;
+      if (!this.settledFor(block)) return;
       const clone = copyOf(block);
       fillPreview(clone, edit.afterHtml ?? '');
-      block.after(clone);
-      block.setAttribute(HIDDEN_ATTR, '');
+      standIn(block, clone);
       this.previews.set(edit.id, { block, clone });
     }
+    // Only an edit the code is said to hold is ever overdue, and an agent has that one in hand.
     if (this.overdue(edit)) {
       this.release(edit.id, false);
       // The same words do not mean the edit is there: it may have changed only the formatting.
@@ -1465,191 +1734,54 @@ function reloadedFor(): Set<string> {
   }
 }
 
+/** Where in source a resolved text was written, as `file:line:column`; the likeliest place when it is not certain. */
+function placeIn(resolution: Resolution | undefined): string | null {
+  const at =
+    resolution?.kind === 'literal' || resolution?.kind === 'mixed'
+      ? resolution.source
+      : resolution?.kind === 'ambiguous'
+        ? resolution.candidates[0]
+        : undefined;
+  return at ? `${at.file}:${at.line}:${at.column}` : null;
+}
+
+/** Every element a selector finds, or none when the selector is not one: a tag name read from the page may be unusual. */
+function queryAll(root: ParentNode, selector: string): HTMLElement[] {
+  try {
+    return [...root.querySelectorAll<HTMLElement>(selector)];
+  } catch {
+    return [];
+  }
+}
+
+/** Puts a copy in a block's place: right after it, with the block hidden. */
+function standIn(block: HTMLElement, clone: HTMLElement): void {
+  block.after(clone);
+  block.setAttribute(HIDDEN_ATTR, '');
+}
+
+/** Takes a copy away and shows its block again. */
+function standDown(block: HTMLElement, clone: HTMLElement): void {
+  clone.remove();
+  block.removeAttribute(HIDDEN_ATTR);
+}
+
+/** Whether a text sits in a block that a copy stands in for, so that it is not seen. */
+function hiddenBlock(node: Text): boolean {
+  return !!node.parentElement?.closest(`[${HIDDEN_ATTR}]`);
+}
+
 /** The words an edit's block shows: before the edit and after it. */
 function wordsFor(edit: Edit): string[] {
   return [normalize(edit.before), normalize(edit.after)].filter(Boolean);
 }
 
-function makeLock(kind: 'data' | 'mixed'): HTMLElement {
-  const lock = document.createElement('span');
-  lock.setAttribute(LOCKED_ATTR, kind);
-  lock.contentEditable = 'false';
-  return lock;
-}
-
-/** Wraps a whole text of the copy so it cannot be typed into. */
-function lockWhole(atom: Atom, kind: 'data' | 'mixed'): void {
-  const wrap = (text: Text): HTMLElement => {
-    const lock = makeLock(kind);
-    text.replaceWith(lock);
-    lock.append(text);
-    return lock;
-  };
-  if (!atom.copy) return;
-  if (atom.copy.data !== atom.shown) atom.copy.data = atom.shown;
-  atom.lock = wrap(atom.copy);
-  if (atom.pristine) wrap(atom.pristine);
-  atom.kind = 'data';
-}
-
-/**
- * Splits a text of the copy into the words that are written in the code, which
- * stay editable, and the data between them, which is locked. Returns false when
- * the parts do not add up to the text.
- */
-function lockParts(atom: Atom, parts: TextPart[]): boolean {
-  if (!atom.copy) return false;
-  const trimmed = atom.truth.trim();
-  if (parts.map((part) => part.text).join('') !== trimmed || !parts.some((part) => part.fixed)) return false;
-  const lead = atom.truth.slice(0, atom.truth.indexOf(trimmed));
-  const trail = atom.truth.slice(lead.length + trimmed.length);
-  const pieces = parts.map((part) => ({ ...part }));
-  if (lead) {
-    if (pieces[0].fixed) pieces[0].text = lead + pieces[0].text;
-    else pieces.unshift({ text: lead, fixed: true });
-  }
-  if (trail) {
-    const last = pieces[pieces.length - 1];
-    if (last.fixed) last.text += trail;
-    else pieces.push({ text: trail, fixed: true });
-  }
-
-  const shown = atom.shown === atom.truth ? pieces.map((piece) => piece.text) : splitByData(atom.shown, pieces);
-  if (!shown) return false;
-
-  const build = (target: Text, texts: string[]): (HTMLElement | undefined)[] => {
-    const nodes: Node[] = [];
-    const locks = pieces.map((piece, index) => {
-      if (piece.fixed) {
-        nodes.push(document.createTextNode(texts[index]));
-        return undefined;
-      }
-      const lock = makeLock('data');
-      lock.textContent = piece.text;
-      nodes.push(lock);
-      return lock;
-    });
-    target.replaceWith(...nodes);
-    return locks;
-  };
-  const locks = build(atom.copy, shown);
-  if (atom.pristine) build(atom.pristine, pieces.map((piece) => piece.text));
-  atom.pieces = pieces.map((piece, index) => ({ fixed: piece.fixed, text: piece.text, shown: shown[index], lock: locks[index] }));
-  atom.copy = null;
-  atom.pristine = null;
-  atom.kind = 'mixed';
-  return true;
-}
-
-/** Finds what each piece of a mixed text shows now, given that the data in it has not changed. */
-function splitByData(shown: string, pieces: TextPart[]): string[] | null {
-  const result: string[] = [];
-  let position = 0;
-  for (let i = 0; i < pieces.length; i++) {
-    const piece = pieces[i];
-    if (!piece.fixed) {
-      if (!shown.startsWith(piece.text, position)) return null;
-      result.push(piece.text);
-      position += piece.text.length;
-      continue;
-    }
-    const next = pieces.slice(i + 1).find((other) => !other.fixed);
-    const end = next ? shown.indexOf(next.text, position) : shown.length;
-    if (end < 0) return null;
-    result.push(shown.slice(position, end));
-    position = end;
-  }
-  return result;
-}
-
-type Token = { lock: HTMLElement; text: string } | { atom: Atom; piece: number; shown: string };
-
-/**
- * Compares the copy with the block it was made from, text run by text run.
- * Returns the texts that were retyped, or null when the change cannot be told
- * as retyped texts and has to be handed over as a changed block.
- */
-function textChanges(active: ActiveEdit, layout: Layout): Change[] | null {
-  const runs = layout.runs.filter((_, index) => layout.visible[index]);
-  if (!active.runs || runs.length !== active.runs.length) return null;
-  const changes: Change[] = [];
-
-  for (let i = 0; i < runs.length; i++) {
-    const tokens: Token[] = [];
-    for (const atom of active.runs[i]) {
-      if (atom.kind === 'data') {
-        if (!atom.lock) return null;
-        tokens.push({ lock: atom.lock, text: atom.truth });
-      } else if (atom.kind === 'mixed' && atom.pieces) {
-        atom.pieces.forEach((piece, index) =>
-          tokens.push(piece.lock ? { lock: piece.lock, text: piece.text } : { atom, piece: index, shown: piece.shown }),
-        );
-      } else {
-        tokens.push({ atom, piece: -1, shown: atom.shown });
-      }
-    }
-
-    // What the copy holds now: typed text between the locks.
-    const typed: string[] = [''];
-    const locks: HTMLElement[] = [];
-    for (const item of runs[i]) {
-      if (item instanceof HTMLElement) {
-        locks.push(item);
-        typed.push('');
-      } else {
-        typed[typed.length - 1] += item.data;
-      }
-    }
-    const expected = tokens.filter((token): token is { lock: HTMLElement; text: string } => 'lock' in token);
-    if (locks.length !== expected.length) return null;
-    if (locks.some((lock, index) => lock !== expected[index].lock || lock.textContent !== expected[index].text)) return null;
-
-    const stretches: Exclude<Token, { lock: HTMLElement }>[][] = [[]];
-    for (const token of tokens) {
-      if ('lock' in token) stretches.push([]);
-      else stretches[stretches.length - 1].push(token);
-    }
-
-    const retyped = new Map<Atom, Map<number, string>>();
-    for (let k = 0; k < typed.length; k++) {
-      const text = typed[k].replace(/ /g, ' ');
-      const stretch = stretches[k];
-      if (normalize(text) === normalize(stretch.map((token) => token.shown).join(''))) continue;
-      // Words typed where none were, or across two separate texts, or a text emptied out.
-      if (stretch.length !== 1 || !normalize(text)) return null;
-      const token = stretch[0];
-      const pieces = retyped.get(token.atom) ?? new Map<number, string>();
-      pieces.set(token.piece, token.piece < 0 ? text : keepEdgeSpace(token.shown, text));
-      retyped.set(token.atom, pieces);
-    }
-    for (const [atom, pieces] of retyped) {
-      const after =
-        atom.kind === 'mixed' && atom.pieces
-          ? atom.pieces.map((piece, index) => pieces.get(index) ?? (piece.lock ? piece.text : piece.shown)).join('')
-          : (pieces.get(-1) ?? atom.shown);
-      changes.push({ atom, after });
-    }
-  }
-  return changes;
-}
-
+/** Puts an edit's saved markup into a copy, without the marks around data that are there for an agent to read. */
 function fillPreview(clone: HTMLElement, html: string): void {
   const template = document.createElement('template');
   template.innerHTML = html;
   const source = template.content.firstElementChild;
   if (!source) return;
-  for (const data of [...source.querySelectorAll('lw-data')]) data.replaceWith(...data.childNodes);
+  for (const data of [...source.querySelectorAll(DATA_TAG)]) data.replaceWith(...data.childNodes);
   clone.replaceChildren(...source.childNodes);
-}
-
-function unlock(root: Element): void {
-  for (const locked of [...root.querySelectorAll(`[${LOCKED_ATTR}]`)]) locked.replaceWith(...locked.childNodes);
-  root.normalize();
-}
-
-/** Keeps the spaces at the ends of the original text, which join it to its neighbours. */
-function keepEdgeSpace(before: string, typed: string): string {
-  const lead = /^\s*/.exec(before)?.[0] ?? '';
-  const trail = /\s*$/.exec(before)?.[0] ?? '';
-  return lead + typed.trim() + trail;
 }

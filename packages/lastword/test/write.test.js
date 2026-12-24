@@ -111,6 +111,25 @@ test('a string found by its words alone is changed only where copy is kept', () 
   assert.equal(changed("label(cond ? 'Yes' : 'No');", 'a.ts', 'Yes', 'Sure'), "label(cond ? 'Sure' : 'No');");
 });
 
+test('a string in a list of objects, where the element that shows it was followed to, keeps everything around it', () => {
+  const code = [
+    'const pains = [',
+    "  { before: 'Manual exports.', after: 'Data that updates automatically.' },",
+    "  { before: 'Unsure figures.', after: 'Numbers you can trust.' },",
+    '] as const;',
+    '',
+  ].join('\n');
+  // Followed there, the place is known to be copy: it is written as if found in the element itself.
+  assert.equal(
+    changed(code, 'home-page.tsx', 'Data that updates automatically.', "It's automatic now"),
+    code.replace("'Data that updates automatically.'", "'It\\'s automatic now'"),
+  );
+  // The file moved on since: the words at that place are not the ones the page showed.
+  const range = place(code, 'home-page.tsx', 'Numbers you can trust.');
+  const moved = code.replace('Numbers you can trust.', 'Figures you can trust.');
+  assert.match(rewriteText(moved, 'home-page.tsx', range, 'Numbers you can trust.', 'Figures').why, /no longer/);
+});
+
 // ---- When it says no ----
 
 test('nothing is written when the code is not what the page showed', () => {

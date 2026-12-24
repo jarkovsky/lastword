@@ -2,8 +2,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { hubUrl } from './hub/ensure.js';
-import type { HubState } from './shared/protocol.js';
+import { type HubState, TOKEN_HEADER } from './shared/protocol.js';
+import { packageVersion } from './version.js';
 
 const HELP = `lastword: edit the copy on your running page and hand the changes to your coding agent.
 
@@ -31,14 +31,6 @@ function option(name: string): string | undefined {
 }
 
 const flag = (name: string): boolean => process.argv.includes(`--${name}`);
-
-function manifestVersion(): string {
-  try {
-    return (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
-  } catch {
-    return '0.0.0';
-  }
-}
 
 function gitRoot(dir: string): string | null {
   try {
@@ -90,11 +82,19 @@ function installed(project: string): boolean {
   }
 }
 
+/** The first thing to do once Last Word is in the config, with or without an agent of one's own. */
+const START_STEP =
+  'Start your dev server and open the app. The round button in its bottom right corner, or Alt+L (Option+L on a Mac), shows the editor and hides it again. "Edit text" (Alt+E) retypes any text; "Note" (Alt+N) pins a request to anything.';
+
 async function setup(): Promise<void> {
   const project = resolve(option('root') ?? process.cwd());
   const agentDir = resolve(option('agent-dir') ?? gitRoot(project) ?? project);
   const say = (line: string): void => void process.stdout.write(`${line}\n`);
   const steps: string[] = [];
+  const sayNext = (): void => {
+    say('\nNext:');
+    steps.forEach((step, index) => say(`${index + 1}. ${step}`));
+  };
 
   // 0. The package itself: the config below imports it. Installing is left to the person,
   // who knows where their copy comes from; nothing is fetched from a registry here.
@@ -142,25 +142,24 @@ async function setup(): Promise<void> {
   // 2. The agent. The dev server runs Claude Code by itself; a session of the person's own is theirs to ask for.
   const mcpFile = join(agentDir, '.mcp.json');
   const own = flag('mcp') || flag('channel');
-  let config: { mcpServers?: Record<string, unknown> } = {};
   if (!own) {
-    steps.push('Start your dev server and open the app. The round button in its bottom right corner, or Alt+L (Option+L on a Mac), shows the editor and hides it again. "Edit text" (Alt+E) retypes any text; "Note" (Alt+N) pins a request to anything.');
+    steps.push(START_STEP);
     steps.push('Press Send. The dev server runs Claude Code for you, and the page shows what it does. This needs Claude Code installed and signed in.');
     steps.push('To have a Claude Code session of your own take the edits instead, run this again with --mcp.');
-    say('\nNext:');
-    steps.forEach((step, index) => say(`${index + 1}. ${step}`));
+    sayNext();
     return;
   }
+  const entry = bridgeCommand(project, agentDir, flag('channel'));
+  let config: { mcpServers?: Record<string, unknown> } = {};
   if (existsSync(mcpFile)) {
     try {
       config = JSON.parse(readFileSync(mcpFile, 'utf8')) as typeof config;
     } catch {
       say(`${shown(project, mcpFile)} is not valid JSON, so it was left alone. Add this server to it yourself:`);
-      say(JSON.stringify({ mcpServers: { 'lastword': bridgeCommand(project, agentDir, flag('channel')) ?? '(install Last Word first)' } }, null, 2));
+      say(JSON.stringify({ mcpServers: { 'lastword': entry ?? '(install Last Word first)' } }, null, 2));
       config = { mcpServers: undefined };
     }
   }
-  const entry = bridgeCommand(project, agentDir, flag('channel'));
   if (!entry) {
     say(`${shown(project, mcpFile)} was left alone: the bridge is started from the installed package, and it is not installed yet.`);
   } else if (config.mcpServers !== undefined || !existsSync(mcpFile)) {
@@ -174,7 +173,7 @@ async function setup(): Promise<void> {
     }
   }
 
-  steps.push('Start your dev server and open the app. The round button in its bottom right corner, or Alt+L (Option+L on a Mac), shows the editor and hides it again. "Edit text" (Alt+E) retypes any text; "Note" (Alt+N) pins a request to anything.');
+  steps.push(START_STEP);
   const where = agentDir === project ? 'this folder' : agentDir;
   // Claude Code starts on "Continue without using this MCP server": say which choice is the right one.
   const approve = 'When it asks about the lastword server, choose "Use this MCP server".';
@@ -187,8 +186,7 @@ async function setup(): Promise<void> {
     steps.push(`Start Claude Code in ${where} (restart it if it is running). ${approve}`);
     steps.push('Tell it: "Watch for Last Word edits." It applies what you send until you stop it.');
   }
-  say('\nNext:');
-  steps.forEach((step, index) => say(`${index + 1}. ${step}`));
+  sayNext();
 }
 
 async function status(): Promise<void> {
@@ -202,7 +200,7 @@ async function status(): Promise<void> {
     return;
   }
   for (const link of links) {
-    const response = await fetch(`${hubUrl(link.info)}/api/state`, { headers: { 'x-lastword-token': link.info.token } });
+    const response = await fetch(`${link.base}/api/state`, { headers: { [TOKEN_HEADER]: link.info.token } });
     const state = (await response.json()) as HubState;
     const counts = new Map<string, number>();
     for (const edit of state.edits) counts.set(edit.status, (counts.get(edit.status) ?? 0) + 1);
@@ -241,7 +239,7 @@ async function main(): Promise<void> {
   if (command === 'setup') return setup();
   if (command === 'status') return status();
   if (command === '--version' || command === '-v') {
-    process.stdout.write(`${manifestVersion()}\n`);
+    process.stdout.write(`${packageVersion() ?? '0.0.0'}\n`);
     return;
   }
   process.stdout.write(HELP);

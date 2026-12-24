@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { startHub } from '../dist/hub/server.js';
+import { TICKETS_KEPT, TICKET_MS, startHub } from '../dist/hub/server.js';
+import { folder, talkTo, writeFiles } from './support.js';
 
 let hub;
 let root;
@@ -19,6 +19,9 @@ const call = async (method, path, body, token = hub.token) => {
   });
   return { status: response.status, body: response.status === 200 ? await response.json() : null };
 };
+
+/** What every page and agent reads of the hub. */
+const hubState = async () => (await call('GET', '/api/state')).body;
 
 /** A request sent exactly as written: `fetch` would tidy the path and replace the Host header. */
 const raw = (path, headers = {}) =>
@@ -45,9 +48,7 @@ const edit = (id, before, after) => ({
 });
 
 before(async () => {
-  root = mkdtempSync(join(tmpdir(), 'lw-hub-'));
-  mkdirSync(join(root, 'src'));
-  writeFileSync(join(root, 'src/App.tsx'), 'export function App() {\n  return <h1>Old words</h1>;\n}\n');
+  root = writeFiles(folder('hub'), { 'src/App.tsx': 'export function App() {\n  return <h1>Old words</h1>;\n}\n' });
   hub = await startHub(root);
   base = `http://127.0.0.1:${hub.port}`;
 });
@@ -60,6 +61,44 @@ test('refuses callers without the token, and hosts that are not this machine', a
   assert.equal((await call('GET', '/api/state', undefined, 'wrong')).status, 401);
   assert.equal(await raw('/health', { host: 'evil.example' }), 403);
   assert.equal(await raw('/health'), 200);
+});
+
+test('the stream of events opens with a ticket that serves once, for that stream and for a few seconds, and never with the token in its address', async (t) => {
+  /** Opens the stream as a page's browser does, with no header unless one is given, and closes it again: gives how it was answered. */
+  const stream = async (query, headers = {}) => {
+    const stop = new AbortController();
+    const response = await fetch(`${base}/api/events?${query}`, { headers, signal: stop.signal });
+    stop.abort();
+    return response.status;
+  };
+  const ticket = async () => (await call('POST', '/api/ticket')).body.ticket;
+  // The token in the address opens nothing, under any name.
+  assert.equal(await stream(`token=${hub.token}`), 401);
+  assert.equal(await stream(`ticket=${hub.token}`), 401);
+  assert.equal(await stream(''), 401);
+  // A ticket is asked for with the token in a header, and holds nothing of it.
+  assert.equal((await call('POST', '/api/ticket', undefined, 'wrong')).status, 401);
+  const first = await ticket();
+  assert.match(first, /^[\w-]{24}$/);
+  // It opens the stream and nothing else, and that once.
+  assert.equal((await fetch(`${base}/api/state?ticket=${first}`)).status, 401);
+  assert.equal(await stream(`ticket=${first}&tab=a&page=%2F`), 200);
+  assert.equal(await stream(`ticket=${first}&tab=a&page=%2F`), 401);
+  // The token in a header opens it too, as it opens every route.
+  assert.equal(await stream('', { 'x-lastword-token': hub.token }), 200);
+
+  // A ticket not used within a few seconds is no good.
+  const late = await ticket();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.timers.tick(TICKET_MS + 1);
+  assert.equal(await stream(`ticket=${late}`), 401);
+  t.mock.timers.reset();
+  // Tickets that are asked for and not used do not pile up: past so many, the oldest go.
+  const many = [];
+  for (let n = 0; n <= TICKETS_KEPT; n++) many.push(await ticket());
+  assert.equal(await stream(`ticket=${many[0]}`), 401);
+  assert.equal(await stream(`ticket=${many[1]}`), 200);
+  assert.equal(await stream(`ticket=${many.at(-1)}`), 200);
 });
 
 test('serves the editor script', async () => {
@@ -80,7 +119,7 @@ test('an edit goes from the page to the agent and is confirmed in source', async
   const work = (await call('GET', '/agent/work?agent=t&wait=0')).body;
   assert.equal(work.edits.length, 1);
   assert.equal(work.edits[0].before, 'Old words');
-  assert.equal((await call('GET', '/api/state')).body.edits[0].status, 'working');
+  assert.equal((await hubState()).edits[0].status, 'working');
 
   // The agent has not touched the file yet: "done" is taken as a claim, not as proof.
   let results = (await call('POST', '/agent/results?agent=t', { results: [{ id: 'a1', status: 'applied' }] })).body.results;
@@ -88,7 +127,7 @@ test('an edit goes from the page to the agent and is confirmed in source', async
 
   // The page says it still shows the old text.
   await call('POST', '/api/observe', { id: 'a1', shows: 'Old words' });
-  let state = (await call('GET', '/api/state')).body;
+  let state = (await hubState());
   assert.equal(state.edits[0].status, 'mismatch');
   assert.equal(state.edits[0].result, 'The agent reported this as done, but the page did not change.');
 
@@ -98,7 +137,7 @@ test('an edit goes from the page to the agent and is confirmed in source', async
   writeFileSync(join(root, 'src/App.tsx'), 'export function App() {\n  return <h1>New words</h1>;\n}\n');
   results = (await call('POST', '/agent/results?agent=t', { results: [{ id: 'a1', status: 'applied' }] })).body.results;
   assert.equal(results[0].status, 'landed');
-  state = (await call('GET', '/api/state')).body;
+  state = (await hubState());
   assert.equal(state.edits[0].confirmedBy, 'source');
 });
 
@@ -107,10 +146,10 @@ test('the page can confirm an edit before the agent reports, and the report does
   await call('POST', '/api/send', { ids: ['b1'] });
   await call('GET', '/agent/work?agent=t&wait=0');
   await call('POST', '/api/observe', { id: 'b1', shows: 'Newer words' });
-  let state = (await call('GET', '/api/state')).body;
+  let state = (await hubState());
   assert.equal(state.edits.find((e) => e.id === 'b1').status, 'landed');
   await call('POST', '/agent/results?agent=t', { results: [{ id: 'b1', status: 'applied' }] });
-  state = (await call('GET', '/api/state')).body;
+  state = (await hubState());
   const done = state.edits.find((e) => e.id === 'b1');
   assert.equal(done.status, 'landed');
   assert.equal(done.confirmedBy, 'page');
@@ -129,7 +168,7 @@ test('a change of formatting is not confirmed by words that read the same', asyn
     await call('GET', '/agent/work?agent=t&wait=0');
     await call('POST', '/agent/results?agent=t', { results: [{ id: 'f1', status: 'applied' }] });
   };
-  const now = async () => (await call('GET', '/api/state')).body.edits.find((e) => e.id === 'f1');
+  const now = async () => (await hubState()).edits.find((e) => e.id === 'f1');
 
   // The page reads the same as the edit, but says its markup is as it was.
   await applied();
@@ -149,7 +188,7 @@ test('a failed edit keeps the reason, and a revert goes back through the agent',
   await call('POST', '/api/send', { ids: ['c1'] });
   await call('GET', '/agent/work?agent=t&wait=0');
   await call('POST', '/agent/results?agent=t', { results: [{ id: 'c1', status: 'failed', note: 'Could not find it.' }] });
-  let state = (await call('GET', '/api/state')).body;
+  let state = (await hubState());
   const failed = state.edits.find((e) => e.id === 'c1');
   assert.equal(failed.status, 'failed');
   assert.equal(failed.result, 'Could not find it.');
@@ -159,7 +198,7 @@ test('a failed edit keeps the reason, and a revert goes back through the agent',
   assert.equal(reverse.after, 'Old words');
   assert.equal(reverse.status, 'sent');
   assert.equal(reverse.reverts, 'a1');
-  state = (await call('GET', '/api/state')).body;
+  state = (await hubState());
   assert.equal(state.edits.some((e) => e.id === 'a1'), false);
 });
 
@@ -179,7 +218,7 @@ test('an agent that asks again gets back what it took and never reported; anothe
   const work = (await call('GET', '/agent/work?agent=t&wait=0')).body;
   assert.deepEqual(work.edits.map((e) => e.id), ['a2']);
   assert.deepEqual(work.again, ['a2']);
-  assert.equal((await call('GET', '/api/state')).body.edits.find((e) => e.id === 'a2').status, 'working');
+  assert.equal((await hubState()).edits.find((e) => e.id === 'a2').status, 'working');
 
   await call('POST', '/agent/results?agent=t', { results: [{ id: 'a2', status: 'failed', note: 'The person turned the change down.' }] });
   const empty = (await call('GET', '/agent/work?agent=t&wait=0')).body;
@@ -189,8 +228,9 @@ test('an agent that asks again gets back what it took and never reported; anothe
 
 test('a waiting agent is woken by a send', async () => {
   const waiting = call('GET', '/agent/work?agent=t&wait=5');
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  assert.equal((await call('GET', '/api/state')).body.agent.waiting, true);
+  // The agent waits once its request has reached the hub.
+  for (let tries = 0; tries < 100 && !(await hubState()).agent.waiting; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal((await hubState()).agent.waiting, true);
   await call('POST', '/api/edits', edit('d1', 'Old words', 'Fresh words'));
   const started = Date.now();
   await call('POST', '/api/send', { ids: ['d1'] });
@@ -216,35 +256,29 @@ test('variations go to the agent and come back to the page', async () => {
   const work = (await call('GET', '/agent/work?agent=t&wait=0')).body;
   assert.equal(work.variations[0].instruction, 'shorter');
   await call('POST', '/agent/variations?agent=t', { id: 'v1', options: ['Old', 'Words'] });
-  const state = (await call('GET', '/api/state')).body;
+  const state = (await hubState());
   assert.deepEqual(state.variations[0].options, ['Old', 'Words']);
   assert.equal(state.variations[0].status, 'done');
 });
 
 test('an edit sent before the dev server was restarted is still confirmed in the code', async () => {
-  const folder = mkdtempSync(join(tmpdir(), 'lw-hub-restart-'));
-  mkdirSync(join(folder, 'src'));
-  writeFileSync(join(folder, 'src/App.tsx'), 'export function App() {\n  return <h1>Old words</h1>;\n}\n');
-  const ask = (at, method, path, body) =>
-    fetch(`http://127.0.0.1:${at.port}${path}`, {
-      method,
-      headers: { 'x-lastword-token': at.token, 'content-type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined,
-    }).then((response) => response.json());
+  const project = writeFiles(folder('hub-restart'), { 'src/App.tsx': 'export function App() {\n  return <h1>Old words</h1>;\n}\n' });
 
-  const first = await startHub(folder);
-  await ask(first, 'POST', '/api/edits', edit('r1', 'Old words', 'New words'));
-  await ask(first, 'POST', '/api/send', { ids: ['r1'] });
+  const first = await startHub(project);
+  const page = talkTo(first);
+  await page('POST', '/api/edits', edit('r1', 'Old words', 'New words'));
+  await page('POST', '/api/send', { ids: ['r1'] });
   await first.close();
 
-  const second = await startHub(folder);
+  const second = await startHub(project);
   try {
-    const work = await ask(second, 'GET', '/agent/work?agent=t&wait=0');
+    const ask = talkTo(second);
+    const work = await ask('GET', '/agent/work?agent=t&wait=0');
     assert.deepEqual(work.edits.map((e) => e.id), ['r1']);
-    writeFileSync(join(folder, 'src/App.tsx'), 'export function App() {\n  return <h1>New words</h1>;\n}\n');
-    const { results } = await ask(second, 'POST', '/agent/results?agent=t', { results: [{ id: 'r1', status: 'applied' }] });
+    writeFileSync(join(project, 'src/App.tsx'), 'export function App() {\n  return <h1>New words</h1>;\n}\n');
+    const { results } = await ask('POST', '/agent/results?agent=t', { results: [{ id: 'r1', status: 'applied' }] });
     assert.deepEqual(results, [{ id: 'r1', status: 'landed' }]);
-    assert.equal((await ask(second, 'GET', '/api/state')).edits[0].confirmedBy, 'source');
+    assert.equal((await ask('GET', '/api/state')).edits[0].confirmedBy, 'source');
   } finally {
     await second.close();
   }
@@ -270,7 +304,7 @@ test('a picture of how a note\'s element looked is kept beside the note, and goe
   assert.equal((await call('PUT', '/api/edits/look-note/look', { html: '<p>x</p>', width: 0, height: 10, mark: 'm' })).status, 400);
   assert.deepEqual((await call('GET', '/api/edits/look-note/look')).body, { look });
   // It is for the page only: the state every page and agent reads does not carry it.
-  assert.doesNotMatch(JSON.stringify((await call('GET', '/api/state')).body), /Old words<\/header>/);
+  assert.doesNotMatch(JSON.stringify((await hubState())), /Old words<\/header>/);
 
   await call('DELETE', '/api/edits/look-note');
   assert.equal(existsSync(file), false);
@@ -278,36 +312,72 @@ test('a picture of how a note\'s element looked is kept beside the note, and goe
   await call('DELETE', '/api/edits/look-text');
 });
 
+test('a note that is reverted takes its picture with it', async () => {
+  const project = writeFiles(folder('hub-revert-look'), { 'src/App.tsx': 'export function App() {\n  return <h1>Old words</h1>;\n}\n' });
+  const own = await startHub(project);
+  try {
+    const ask = talkTo(own);
+    const file = join(project, '.lastword/looks/gone-note.json');
+    await ask('POST', '/api/edits', { ...edit('gone-note', '', ''), kind: 'note', note: 'Make this stand out' });
+    await ask('PUT', '/api/edits/gone-note/look', { html: '<h1>Old words</h1>', width: 320, height: 48, mark: 'm' });
+    await ask('POST', '/api/send', { ids: ['gone-note'] });
+    await ask('GET', '/agent/work?agent=t&wait=0');
+    await ask('POST', '/agent/results?agent=t', { results: [{ id: 'gone-note', status: 'applied' }] });
+    assert.equal(existsSync(file), true);
+
+    const reverse = await ask('POST', '/api/revert', { id: 'gone-note', newId: 'gone-note-back' });
+    assert.equal(reverse.reverts, 'gone-note');
+    // The note is gone, and so is what was kept beside it.
+    assert.equal(existsSync(file), false);
+  } finally {
+    await own.close();
+  }
+});
+
 test('edits are kept on disk', async () => {
-  hub.store.save();
-  const saved = JSON.parse(readFileSync(join(root, '.lastword/state.json'), 'utf8'));
-  assert.ok(saved.edits.length >= 3);
+  const project = writeFiles(folder('hub-disk'), { 'src/App.tsx': 'export function App() {\n  return <h1>Old words</h1>;\n}\n' });
+  const first = await startHub(project);
+  const page = talkTo(first);
+  await page('POST', '/api/edits', edit('k1', 'Old words', 'New words'));
+  await page('POST', '/api/edits', { ...edit('k2', '', ''), kind: 'note', note: 'Make this stand out' });
+  await page('POST', '/api/send', { ids: ['k2'] });
+  const kept = (await page('GET', '/api/state')).edits;
+  assert.deepEqual(kept.map((e) => [e.id, e.status]), [['k1', 'pending'], ['k2', 'sent']]);
+  await first.close();
+
+  // A dev server started again reads them back as they were.
+  const second = await startHub(project);
+  try {
+    assert.deepEqual((await talkTo(second)('GET', '/api/state')).edits, kept);
+  } finally {
+    await second.close();
+  }
 });
 
 test('a place in the code is opened in the person\'s editor, and only inside the project', async () => {
   // A script stands in for the editor, so no real one is opened.
   const editor = fileURLToPath(new URL('./fixtures/fake-editor.mjs', import.meta.url));
-  const project = realpathSync(mkdtempSync(join(tmpdir(), 'lw-open-')));
-  mkdirSync(join(project, 'src'));
-  writeFileSync(join(project, 'src/App.tsx'), 'export function App() {\n  return <h1>Old words</h1>;\n}\n');
-  const outside = join(realpathSync(mkdtempSync(join(tmpdir(), 'lw-open-outside-'))), 'secret.txt');
+  const project = writeFiles(folder('open'), { 'src/App.tsx': 'export function App() {\n  return <h1>Old words</h1>;\n}\n' });
+  const outside = join(folder('open-outside'), 'secret.txt');
   writeFileSync(outside, 'not part of the project');
   const opened = join(project, 'opened.jsonl');
   process.env.FAKE_EDITOR_LOG = opened;
+  // Started from a Claude Code terminal, the dev server has what that session sets: the editor is not given it.
+  const env = join(project, 'env.jsonl');
+  process.env.FAKE_EDITOR_ENV = env;
+  process.env.CLAUDECODE = '1';
+  process.env.CLAUDE_CODE_SESSION_ID = 'the-terminal-session';
+  process.env.CLAUDE_CONFIG_DIR = join(project, '.claude');
   const other = await startHub(project, { editor });
-  const open = async (place) => {
-    const response = await fetch(`http://127.0.0.1:${other.port}/api/open`, {
-      method: 'POST',
-      headers: { 'x-lastword-token': other.token, 'content-type': 'application/json' },
-      body: JSON.stringify({ place }),
-    });
-    return response.json();
-  };
+  const open = (place) => talkTo(other)('POST', '/api/open', { place });
   try {
     assert.deepEqual(await open('src/App.tsx:2:14'), { opened: true, place: 'src/App.tsx:2:14', detail: 'fake-editor.mjs' });
     // The hub answers once the editor is started; the stand-in writes its line a moment later.
     for (let i = 0; i < 100 && !(existsSync(opened) && readFileSync(opened, 'utf8').trim()); i++) await new Promise((done) => setTimeout(done, 50));
     assert.deepEqual(JSON.parse(readFileSync(opened, 'utf8').trim()), [`${join(project, 'src/App.tsx')}:2:14`]);
+    for (let i = 0; i < 100 && !(existsSync(env) && readFileSync(env, 'utf8').trim()); i++) await new Promise((done) => setTimeout(done, 50));
+    const names = JSON.parse(readFileSync(env, 'utf8').trim());
+    assert.deepEqual([names.includes('CLAUDECODE'), names.includes('CLAUDE_CODE_SESSION_ID'), names.includes('CLAUDE_CONFIG_DIR')], [false, false, true]);
 
     for (const place of [`${outside}:1:1`, '../secret.txt:1:1', 'src/Missing.tsx:1:1', '']) {
       const refused = await open(place);
@@ -317,7 +387,7 @@ test('a place in the code is opened in the person\'s editor, and only inside the
     assert.equal(readFileSync(opened, 'utf8').trim().split('\n').length, 1);
     assert.ok(existsSync(outside));
   } finally {
-    delete process.env.FAKE_EDITOR_LOG;
+    for (const name of ['FAKE_EDITOR_LOG', 'FAKE_EDITOR_ENV', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONFIG_DIR']) delete process.env[name];
     await other.close();
   }
 });

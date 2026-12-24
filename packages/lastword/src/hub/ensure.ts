@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TOKEN_HEADER } from '../shared/protocol.js';
 import { projectId } from './id.js';
 
 /** How to reach a running hub. Written to `.lastword/hub.json` in the project. */
@@ -20,21 +21,33 @@ export function hubUrl(info: Pick<HubInfo, 'port'>): string {
   return `http://127.0.0.1:${info.port}`;
 }
 
-/** Reads the hub file of a project and returns its hub if that hub is alive. */
-export async function findHub(root: string): Promise<HubInfo | null> {
-  let info: HubInfo;
+/**
+ * What the hub file of a project says, or null when there is none or it cannot be read.
+ * The file stays when its hub stops, so what it names may be gone: ask `hubAnswers`.
+ */
+export function readHubFile(root: string): HubInfo | null {
   try {
-    info = JSON.parse(readFileSync(hubFile(root), 'utf8')) as HubInfo;
+    return JSON.parse(readFileSync(hubFile(root), 'utf8')) as HubInfo;
   } catch {
     return null;
   }
+}
+
+/** Whether a hub is listening where the hub file says, and is the hub of that project folder. */
+export async function hubAnswers(info: Pick<HubInfo, 'port'>, root: string): Promise<boolean> {
   try {
     const response = await fetch(`${hubUrl(info)}/health`, { signal: AbortSignal.timeout(800) });
     const body = (await response.json()) as { id?: string };
-    return body.id === projectId(root) ? info : null;
+    return body.id === projectId(root);
   } catch {
-    return null;
+    return false;
   }
+}
+
+/** Reads the hub file of a project and returns its hub if that hub is alive. */
+export async function findHub(root: string): Promise<HubInfo | null> {
+  const info = readHubFile(root);
+  return info && (await hubAnswers(info, root)) ? info : null;
 }
 
 /** Tells a hub that a process needs it. False when the hub would not take it on, which a hub on its way out does not. */
@@ -42,7 +55,7 @@ export async function dependOn(hub: Pick<HubInfo, 'port' | 'token'>, pid: number
   try {
     const response = await fetch(`${hubUrl(hub)}/api/parent`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-lastword-token': hub.token },
+      headers: { 'content-type': 'application/json', [TOKEN_HEADER]: hub.token },
       body: JSON.stringify({ pid }),
       signal: AbortSignal.timeout(800),
     });
@@ -70,17 +83,20 @@ export interface HubChoices {
   editor?: string;
 }
 
+/** How an environment variable switches something off. */
+const OFF = /^(off|false|0|no)$/i;
+
 /** The arguments that carry those choices to the hub's process. */
 export function hubArguments(choices: HubChoices = {}): string[] {
   const args: string[] = [];
   const agent = choices.agent;
-  const off = agent === false || /^(off|false|0|no)$/i.test(process.env.LASTWORD_AGENT ?? '');
+  const off = agent === false || OFF.test(process.env.LASTWORD_AGENT ?? '');
   if (off) args.push('--agent', 'off');
   const model = (typeof agent === 'object' ? agent.model : undefined) ?? process.env.LASTWORD_MODEL;
   if (model) args.push('--model', model);
   const effort = (typeof agent === 'object' ? agent.effort : undefined) ?? process.env.LASTWORD_EFFORT;
   if (effort) args.push('--effort', effort);
-  if (choices.direct === false || /^(off|false|0|no)$/i.test(process.env.LASTWORD_DIRECT ?? '')) args.push('--direct', 'off');
+  if (choices.direct === false || OFF.test(process.env.LASTWORD_DIRECT ?? '')) args.push('--direct', 'off');
   const command = typeof agent === 'object' ? agent.command : undefined;
   if (command) args.push('--claude', command);
   if (choices.editor) args.push('--editor', choices.editor);

@@ -1,6 +1,6 @@
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { type HubInfo, dependOn, findHub, hubFile } from './ensure.js';
+import { type HubInfo, dependOn, findHub, hubFile, readHubFile } from './ensure.js';
 import { startHub } from './server.js';
 
 /**
@@ -47,12 +47,7 @@ async function main(): Promise<void> {
 
   // The hub comes back on the port and with the token it had before, when it can:
   // an open page, and a build cache that holds the loader, then still point at it.
-  let previous: Partial<HubInfo> = {};
-  try {
-    previous = JSON.parse(readFileSync(hubFile(root), 'utf8')) as Partial<HubInfo>;
-  } catch {
-    // First start in this project.
-  }
+  const previous: Partial<HubInfo> = readHubFile(root) ?? {};
   let closing = false;
   // Dev servers register themselves so the hub outlives a restart of any one of them.
   // A hub that is on its way out takes on nobody: whoever asked starts another.

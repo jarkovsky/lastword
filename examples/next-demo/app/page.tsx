@@ -12,6 +12,10 @@ export default function Home() {
           Ledgerly is a game-changing invoicing platform that seamlessly empowers modern teams to streamline their
           billing and unlock their full potential.
         </p>
+        <p className="trial">
+          <span className="sr-only">Trial: </span>
+          Try every plan for 14 days before you pay.
+        </p>
       </header>
 
       <Section title="Simple, transparent pricing" intro="Choose the plan that best fits your unique needs.">

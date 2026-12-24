@@ -1,16 +1,19 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, join, posix, relative, sep } from 'node:path';
 import type { ResolveQuery, Resolution, SourceRange, TextPart } from '../shared/protocol.js';
-import { type ElementInfo, type FileAnalysis, type Literal, analyzeSource } from './analyze.js';
-import { analyzeMarkdown, foldTypography } from './markdown.js';
-import { parseStamp } from './stamp.js';
+import { type ElementInfo, type FileAnalysis, type Literal, analyzeSource, rangeOf } from './analyze.js';
+import { type Node, normalizeText, parseStrict, stringValue } from './ast.js';
+import type { Alias, Files } from './components.js';
+import { MARKDOWN_FILE, analyzeMarkdown, foldTypography } from './markdown.js';
+import { parseStamp, stampableName } from './stamp.js';
+import { traceText } from './trace.js';
+import { type Tree, attributeName, hostElement, nameOf, treeOf } from './tree.js';
 
 const IGNORED_DIRS = new Set([
   'node_modules', '.git', '.next', 'dist', 'build', 'out', 'coverage', 'public',
   '.lastword', '.turbo', '.vercel', '.cache', '.output', '.svelte-kit',
 ]);
 const SOURCE_FILE = /\.([cm]?[jt]sx?|mdx?|markdown)$/;
-const MARKDOWN_FILE = /\.(mdx?|markdown)$/;
 const MAX_FILE_SIZE = 512 * 1024;
 const REFRESH_INTERVAL_MS = 300;
 
@@ -18,20 +21,25 @@ interface CachedFile {
   mtimeMs: number;
   size: number;
   analysis: FileAnalysis | null;
+  /**
+   * How each of the analysis's literals is compared with a text of the page, worked out once per version
+   * of the file rather than for every text asked about: `normalizeText` of its value, and that folded
+   * as a Markdown renderer would (`foldTypography`) for Markdown, null for code.
+   */
+  reads: { plain: string; folded: string | null }[];
+  /** The parsed code, read the first time a text is traced through the file. */
+  tree?: Tree | null;
 }
 
 export type { ResolveQuery, Resolution, TextPart };
+export { normalizeText };
 
-export function normalizeText(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
-}
-
-/** Whether a piece of source text is what the page shows. `wanted` is already normalized. */
-function shows(literal: Literal, wanted: string): boolean {
-  const value = normalizeText(literal.value);
-  if (value === wanted) return true;
-  // A Markdown renderer may curl quotes and join dashes on the way to the page.
-  return literal.kind === 'markdown' && foldTypography(value) === foldTypography(wanted);
+function readsOf(analysis: FileAnalysis | null): CachedFile['reads'] {
+  return (analysis?.literals ?? []).map((literal) => {
+    const plain = normalizeText(literal.value);
+    // A Markdown renderer may curl quotes and join dashes on the way to the page.
+    return { plain, folded: literal.kind === 'markdown' ? foldTypography(plain) : null };
+  });
 }
 
 /**
@@ -81,10 +89,11 @@ function installedAt(from: string, name: string): string | null {
 }
 
 /** Reads a project's source files and answers where a rendered text was written. */
-export class ProjectIndex {
+export class ProjectIndex implements Files {
   readonly root: string;
   private files = new Map<string, CachedFile>();
   private lastRefresh = 0;
+  private config: { file: string; mtimeMs: number; aliases: Alias[] } | null = null;
 
   /** @param skip files that are not read, by their path from the root */
   constructor(root: string, private readonly skip?: RegExp) {
@@ -132,7 +141,7 @@ export class ProjectIndex {
             analysis = null;
           }
         }
-        this.files.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, analysis });
+        this.files.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, analysis, reads: readsOf(analysis) });
       }
     };
     visit(this.root);
@@ -145,6 +154,55 @@ export class ProjectIndex {
     if (!stamp) return null;
     this.refresh();
     return this.files.get(stamp.file)?.analysis?.elements.get(`${stamp.line}:${stamp.column}`) ?? null;
+  }
+
+  tree(file: string): Tree | null {
+    const cached = this.files.get(file);
+    if (!cached?.analysis || MARKDOWN_FILE.test(file)) return null;
+    if (cached.tree === undefined) {
+      let program = null;
+      try {
+        // The code as the index last looked at it, and no later: the page's stamps, and when the file last
+        // changed (`modifiedAt`), are checked against that, and a file changed since may have other code there.
+        const path = join(this.root, file);
+        const same = (): boolean => {
+          const stat = statSync(path);
+          return stat.mtimeMs === cached.mtimeMs && stat.size === cached.size;
+        };
+        const code = same() ? readFileSync(path, 'utf8') : null;
+        program = code !== null && same() ? parseStrict(code, file) : null;
+      } catch {
+        program = null;
+      }
+      cached.tree = program ? treeOf(program, file) : null;
+    }
+    return cached.tree;
+  }
+
+  has(file: string): boolean {
+    return this.files.has(file);
+  }
+
+  /** When a source file last changed, as of the last refresh, or undefined when it is no such file. */
+  modifiedAt(file: string): number | undefined {
+    return this.files.get(file)?.mtimeMs;
+  }
+
+  /** The `paths` of the project's tsconfig.json, or of its jsconfig.json when it has no tsconfig.json. */
+  aliases(): Alias[] {
+    for (const name of ['tsconfig.json', 'jsconfig.json']) {
+      let mtimeMs: number;
+      try {
+        mtimeMs = statSync(join(this.root, name)).mtimeMs;
+      } catch {
+        continue;
+      }
+      if (this.config?.file !== name || this.config.mtimeMs !== mtimeMs) {
+        this.config = { file: name, mtimeMs, aliases: readAliases(join(this.root, name)) };
+      }
+      return this.config.aliases;
+    }
+    return [];
   }
 
   /** The current source text of a range, or null when the file is gone. */
@@ -160,15 +218,20 @@ export class ProjectIndex {
   count(text: string): number {
     this.refresh();
     const wanted = normalizeText(text);
-    if (!wanted) return 0;
-    let count = 0;
+    return wanted ? this.showing(wanted).length : 0;
+  }
+
+  /** Every piece of fixed text in the project that reads as `wanted`, which is already normalized. */
+  private showing(wanted: string): Literal[] {
+    const folded = foldTypography(wanted);
+    const found: Literal[] = [];
     for (const cached of this.files.values()) {
-      if (!cached.analysis) continue;
-      for (const literal of cached.analysis.literals) {
-        if (shows(literal, wanted)) count++;
-      }
+      cached.analysis?.literals.forEach((literal, i) => {
+        const { plain, folded: shown } = cached.reads[i];
+        if (plain === wanted || shown === folded) found.push(literal);
+      });
     }
-    return count;
+    return found;
   }
 
   resolve(query: ResolveQuery): Resolution {
@@ -186,32 +249,35 @@ export class ProjectIndex {
         const child = element.children.find((c) => c.kind === 'text' && normalizeText(c.value ?? '') === wanted);
         if (child) return { kind: 'literal', confidence: 'exact', source: child.range };
       }
-      if (element.component) {
-        const attribute = element.attributes.find((a) => normalizeText(a.value) === wanted);
-        if (attribute) {
-          return { kind: 'literal', confidence: 'exact', source: attribute.range, attribute: attribute.name };
-        }
+      // A fixed prop only of the element the page names first. The others are around the text on the page,
+      // which says nothing of where it came from: a layout's `title`, or the `active` tab of a tab bar.
+      if (i === 0 && element.component) {
+        const stamp = parseStamp(stamps[0])!;
+        const tree = this.tree(stamp.file);
+        const prop = tree ? propShown(tree, tree.elements.get(`${stamp.line}:${stamp.column}`), wanted) : null;
+        if (prop) return { kind: 'literal', confidence: 'exact', source: prop.range, attribute: prop.name };
       }
     }
 
-    // 2. Search every source file for the same text.
-    const stampFiles = new Set(stamps.map((value) => parseStamp(value)?.file));
-    const matches: { source: SourceRange; attribute?: string }[] = [];
-    for (const cached of this.files.values()) {
-      if (!cached.analysis) continue;
-      for (const literal of cached.analysis.literals) {
-        if (shows(literal, wanted)) matches.push({ source: literal.range, attribute: literal.attribute });
-      }
+    // 2. Follow what the element shows back through the code to the one string it reads.
+    if (query.parent) {
+      const traced = traceText(this, stamps, wanted);
+      if (traced) return { kind: 'literal', confidence: 'traced', source: traced };
     }
+
+    // 3. Search every source file for the same text.
+    const matches = this.showing(wanted);
     if (matches.length === 1) {
-      return { kind: 'literal', confidence: 'search', source: matches[0].source, attribute: matches[0].attribute };
+      return { kind: 'literal', confidence: 'search', source: matches[0].range, attribute: matches[0].attribute };
     }
     if (matches.length > 1) {
-      matches.sort((a, b) => Number(stampFiles.has(b.source.file)) - Number(stampFiles.has(a.source.file)));
-      return { kind: 'ambiguous', candidates: matches.map((match) => match.source) };
+      // Those in the files the page named come first: the text is most likely one of them.
+      const stampFiles = new Set(stamps.map((value) => parseStamp(value)?.file));
+      matches.sort((a, b) => Number(stampFiles.has(b.range.file)) - Number(stampFiles.has(a.range.file)));
+      return { kind: 'ambiguous', candidates: matches.map((match) => match.range) };
     }
 
-    // 3. Try templates such as `${count} projects`.
+    // 4. Try templates such as `${count} projects`.
     for (const cached of this.files.values()) {
       if (!cached.analysis) continue;
       for (const template of cached.analysis.templates) {
@@ -224,18 +290,138 @@ export class ProjectIndex {
   }
 }
 
+/** Props whose names a person reads as words on the page: `label`, `title`, `placeholder`, `emptyText`, `confirmLabel`. */
+const COPY_PROP = /^(?!aria)(label|title|subtitle|heading|subheading|header|caption|description|text|body|content|placeholder|tooltip|message|hint|legend|summary|children|\w+(Label|Title|Heading|Header|Caption|Description|Text|Placeholder|Tooltip|Message|Hint))$/;
+
+/**
+ * The fixed prop of a component's element that is the place of a text the component made: the page names this
+ * element first, so the text is inside what the component rendered, in no element of the project's own. Which of
+ * its props the component shows there, the page cannot say: one is taken only when its name reads as copy on its
+ * face, and nothing else the element is handed could be the words instead.
+ */
+function propShown(tree: Tree, element: Node | undefined, wanted: string): { name: string; range: SourceRange } | null {
+  if (!element) return null;
+  for (const child of element.children as Node[]) {
+    // Words written between its tags were looked at before this. An element certain to carry a stamp of its own
+    // (as `stamped` in `trace.ts` asks) would have been named before this one, had the text been in it. Anything
+    // else may be these words.
+    if (child.type === 'JSXText' || (child.type === 'JSXElement' && stampableName(nameOf(child)) !== null && (hostElement(child) || !tree.fragment))) continue;
+    if (child.type === 'JSXExpressionContainer') {
+      const expression = child.expression as Node;
+      if (expression.type === 'JSXEmptyExpression' || stringValue(expression) !== null) continue;
+    }
+    return null;
+  }
+  let shown: { name: string; range: SourceRange } | null = null;
+  for (const attribute of (element.openingElement as Node).attributes as Node[]) {
+    // A spread may hand it any prop, with these words.
+    if (attribute.type !== 'JSXAttribute') return null;
+    const name = attributeName(attribute);
+    const written = attribute.value as Node | null;
+    const value = written?.type === 'JSXExpressionContainer' ? (written.expression as Node) : written;
+    const words = value ? stringValue(value) : null;
+    if (words === null) {
+      // A value that is not written out, under a name that is shown as words: it may be these words.
+      if (value && COPY_PROP.test(name)) return null;
+      continue;
+    }
+    // React keeps `key` for itself.
+    if (name === 'key' || normalizeText(words) !== wanted) continue;
+    // A prop that is not copy holds a value the component compares or keeps, such as the `value` of a select; and
+    // the same words given twice may be shown from either prop.
+    if (shown || !COPY_PROP.test(name)) return null;
+    shown = { name, range: rangeOf(value!, tree.file) };
+  }
+  return shown;
+}
+
+/**
+ * The `paths` of a tsconfig.json, as paths from the project's root. Only what the file says
+ * itself: `paths` that come with `extends` are not read, and imports through them are not followed.
+ */
+function readAliases(path: string): Alias[] {
+  let config: { compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
+  try {
+    config = parseJsonc(readFileSync(path, 'utf8'));
+  } catch {
+    return [];
+  }
+  const options = config?.compilerOptions;
+  const paths = options?.paths;
+  if (!paths || typeof paths !== 'object') return [];
+  const base = typeof options.baseUrl === 'string' ? options.baseUrl : '.';
+  const aliases: Alias[] = [];
+  for (const [pattern, targets] of Object.entries(paths as Record<string, unknown>)) {
+    if ((pattern.match(/\*/g)?.length ?? 0) > 1 || !Array.isArray(targets)) continue;
+    const kept = targets.filter((target): target is string => typeof target === 'string').map((target) => posix.normalize(posix.join(base, target)));
+    if (kept.length) aliases.push({ pattern, targets: kept });
+  }
+  return aliases;
+}
+
+/** JSON with the comments and trailing commas that tsconfig.json allows. */
+function parseJsonc(text: string): never {
+  /** Copies the text, giving each character outside a string to `keep`, which says what to write for it. */
+  const outsideStrings = (input: string, keep: (at: number) => [string, number]): string => {
+    let out = '';
+    for (let i = 0; i < input.length; ) {
+      if (input[i] === '"') {
+        let end = i + 1;
+        while (end < input.length && input[end] !== '"') end += input[end] === '\\' ? 2 : 1;
+        out += input.slice(i, end + 1);
+        i = end + 1;
+      } else {
+        const [written, length] = keep(i);
+        out += written;
+        i += length;
+      }
+    }
+    return out;
+  };
+  const bare = outsideStrings(text, (i) => {
+    if (text.startsWith('//', i)) {
+      const end = text.indexOf('\n', i);
+      return ['', (end === -1 ? text.length : end) - i];
+    }
+    if (text.startsWith('/*', i)) {
+      const end = text.indexOf('*/', i + 2);
+      return [' ', (end === -1 ? text.length : end + 2) - i];
+    }
+    return [text[i], 1];
+  });
+  const strict = outsideStrings(bare, (i) => [bare[i] === ',' && /^\s*[}\]]/.test(bare.slice(i + 1)) ? '' : bare[i], 1]);
+  return JSON.parse(strict) as never;
+}
+
+/**
+ * The fixed parts of each template, as a text is matched against them, and the pattern that does it, or null
+ * for a template with too few written words to hold on to. A template's parts stay the same as long as its
+ * file does, and every text that is data is tried against every template: so each is worked out once.
+ */
+const templatePatterns = new WeakMap<string[], { pieces: string[]; pattern: RegExp } | null>();
+
+function templatePattern(quasis: string[]): { pieces: string[]; pattern: RegExp } | null {
+  let known = templatePatterns.get(quasis);
+  if (known === undefined) {
+    const fixed = quasis.map((quasi) => quasi.replace(/\s+/g, ' '));
+    if (fixed.join('').trim().length < 2) {
+      known = null;
+    } else {
+      const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const pieces = [fixed[0].replace(/^ /, ''), ...fixed.slice(1, -1), fixed[fixed.length - 1].replace(/ $/, '')];
+      known = { pieces, pattern: new RegExp(`^${pieces.map(escape).join('(.+?)')}$`, 's') };
+    }
+    templatePatterns.set(quasis, known);
+  }
+  return known;
+}
+
 /** Splits a rendered text into the fixed parts of a template and the data between them. */
 export function matchTemplate(quasis: string[], text: string): TextPart[] | null {
-  const fixed = quasis.map((quasi) => quasi.replace(/\s+/g, ' '));
-  if (fixed.join('').trim().length < 2) return null;
-  const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const first = fixed[0].replace(/^ /, '');
-  const last = fixed[fixed.length - 1].replace(/ $/, '');
-  const middle = fixed.slice(1, -1);
-  const pattern = [first, ...middle, last].map(escape).join('(.+?)');
-  const match = new RegExp(`^${pattern}$`, 's').exec(text);
-  if (!match) return null;
-  const pieces = [first, ...middle, last];
+  const template = templatePattern(quasis);
+  const match = template?.pattern.exec(text);
+  if (!template || !match) return null;
+  const { pieces } = template;
   const parts: TextPart[] = [];
   pieces.forEach((piece, index) => {
     if (piece) parts.push({ text: piece, fixed: true });

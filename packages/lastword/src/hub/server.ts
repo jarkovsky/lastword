@@ -1,25 +1,40 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, statSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Edit, EditResult, Look, ResolveQuery, VariationRequest } from '../shared/protocol.js';
+import { CLIPS_DIR, type Edit, type EditResult, type Look, type ResolveQuery, TOKEN_HEADER, type VariationRequest } from '../shared/protocol.js';
+import { FILM, MAX_CLIP_BYTES, readClip } from './clips.js';
 import { projectId } from './id.js';
 import { openInEditor } from './open.js';
 import { Runner, type RunnerOptions } from './runner.js';
-import { Store } from './store.js';
-
-export { projectId };
+import { OWN_AGENT, Store } from './store.js';
 
 const CLIENT_DIR = fileURLToPath(new URL('../client/', import.meta.url));
 const SHARED_DIR = fileURLToPath(new URL('../shared/', import.meta.url));
 const MAX_BODY = 2 * 1024 * 1024;
+/** A request that carries a clip, its pictures and film each as text: what `MAX_CLIP_BYTES` allows, and the words with them. */
+const MAX_CLIP_BODY = Math.ceil((MAX_CLIP_BYTES * 4) / 3) + 64 * 1024;
 const MAX_WAIT_SECONDS = 110;
 const CONTENT_TYPES: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.map': 'application/json',
+  '.jpg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webm': 'video/webm',
 };
+/** How long an address that opens a film works: long enough to watch a ten-second film a few times. */
+export const FILM_ADDRESS_MS = 5 * 60 * 1000;
+/** How long a ticket to open the stream of events is good for: a page opens the stream the moment it has one. */
+export const TICKET_MS = 10_000;
+/** How many tickets wait to be used at most: a page asks for one each time it opens the stream, and uses it at once. */
+export const TICKETS_KEPT = 64;
+/**
+ * How the files of a clip are served: as what they are and nothing else, and, should one be opened as a page of
+ * its own, as the film is in a tab, with nothing in it allowed to run or to load anything but itself.
+ */
+const CLIP_HEADERS = { 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; media-src 'self'; img-src 'self'" };
 
 export interface Hub {
   port: number;
@@ -31,12 +46,6 @@ export interface Hub {
   close(): Promise<void>;
 }
 
-
-/**
- * Starts the hub for one project: a local HTTP server that the in-page editor
- * and the agent's MCP bridge both talk to. It listens on the loopback interface only.
- * Every route except the editor's own script files needs the token.
- */
 export interface HubOptions {
   port?: number;
   token?: string;
@@ -56,6 +65,12 @@ export interface HubOptions {
   direct?: boolean;
 }
 
+/**
+ * Starts the hub for one project: a local HTTP server that the in-page editor
+ * and the agent's MCP bridge both talk to. It listens on the loopback interface only.
+ * Every route except the editor's own script files, the address of a film that `/api/watch` makes, and the stream of
+ * events opened with a ticket that `/api/ticket` makes, needs the token in a header.
+ */
 export async function startHub(root: string, options: HubOptions = {}): Promise<Hub> {
   const store = new Store(root, { direct: options.direct });
   const runner = options.agent ? new Runner(store, root, options.agent) : null;
@@ -69,11 +84,43 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     });
   });
 
-  const authorized = (request: IncomingMessage, url: URL): boolean => {
-    const given = request.headers['x-lastword-token'] ?? url.searchParams.get('token') ?? '';
-    const a = Buffer.from(String(given));
+  /**
+   * The addresses a person's tab opens a film by: each good for one film and for `FILM_ADDRESS_MS`, and made only
+   * for a page that holds the token. The token itself never goes into an address: a tab shows it, keeps it in its
+   * history and hands it on when it is copied, and it is what lets a page send work to the agent.
+   */
+  const watching = new Map<string, { dir: string; name: string; until: number }>();
+  const forgetExpired = (): void => {
+    const now = Date.now();
+    for (const [key, film] of watching) if (film.until <= now) watching.delete(key);
+  };
+
+  /**
+   * Whether a request holds the token, in a header. Never in an address: an address ends up in logs, in the
+   * browser's record of requests and in tools that record a page, and a tab shows it and keeps it in its history.
+   */
+  const authorized = (request: IncomingMessage): boolean => {
+    const a = Buffer.from(String(request.headers[TOKEN_HEADER] ?? ''));
     const b = Buffer.from(token);
     return a.length === b.length && timingSafeEqual(a, b);
+  };
+
+  /**
+   * The tickets a page opens its stream of events with. A browser cannot give an event stream a header, so the page
+   * asks for a ticket with the token in one, and the stream's address holds the ticket. Each is made only for a page
+   * that holds the token, opens the stream once, and is good for `TICKET_MS`; one not used by then is forgotten.
+   */
+  const tickets = new Map<string, number>();
+  const forgetTickets = (): void => {
+    const now = Date.now();
+    for (const [key, until] of tickets) if (until <= now) tickets.delete(key);
+  };
+  /** Whether the address of a request for the stream of events holds a ticket that is good. It is spent either way. */
+  const ticketed = (url: URL): boolean => {
+    const key = url.searchParams.get('ticket') ?? '';
+    const until = tickets.get(key);
+    tickets.delete(key);
+    return until !== undefined && until > Date.now();
   };
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -89,7 +136,7 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     if (origin) {
       response.setHeader('Access-Control-Allow-Origin', origin);
       response.setHeader('Vary', 'Origin');
-      response.setHeader('Access-Control-Allow-Headers', 'content-type, x-lastword-token');
+      response.setHeader('Access-Control-Allow-Headers', `content-type, ${TOKEN_HEADER}`);
       response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
       response.setHeader('Access-Control-Max-Age', '600');
     }
@@ -102,10 +149,30 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     if (request.method === 'GET' && path.startsWith('/client/')) return serveFile(response, CLIENT_DIR, path.slice(8));
     if (request.method === 'GET' && path.startsWith('/shared/')) return serveFile(response, SHARED_DIR, path.slice(8));
 
-    if (!authorized(request, url)) return send(response, 401, { error: 'Missing or wrong token.' });
+    if (request.method === 'GET' && path.startsWith('/watch/')) {
+      forgetExpired();
+      const film = watching.get(path.slice(7));
+      return film
+        ? serveFile(response, film.dir, film.name, CLIP_HEADERS, request.headers.range)
+        : send(response, 404, { error: 'This address of a recording has expired. Open the recording again from its note.' });
+    }
 
     const method = request.method ?? 'GET';
     const route = `${method} ${path}`;
+    // The stream of events is the one route a ticket opens, and the token in an address opens nothing.
+    if (!authorized(request) && !(route === 'GET /api/events' && ticketed(url))) return send(response, 401, { error: 'Missing or wrong token.' });
+
+    if (route === 'POST /api/ticket') {
+      forgetTickets();
+      // A page that asked again and again without opening its stream loses its oldest tickets first.
+      for (const key of tickets.keys()) {
+        if (tickets.size < TICKETS_KEPT) break;
+        tickets.delete(key);
+      }
+      const ticket = randomBytes(18).toString('base64url');
+      tickets.set(ticket, Date.now() + TICKET_MS);
+      return send(response, 200, { ticket });
+    }
 
     if (route === 'POST /api/parent') {
       const body = (await readJson(request)) as { pid?: number };
@@ -115,7 +182,7 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
 
     // ---- The page ----
     if (route === 'GET /api/state') return send(response, 200, store.state());
-    if (route === 'GET /api/events') return streamState(request, response);
+    if (route === 'GET /api/events') return streamState(request, response, url);
     if (route === 'POST /api/resolve') {
       const body = (await readJson(request)) as { items: ResolveQuery[] };
       return send(response, 200, { items: (body.items ?? []).map((item) => store.index.resolve(item)) });
@@ -133,6 +200,55 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     if (pictured && method === 'PUT') {
       const kept = store.saveLook(decodeURIComponent(pictured[1]), (await readJson(request)) as Look);
       return kept ? send(response, 200, { ok: true }) : send(response, 400, { error: 'A picture belongs to a note that exists.' });
+    }
+    // The pictures of a note's versions: what the page saw of each while the code held it.
+    const version = /^\/api\/edits\/([^/]+)\/versions\/(\d)$/.exec(path);
+    if (version && method === 'GET') return send(response, 200, { look: store.look(decodeURIComponent(version[1]), Number(version[2])) });
+    if (version && method === 'PUT') {
+      const body = (await readJson(request)) as { look?: Look; same?: boolean };
+      const seen = store.seeVersion(decodeURIComponent(version[1]), Number(version[2]), { look: body.look, same: body.same === true });
+      return seen ? send(response, 200, { ok: true }) : send(response, 409, { error: 'That version is not waiting for its picture.' });
+    }
+    if (route === 'POST /api/versions/use') {
+      const body = (await readJson(request)) as { id: string; version: number };
+      const edit = store.useVersion(String(body.id ?? ''), Number(body.version));
+      return edit ? send(response, 200, edit) : send(response, 409, { error: 'Only a version that is ready to compare can be used.' });
+    }
+    if (route === 'POST /api/versions/try') {
+      // The code of a version, put in for the page in `tab` to try; 0 takes it out. The note says what came of it.
+      const body = (await readJson(request)) as { id: string; version: number; tab?: string; page?: string };
+      const edit = store.tryVersion(String(body.id ?? ''), Number(body.version) || 0, String(body.tab ?? '').slice(0, 64), String(body.page ?? '').slice(0, 2000));
+      return edit ? send(response, 200, edit) : send(response, 409, { error: 'Only a version that is ready to compare can be tried.' });
+    }
+    if (route === 'POST /api/versions/keep') {
+      const body = (await readJson(request)) as { id: string };
+      return send(response, 200, { gone: store.keepOriginal(String(body.id ?? '')) });
+    }
+    const recorded = /^\/api\/edits\/([^/]+)\/clip$/.exec(path);
+    if (recorded && method === 'PUT') {
+      const clip = readClip(await readJson(request, MAX_CLIP_BODY));
+      const edit = clip && store.setClip(decodeURIComponent(recorded[1]), clip);
+      return edit ? send(response, 200, { clip: edit.clip }) : send(response, 400, { error: 'A clip is a few pictures, for a note that waits to be sent.' });
+    }
+    if (recorded && method === 'DELETE') {
+      store.setClip(decodeURIComponent(recorded[1]), null);
+      return send(response, 200, { ok: true });
+    }
+    if (route === 'POST /api/watch') {
+      const body = (await readJson(request)) as { film?: unknown };
+      const film = typeof body.film === 'string' && body.film.startsWith(CLIPS_DIR) ? store.clipFile(body.film.slice(CLIPS_DIR.length)) : null;
+      if (!film || film.name !== FILM || !statSync(join(film.dir, film.name), { throwIfNoEntry: false })?.isFile()) {
+        return send(response, 404, { error: 'Not found.' });
+      }
+      forgetExpired();
+      const key = randomBytes(18).toString('base64url');
+      watching.set(key, { ...film, until: Date.now() + FILM_ADDRESS_MS });
+      return send(response, 200, { url: `/watch/${key}` });
+    }
+    if (method === 'GET' && path.startsWith('/api/clips/')) {
+      // The page shows the pictures it sent, as the agent will see them. Only a picture the hub wrote is served.
+      const picture = store.clipFile(decodeURIComponent(path.slice(11)));
+      return picture ? serveFile(response, picture.dir, picture.name, CLIP_HEADERS, request.headers.range) : send(response, 404, { error: 'Not found.' });
     }
     if (method === 'DELETE' && path.startsWith('/api/edits/')) {
       store.removeEdit(decodeURIComponent(path.slice(11)));
@@ -157,12 +273,16 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     }
     if (route === 'POST /api/recall') {
       const body = (await readJson(request)) as { id: string };
+      // A turn of a note's versions is the whole of a run of the hub's own agent: the run is stopped, and what it built is put back.
+      if (runner && store.roundHolder(body.id) === OWN_AGENT) runner.stop();
       const edit = store.recall(body.id);
       return edit ? send(response, 200, edit) : send(response, 404, { error: 'No such edit.' });
     }
     if (route === 'POST /api/follow') {
-      const body = (await readJson(request)) as { id: string; note: string; shows?: string };
-      const edit = store.follow(String(body.id ?? ''), String(body.note ?? ''), typeof body.shows === 'string' ? body.shows : undefined);
+      const body = (await readJson(request, MAX_CLIP_BODY)) as { id: string; note: string; shows?: string; clip?: unknown };
+      const clip = body.clip === undefined ? undefined : readClip(body.clip);
+      if (clip === null) return send(response, 400, { error: 'A clip is a few pictures.' });
+      const edit = store.follow(String(body.id ?? ''), String(body.note ?? ''), typeof body.shows === 'string' ? body.shows : undefined, clip);
       return edit ? send(response, 200, edit) : send(response, 409, { error: 'Only a note the agent has answered can be answered back.' });
     }
     if (route === 'POST /api/reject') {
@@ -227,7 +347,10 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     if (route === 'POST /agent/results') {
       const body = (await readJson(request)) as { results: EditResult[] };
       store.agentSeen(agent);
-      return send(response, 200, { results: store.report(body.results ?? []) });
+      const results = store.report(body.results ?? []);
+      // A version that was built is answered for once the page has taken its picture: the note's next step is then waiting.
+      for (const result of results) result.version = (await store.versionSeen(result.id)) ?? result.version;
+      return send(response, 200, { results });
     }
     if (route === 'POST /agent/variations') {
       const body = (await readJson(request)) as { id: string; options: string[]; failure?: string };
@@ -240,16 +363,21 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
   }
 
   /** Sends the whole state to a page now and again on every change. */
-  function streamState(request: IncomingMessage, response: ServerResponse): void {
+  function streamState(request: IncomingMessage, response: ServerResponse, url: URL): void {
     openStream(response);
     const push = (): void => {
       response.write(`data: ${JSON.stringify(store.state())}\n\n`);
     };
     push();
     store.on('change', push);
+    // The tab the page is in, which a reload keeps, and its path: how the hub knows the page that tries a version is gone.
+    const tab = (url.searchParams.get('tab') ?? '').slice(0, 64);
+    const page = (url.searchParams.get('page') ?? '').slice(0, 2000);
+    store.pageLinked(true, tab, page);
     const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), 20_000);
     request.on('close', () => {
       store.off('change', push);
+      store.pageLinked(false, tab, page);
       clearInterval(heartbeat);
     });
   }
@@ -312,8 +440,11 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
     });
   }
 
-  // Notices agents that left without saying so, and tells the pages.
-  const sweeper = setInterval(() => store.sweep(), 5_000);
+  // Notices agents that left without saying so, and tells the pages. Tickets that were not used go too.
+  const sweeper = setInterval(() => {
+    store.sweep();
+    forgetTickets();
+  }, 5_000);
   sweeper.unref();
 
   await new Promise<void>((resolve, reject) => {
@@ -333,6 +464,8 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
       new Promise<void>((resolve) => {
         clearInterval(sweeper);
         runner?.close();
+        // A version being tried is taken out of the code on the way down.
+        store.close();
         store.save();
         server.closeAllConnections();
         server.close(() => resolve());
@@ -353,24 +486,38 @@ function openStream(response: ServerResponse): void {
   });
 }
 
-function serveFile(response: ServerResponse, dir: string, name: string): void {
+/**
+ * Sends a file of `dir`. `range` is the part a browser asks for, of a film it plays: it seeks in a film only by
+ * asking for the part it needs, since a film is not kept in its cache.
+ */
+function serveFile(response: ServerResponse, dir: string, name: string, headers: Record<string, string> = {}, range?: string): void {
   const file = normalize(join(dir, name));
-  if (!file.startsWith(dir.endsWith(sep) ? dir : dir + sep) || !existsSync(file) || !statSync(file).isFile()) {
-    return send(response, 404, { error: 'Not found.' });
+  const stat = file.startsWith(dir.endsWith(sep) ? dir : dir + sep) ? statSync(file, { throwIfNoEntry: false }) : undefined;
+  if (!stat?.isFile()) return send(response, 404, { error: 'Not found.' });
+  const type = { 'content-type': CONTENT_TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store', ...headers };
+  const { size } = stat;
+  const part = range === undefined ? null : /^bytes=(\d*)-(\d*)$/.exec(range);
+  if (!part || (!part[1] && !part[2])) {
+    response.writeHead(200, type);
+    return void createReadStream(file).pipe(response);
   }
-  response.writeHead(200, {
-    'content-type': CONTENT_TYPES[extname(file)] ?? 'application/octet-stream',
-    'cache-control': 'no-store',
-  });
-  createReadStream(file).pipe(response);
+  // The last so many bytes, or from one byte to another, or to the end.
+  const start = part[1] ? Number(part[1]) : Math.max(0, size - Number(part[2]));
+  const end = part[1] && part[2] ? Math.min(Number(part[2]), size - 1) : size - 1;
+  if (start > end || start >= size) {
+    response.writeHead(416, { 'content-range': `bytes */${size}` });
+    return void response.end();
+  }
+  response.writeHead(206, { ...type, 'accept-ranges': 'bytes', 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': String(end - start + 1) });
+  createReadStream(file, { start, end }).pipe(response);
 }
 
-async function readJson(request: IncomingMessage): Promise<unknown> {
+async function readJson(request: IncomingMessage, most = MAX_BODY): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     size += (chunk as Buffer).length;
-    if (size > MAX_BODY) throw new Error('Request body is too large.');
+    if (size > most) throw new Error('Request body is too large.');
     chunks.push(chunk as Buffer);
   }
   if (!chunks.length) return {};

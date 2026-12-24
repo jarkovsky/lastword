@@ -19,6 +19,9 @@ p { line-height: 1.55; margin: 0 0 12px; }
 .lead { font-size: 19px; color: var(--muted); max-width: 54ch; }
 .muted { color: var(--muted); }
 .fine { font-size: 13px; color: var(--muted); margin-top: 12px; }
+.trial { font-size: 15px; font-weight: 500; margin: 0; }
+/* Read by a screen reader, never seen. */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border-width: 0; }
 .section { margin-top: 64px; }
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 20px; }
 .card { border: 1px solid var(--line); border-radius: 14px; padding: 20px; }

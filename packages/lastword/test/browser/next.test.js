@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, click, clickMarker, markerOn, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDown, keepsData, markerOn, noteField, pinNote, point, problemsOf, retype, switchOn, tool, typed, ui, until, wentRound } from './support.js';
 
 /**
  * Drives the Next.js demo in a real browser, with a real mouse and keyboard.
@@ -15,7 +16,7 @@ const home = 'app/page.tsx';
 const changelog = 'app/changelog/page.mdx';
 const card = 'components/PlanCard.tsx';
 const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/next-demo/', import.meta.url))), [home, changelog, card]);
-const { skip, edits, recorded, plan, open, tidy, read } = demo;
+const { skip, edits, recorded, plan, open, tidy, read, placeOf } = demo;
 const TIMEOUT = 120_000;
 const HEADING = 'Revolutionize the way you get paid';
 
@@ -38,9 +39,7 @@ test('the page as the server sent it is left alone until React has it', { skip, 
   await until(async () => markerOn(page, 'h1'), 'the marker on the heading');
 
   // Loaded again with the editor on and a change to show: the hardest start there is.
-  const problems = [];
-  page.on('console', (message) => message.type() === 'error' && problems.push(message.text()));
-  page.on('pageerror', (error) => problems.push(error.message));
+  const problems = problemsOf(page);
   await page.addInitScript(() => {
     // Writes down every mark the editor puts on an element before React has claimed that element.
     window.__early = [];
@@ -76,6 +75,28 @@ test('the page as the server sent it is left alone until React has it', { skip, 
     assert.deepEqual(problems.filter((text) => /hydrat|did(n't| not) match/i.test(text)), []);
   }
 
+  await tidy(page);
+});
+
+test('a label only a screen reader hears is kept when the words beside it are retyped, once React has the page', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  const line = page.locator('.hero .trial');
+  const SEEN = 'Try every plan for 14 days before you pay.';
+  assert.equal(await line.textContent(), `Trial: ${SEEN}`);
+  // At the start of the line, where its words are.
+  await click(page, line, 0.1);
+  await typed(page).waitFor();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('Two weeks free on every plan.');
+  await page.keyboard.press('Enter');
+  const [edit] = await recorded();
+  assert.equal(edit.kind, 'text');
+  assert.equal(edit.before, SEEN);
+  assert.equal(edit.after, 'Two weeks free on every plan.');
+  assert.equal(edit.resolution.kind, 'literal');
+  assert.equal(edit.resolution.source.file, home);
+  assert.equal(await line.textContent(), 'Trial: Two weeks free on every plan.');
+  assert.deepEqual(await line.evaluate((element) => [...element.children].map((child) => [child.className, child.textContent])), [['sr-only', 'Trial: ']]);
   await tidy(page);
 });
 
@@ -130,11 +151,9 @@ test('a note on one of several cards a server component renders keeps its place 
     };
     await until(where, 'the marker to be on the second card');
     await clickMarker(page, growth, 'A note');
-    const hold = ui(page, '.popover .btn:has-text("Hold to see before")');
+    const hold = cardButton(page, 'Hold to see before');
     await hold.waitFor();
-    const at = await point(hold);
-    await page.mouse.move(at.x, at.y);
-    await page.mouse.down();
+    await holdDown(page, hold);
     const picture = page.locator('last-word-pin [data-lw-look] article');
     await picture.waitFor();
     assert.equal(await picture.locator('h3').textContent(), 'Growth');
@@ -150,8 +169,42 @@ test('a note on one of several cards a server component renders keeps its place 
     await ui(page, '.rail').waitFor();
     await click(page, ui(page, '.dock .changes'));
     await click(page, ui(page, '.dock .row').first());
-    await ui(page, '.popover .btn:has-text("Hold to see before")').waitFor();
+    await cardButton(page, 'Hold to see before').waitFor();
     assert.equal(await where(), true);
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a note pinned after a hot reload moved the lines around a server component is sent with the places in the code as it now is', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    // A line above the section moves it and all in it down by one. React takes the server's new render in place, and keeps the old one beside it.
+    const section = '<Section title=';
+    const was = read(home);
+    let grid = '';
+    // A dev server that has only just started may miss a write: the line is written again, in other words, until the page takes it.
+    for (let attempt = 1; !grid; attempt++) {
+      writeFileSync(join(demo.root, home), was.replace(`      ${section}`, `      {/* What it costs${'.'.repeat(attempt)} */}\n      ${section}`));
+      const moved = placeOf(home, '<div className="grid">');
+      try {
+        await until(async () => (await page.locator('.section .grid').getAttribute('data-lw')) === moved, 'the page to take the moved lines', 20_000);
+        grid = moved;
+      } catch (error) {
+        if (attempt === 3) throw error;
+      }
+    }
+    await pinNote(page, page.locator('.card h3').first(), 'Bolder');
+    const [note] = await recorded();
+    // Up to the page's own component, which nothing above it moved.
+    assert.deepEqual([note.target.parent, ...note.target.callers].slice(0, 6), [
+      placeOf(card, '<h3>'),
+      placeOf(card, '<article'),
+      placeOf(home, '<PlanCard '),
+      grid,
+      placeOf('components/Section.tsx', '<section'),
+      placeOf(home, section),
+    ]);
   } finally {
     await tidy(page);
   }
@@ -204,7 +257,7 @@ test('a note on a card a server component renders is answered in its card, waits
     await until(apart, 'the card of the note to leave the plan in sight');
 
     // Rejected: the agent puts every card back, and the page shows it without being loaded again.
-    await click(page, ui(page, '.popover .btn:has-text("Reject")'));
+    await click(page, cardButton(page, 'Reject'));
     await until(async () => (await note()).undo && (await note()).status === 'landed', 'the change to be put back', 30_000);
     assert.equal(read(card), demo.original[card]);
     await until(async () => (await fine()) === 'No credit card required.', 'the page to show the card as it was', 30_000);
@@ -234,6 +287,49 @@ test('words that come from data are not retyped: they take a note, or open where
   assert.equal(edit.target.tag, 'li');
   assert.equal(edit.before, 'Dana Whitfield');
   await tidy(page);
+});
+
+test('data beside the words is kept where it is, whatever is typed, pasted, cut or deleted next to it', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open('dashboard');
+  try {
+    await keepsData(demo, page, { line: page.locator('main h1:visible'), data: 'Dana', start: page.locator('.invite p.muted:visible'), first: '12', run: ' of ', typing: ' out of ' });
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('Tab and Shift+Tab go round the editor from a card, and never into the page', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  const round = async (...parts) => {
+    for (const key of ['Shift+Tab', 'Tab']) wentRound(await goRound(page, key), ...parts);
+  };
+  try {
+    await switchOn(page, 'note');
+    await click(page, page.locator('main h1'));
+    await noteField(page).waitFor();
+    await round('sheet', 'dock', 'rail');
+    await page.keyboard.press('Escape');
+    await noteField(page).waitFor({ state: 'detached' });
+
+    await switchOn(page, 'edit');
+    await retype(page, page.locator('main h1'), 'Get paid sooner');
+    await recorded();
+    await clickMarker(page, page.locator('main h1:visible'), 'A text change');
+    await ui(page, '.popover .item').waitFor();
+    await round('popover', 'dock', 'rail');
+    await page.keyboard.press('Escape');
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('a button is explained when the pointer comes to it from elsewhere in the editor, on its card or on a pin, and the explanation goes when the pointer moves on', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    await explainedAcross(page, page.locator('main h1'));
+  } finally {
+    await tidy(page);
+  }
 });
 
 test('going from page to page inside the app keeps every change, and a page written in Markdown is retyped like any other', { skip, timeout: TIMEOUT }, async () => {
@@ -277,6 +373,76 @@ test('going from page to page inside the app keeps every change, and a page writ
     await until(async () => (await edits()).every((edit) => edit.status === 'landed'), 'both edits to land', 30_000);
     assert.match(read(home), /<h1>Get paid sooner<\/h1>/);
     assert.match(read(changelog), /^All that is new, latest first\.$/m);
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('versions of a card a server component renders are pictured as the server sends each, flipped through with the keys, and kept across a load until the original is kept', { skip, timeout: TIMEOUT }, async () => {
+  const versions = [
+    { says: 'The price in red', changes: [{ file: card, from: '<div className="price">', to: '<div className="price" style={{ color: "crimson" }}>' }] },
+    { says: 'Says it can be cancelled', changes: [{ file: card, from: '<p className="fine">No credit card required.</p>', to: '<p className="fine">Cancel whenever you like.</p>' }] },
+  ];
+  plan({ mode: 'apply', delay: 300, versions });
+  const page = await open();
+  try {
+    await mark(page);
+    const growth = page.locator('.card').nth(1);
+    await growth.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await switchOn(page, 'note');
+    await click(page, growth, 0.5, 0.03);
+    await noteField(page).waitFor();
+    await page.keyboard.type('Make this one stand out');
+    await click(page, ui(page, '.ask .toggle'));
+    await click(page, ui(page, '.ask .stepper button[aria-label="Fewer"]'));
+    await page.keyboard.press('Enter');
+    const [asked] = await recorded();
+    assert.deepEqual([asked.target.tag, asked.versions], ['article', { count: 2, list: [] }]);
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the versions to be ready', 60_000);
+    assert.deepEqual((await edits())[0].versions.list.map((version) => version.seen), ['shown', 'shown']);
+    assert.equal(read(card), demo.original[card]);
+    assert.equal(await kept(page), true);
+
+    // Flipped with the keys alone, while the card holds still.
+    await clickMarker(page, growth, 'A note');
+    // Once the card has come up and holds still.
+    await point(ui(page, '.popover .versions'));
+    const shown = async () => {
+      const picture = page.locator('last-word-pin [data-lw-look] article');
+      const card = await ui(page, '.popover').boundingBox();
+      if (!(await picture.count())) return { card, price: null, fine: null };
+      // A picture keeps the styles, not the classes: its parts are found by what they are.
+      return { card, price: await picture.locator('div').first().evaluate((element) => getComputedStyle(element).color), fine: await picture.locator('p').last().textContent() };
+    };
+    const seen = [await shown()];
+    for (const key of ['ArrowRight', 'ArrowRight', 'ArrowLeft', 'ArrowLeft']) {
+      await page.keyboard.press(key);
+      seen.push(await shown());
+    }
+    const red = 'rgb(220, 20, 60)';
+    assert.deepEqual(
+      seen.map((one) => [one.price === red, one.fine]),
+      [
+        [false, null],
+        [true, 'No credit card required.'],
+        [false, 'Cancel whenever you like.'],
+        [true, 'No credit card required.'],
+        [false, null],
+      ],
+    );
+    for (const one of seen) assert.deepEqual(one.card, seen[0].card);
+
+    // A page that is loaded again finds them all there.
+    await page.reload();
+    await ui(page, '.rail').waitFor();
+    await clickMarker(page, growth, 'A note');
+    await page.keyboard.press('ArrowRight');
+    await until(async () => (await shown()).fine === 'No credit card required.', 'the first version on show after the load');
+    await click(page, cardButton(page, 'Keep the original'));
+    await until(async () => (await edits()).length === 0, 'the note to be done');
+    assert.equal(read(card), demo.original[card]);
+    await until(async () => (await page.locator('[data-lw-veiled]').count()) === 0, 'the card itself to be seen again');
   } finally {
     await tidy(page);
   }

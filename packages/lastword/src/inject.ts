@@ -26,9 +26,11 @@ export function loaderSnippet(info: Pick<HubInfo, 'port' | 'token'>): string {
  * file at that moment. A bundler that keeps compiled files between runs would
  * otherwise keep serving the address of a hub that is gone.
  *
- * `fallback` is used where the file cannot be read, such as outside Node.js.
+ * Where the file cannot be read, such as outside Node.js or before the hub has
+ * written it, it gives no script, and that render has no editor: an address
+ * remembered from another run may name a hub that is gone, or someone else's.
  */
-export function loaderExpression(hubFile: string, fallback: string): string {
+export function loaderExpression(hubFile: string): string {
   const [head, middle, tail] = script('\u0000', '\u0001').split(/[\u0000\u0001]/);
   const hub = hubUrl({ port: 0 }).replace(/0$/, '');
   return (
@@ -38,6 +40,6 @@ export function loaderExpression(hubFile: string, fallback: string): string {
     `const j=(v)=>JSON.stringify(v).replace(/</g,"\\\\u003c");` +
     `return ${JSON.stringify(head)}+j({hub:h,token:String(i.token)})+` +
     `${JSON.stringify(middle)}+j(h+"/client/editor.js")+${JSON.stringify(tail)}` +
-    `}catch{return ${JSON.stringify(fallback)}}})()`
+    `}catch{return ""}})()`
   );
 }

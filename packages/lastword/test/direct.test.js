@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import { linkedPackages } from '../dist/core/project.js';
 import { hubArguments } from '../dist/hub/ensure.js';
 import { startHub } from '../dist/hub/server.js';
+import { BEFORE_AFTER, folder, linkPackage, stampOf, talkTo, writeFiles } from './support.js';
 
 /**
  * A hub that may write a retyped text into its file by itself. No agent runs here:
@@ -53,13 +53,8 @@ const call = async (method, path, body) => {
 const read = (file) => readFileSync(join(root, file), 'utf8');
 const state = async (id) => (await call('GET', '/api/state')).edits.find((edit) => edit.id === id);
 
-/** The stamp of the element that opens with `opening` in a file: where its `<` is. */
-const stamp = (file, opening) => {
-  const at = read(file).indexOf(opening);
-  assert.notEqual(at, -1, `${opening} is in ${file}`);
-  const lines = read(file).slice(0, at).split('\n');
-  return `${file}:${lines.length}:${lines[lines.length - 1].length + 1}`;
-};
+/** The stamp of the element that opens with `opening` in a file. */
+const stamp = (file, opening) => stampOf(read(file), file, opening);
 
 let made = 0;
 const edit = (before, after, target, more = {}) => ({
@@ -81,7 +76,7 @@ const send = async (...edits) => {
 };
 
 before(async () => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'lw-direct-')));
+  root = folder('direct');
   mkdirSync(join(root, 'src'));
   mkdirSync(join(root, 'content'));
   hub = await startHub(root, { direct: true });
@@ -89,7 +84,7 @@ before(async () => {
 });
 
 beforeEach(async () => {
-  for (const [file, content] of Object.entries(FILES)) writeFileSync(join(root, file), content);
+  writeFiles(root, FILES);
   for (const one of (await call('GET', '/api/state')).edits) await call('DELETE', `/api/edits/${one.id}`);
 });
 
@@ -130,6 +125,7 @@ test('the page has the last word on it: what it shows confirms the change or cal
   assert.equal(handed.status, 'sent');
   assert.match(handed.previous, /wrote this into src\/App\.tsx, line 10 .* put back/);
   assert.equal(handed.direct, undefined);
+  assert.equal(handed.notWritten, 'the page did not show what was written');
 });
 
 test('a note, and a text whose place is not certain, wait for an agent', async () => {
@@ -155,6 +151,59 @@ test('a note, and a text whose place is not certain, wait for an agent', async (
   assert.equal(read('src/App.tsx'), source);
   assert.equal(read('src/data.ts'), FILES['src/data.ts']);
   assert.equal(read('src/App.test.tsx'), FILES['src/App.test.tsx']);
+});
+
+test('a text that goes to the agent carries why, and the activity says it in plain words', async () => {
+  const note = { ...edit('Old heading', '', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h1' }), kind: 'note', note: 'Make it friendlier' };
+  const twice = edit('Same words', 'Other words', { tag: 'div' });
+  const inTest = edit('Only in a test', 'Changed', { tag: 'div' });
+  const stale = edit('Second heading', 'Changed', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h2' });
+  const nowhere = edit('Words the code does not hold', 'Changed', { tag: 'div' });
+  const across = { ...edit('Retyped across two texts', 'Changed', { tag: 'p' }), kind: 'block' };
+  const written = edit('Old heading', 'New heading', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h1' });
+  // The hub's activity goes on from the tests before this one.
+  const since = (await call('GET', '/api/state')).activity.at(-1)?.id ?? 0;
+  await send(note, twice, inTest, stale, nowhere, across, written);
+
+  const why = async (one) => (await state(one.id)).notWritten;
+  assert.equal(await why(twice), 'the text is not written in one known place (ambiguous)');
+  assert.equal(await why(inTest), 'the only match is in a test or a story');
+  assert.equal(await why(stale), 'the code has moved on since the page was rendered');
+  assert.equal(await why(nowhere), 'the text is not written in one known place (data)');
+  assert.equal(await why(across), 'the change spans more than one text');
+  // A note is always the agent's, and what was written needs no reason.
+  assert.equal(await why(note), undefined);
+  assert.equal(await why(written), undefined);
+
+  // One line for each text that went to the agent, in the person's words: never the dev server's.
+  const handed = (await call('GET', '/api/state')).activity.filter((line) => line.kind === 'handed' && line.id > since).map((line) => line.text);
+  assert.deepEqual(handed.sort(), [
+    '“Only in a test” goes to the agent: these words are written only in a test or a story.',
+    '“Retyped across two texts” goes to the agent: the words changed across more than one part of the element.',
+    '“Same words” goes to the agent: these words are written in more than one place.',
+    '“Second heading” goes to the agent: the code has changed since the page was loaded.',
+    '“Words the code does not hold” goes to the agent: these words were not found as they are in the code.',
+  ]);
+
+  // Taken back to change it, it waits again with no reason: sent again, it may be written after all.
+  await call('POST', '/api/recall', { id: twice.id });
+  assert.deepEqual([(await state(twice.id)).status, await why(twice)], ['pending', undefined]);
+});
+
+test('a hub that writes nothing itself says so on each text, and leaves the activity alone', async () => {
+  const quiet = writeFiles(folder('quiet'), { 'src/App.tsx': FILES['src/App.tsx'] });
+  const other = await startHub(quiet);
+  try {
+    const talk = talkTo(other);
+    await talk('POST', '/api/edits', edit('Old heading', 'New heading', { tag: 'h1' }, { id: 'q1' }));
+    await talk('POST', '/api/send', {});
+    const seen = await talk('GET', '/api/state');
+    const [one] = seen.edits;
+    assert.deepEqual([one.status, one.notWritten], ['sent', 'the dev server writes nothing itself']);
+    assert.equal(seen.activity.filter((line) => line.kind === 'handed').length, 0);
+  } finally {
+    await other.close();
+  }
 });
 
 test('a text that comes from one place in a data file, an attribute or Markdown is written there', async () => {
@@ -207,7 +256,7 @@ test('reverting puts the old text back in the file, to the letter', async () => 
 });
 
 test('a file that is reached through a link is not written, nor is one that does not parse', async () => {
-  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'lw-outside-')));
+  const outside = folder('outside');
   writeFileSync(join(outside, 'Linked.tsx'), 'export const Linked = () => <h4>Linked words</h4>;\n');
   symlinkSync(join(outside, 'Linked.tsx'), join(root, 'src/Linked.tsx'));
   const linked = edit('Linked words', 'Changed', { tag: 'h4' });
@@ -222,15 +271,12 @@ test('a file that is reached through a link is not written, nor is one that does
 });
 
 test('a hub that was not allowed to write leaves every change to an agent', async () => {
-  const quiet = realpathSync(mkdtempSync(join(tmpdir(), 'lw-direct-off-')));
-  mkdirSync(join(quiet, 'src'));
-  writeFileSync(join(quiet, 'src/App.tsx'), 'export const App = () => <h1>Old heading</h1>;\n');
+  const quiet = writeFiles(folder('direct-off'), { 'src/App.tsx': 'export const App = () => <h1>Old heading</h1>;\n' });
   const other = await startHub(quiet);
   try {
-    const headers = { 'x-lastword-token': other.token, 'content-type': 'application/json' };
-    const post = (path, body) => fetch(`http://127.0.0.1:${other.port}${path}`, { method: 'POST', headers, body: JSON.stringify(body) }).then((response) => response.json());
-    await post('/api/edits', edit('Old heading', 'New heading', { parent: 'src/App.tsx:1:26', tag: 'h1' }, { id: 'q1' }));
-    const answer = await post('/api/send', {});
+    const talk = talkTo(other);
+    await talk('POST', '/api/edits', edit('Old heading', 'New heading', { parent: 'src/App.tsx:1:26', tag: 'h1' }, { id: 'q1' }));
+    const answer = await talk('POST', '/api/send', {});
     assert.deepEqual([answer.sent, answer.handed], [1, 1]);
     assert.ok(readFileSync(join(quiet, 'src/App.tsx'), 'utf8').includes('Old heading'));
   } finally {
@@ -239,37 +285,31 @@ test('a hub that was not allowed to write leaves every change to an agent', asyn
 });
 
 test('words that a shared package of a monorepo holds as well are not a certain place', async () => {
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'lw-monorepo-')));
-  const put = (file, content) => {
-    mkdirSync(dirname(join(repo, file)), { recursive: true });
-    writeFileSync(join(repo, file), typeof content === 'string' ? content : JSON.stringify(content));
-  };
-  const got = (file) => readFileSync(join(repo, file), 'utf8');
-  /** What a package manager does for a package of the monorepo: a link in node_modules, not a copy. */
-  const link = (name, folder) => {
-    mkdirSync(dirname(join(repo, 'node_modules', name)), { recursive: true });
-    symlinkSync(join(repo, folder), join(repo, 'node_modules', name));
-  };
-  put('package.json', { private: true, workspaces: ['apps/*', 'packages/*'] });
-  // The app's page shows a menu from the shared package. The app holds two of the menu's words once, for other things.
-  put('apps/site/package.json', { name: 'site', dependencies: { '@acme/ui': '*', 'some-ui': '^1.0.0' } });
-  put('apps/site/src/Page.tsx', 'import { titles } from "./titles";\nexport const Page = () => <Menu title={titles.columns} />;\n');
-  put('apps/site/src/titles.ts', "export const titles = { columns: 'Columns' };\n");
-  put('apps/site/src/Sync.tsx', 'export const Sync = () => <p><button>Hide</button><button>Close</button></p>;\n');
-  put('packages/ui/package.json', { name: '@acme/ui', dependencies: { '@acme/icons': '*' } });
-  put('packages/ui/src/Menu.tsx', 'export const Menu = ({ title }) => <div><b>{title}</b><span>Hide</span><Cross /></div>;\n');
-  put('packages/icons/package.json', { name: '@acme/icons' });
-  put('packages/icons/src/Cross.tsx', 'export const Cross = () => <i>Close</i>;\n');
-  link('@acme/ui', 'packages/ui');
-  link('@acme/icons', 'packages/icons');
+  const repo = writeFiles(folder('monorepo'), {
+    'package.json': { private: true, workspaces: ['apps/*', 'packages/*'] },
+    // The app's page shows a menu from the shared package. The app holds two of the menu's words once, for other things.
+    'apps/site/package.json': { name: 'site', dependencies: { '@acme/ui': '*', 'some-ui': '^1.0.0' } },
+    'apps/site/src/Page.tsx': 'import { titles } from "./titles";\nexport const Page = () => <Menu title={titles.columns} />;\n',
+    'apps/site/src/titles.ts': "export const titles = { columns: 'Columns' };\n",
+    'apps/site/src/Sync.tsx': 'export const Sync = () => <p><button>Hide</button><button>Close</button></p>;\n',
+    'packages/ui/package.json': { name: '@acme/ui', dependencies: { '@acme/icons': '*' } },
+    'packages/ui/src/Menu.tsx': 'export const Menu = ({ title }) => <div><b>{title}</b><span>Hide</span><Cross /></div>;\n',
+    'packages/icons/package.json': { name: '@acme/icons' },
+    'packages/icons/src/Cross.tsx': 'export const Cross = () => <i>Close</i>;\n',
+  });
+  linkPackage(repo, '@acme/ui', 'packages/ui');
+  linkPackage(repo, '@acme/icons', 'packages/icons');
   // "Columns" stands in places a page of this app cannot get it from: a test of the shared package,
   // an app beside this one, a package that is installed and not linked, and a copy of the repository.
-  put('packages/ui/src/Menu.test.tsx', "test('shows it', () => expect(find('Columns')).toBeTruthy());\n");
-  put('apps/docs/package.json', { name: 'docs' });
-  put('apps/docs/src/Page.tsx', 'export const Page = () => <h1>Columns</h1>;\n');
-  put('node_modules/some-ui/package.json', { name: 'some-ui' });
-  put('node_modules/some-ui/index.js', "export const label = 'Columns';\n");
-  put('.worktrees/copy/apps/site/src/titles.ts', "export const titles = { columns: 'Columns' };\n");
+  writeFiles(repo, {
+    'packages/ui/src/Menu.test.tsx': "test('shows it', () => expect(find('Columns')).toBeTruthy());\n",
+    'apps/docs/package.json': { name: 'docs' },
+    'apps/docs/src/Page.tsx': 'export const Page = () => <h1>Columns</h1>;\n',
+    'node_modules/some-ui/package.json': { name: 'some-ui' },
+    'node_modules/some-ui/index.js': "export const label = 'Columns';\n",
+    '.worktrees/copy/apps/site/src/titles.ts': "export const titles = { columns: 'Columns' };\n",
+  });
+  const got = (file) => readFileSync(join(repo, file), 'utf8');
 
   const site = join(repo, 'apps/site');
   assert.deepEqual(linkedPackages(site).sort(), [join(repo, 'packages/icons'), join(repo, 'packages/ui')]);
@@ -277,9 +317,9 @@ test('words that a shared package of a monorepo holds as well are not a certain 
 
   const other = await startHub(site, { direct: true });
   try {
-    const headers = { 'x-lastword-token': other.token, 'content-type': 'application/json' };
-    const post = (path, body) => fetch(`http://127.0.0.1:${other.port}${path}`, { method: 'POST', headers, body: JSON.stringify(body) }).then((response) => response.json());
-    const now = async (id) => (await fetch(`http://127.0.0.1:${other.port}/api/state`, { headers }).then((response) => response.json())).edits.find((one) => one.id === id);
+    const talk = talkTo(other);
+    const post = (path, body) => talk('POST', path, body);
+    const now = async (id) => (await talk('GET', '/api/state')).edits.find((one) => one.id === id);
     const menu = { callers: ['src/Page.tsx:2:27'], tag: 'span' };
 
     // The menu's own file holds "Hide", and a package the menu uses holds "Close":
@@ -291,13 +331,17 @@ test('words that a shared package of a monorepo holds as well are not a certain 
     const answer = await post('/api/send', {});
     assert.deepEqual([answer.sent, answer.handed], [3, 2]);
     assert.deepEqual([(await now('m1')).status, (await now('m2')).status], ['sent', 'sent']);
+    // The person is told why, in their words.
+    assert.equal((await now('m1')).notWritten, 'a package the project uses holds the same words');
+    const told = (await talk('GET', '/api/state')).activity;
+    assert.ok(told.some((line) => line.kind === 'handed' && line.text === '“Hide” goes to the agent: these words are also written in a package the app uses.'));
     assert.equal(got('apps/site/src/Sync.tsx'), 'export const Sync = () => <p><button>Hide</button><button>Close</button></p>;\n');
     assert.deepEqual([(await now('m3')).status, (await now('m3')).direct], ['landed', true]);
     assert.equal(got('apps/site/src/titles.ts'), "export const titles = { columns: 'Fields' };\n");
     assert.equal(got('apps/docs/src/Page.tsx'), 'export const Page = () => <h1>Columns</h1>;\n');
 
     // Once the shared package no longer holds the words, the app's one place is the only one there is.
-    put('packages/ui/src/Menu.tsx', 'export const Menu = ({ title, hide }) => <div><b>{title}</b><span>{hide}</span><Cross /></div>;\n');
+    writeFiles(repo, { 'packages/ui/src/Menu.tsx': 'export const Menu = ({ title, hide }) => <div><b>{title}</b><span>{hide}</span><Cross /></div>;\n' });
     await post('/api/edits', edit('Hide', 'Conceal', menu, { id: 'm4' }));
     const again = await post('/api/send', { ids: ['m4'] });
     assert.deepEqual([again.sent, again.handed], [1, 0]);
@@ -307,36 +351,400 @@ test('words that a shared package of a monorepo holds as well are not a certain 
   }
 });
 
+/**
+ * A monorepo whose app shows rows that a page hands a component, and a shared package
+ * that holds the same sentences in an unrelated object. Returns a hub for the app.
+ */
+async function rowsApp() {
+  const repo = writeFiles(folder('traced'), {
+    'package.json': { private: true, workspaces: ['apps/*', 'packages/*'] },
+    'apps/site/package.json': { name: 'site', dependencies: { '@acme/pricing': '*', '@acme/ui': '*' } },
+    'apps/site/src/before-after.tsx': BEFORE_AFTER,
+    'apps/site/src/home-page.tsx': [
+      "import { Panel } from '@acme/ui';",
+      "import { BeforeAfter } from './before-after';",
+      'const pains = [',
+      "  { before: 'Every month starts with the same manual exports.', after: 'Data that updates automatically.' },",
+      '];',
+      "const gains = [...more, { before: 'Nobody is sure the figures are right.', after: 'Numbers you can trust.' }];",
+      "const menu = [{ label: 'Settings' }];",
+      'function Shell({ menu, children }) {',
+      '  return <div><nav>{menu.map((item) => <a key={item.label}>{item.label}</a>)}</nav>{children}</div>;',
+      '}',
+      'export function HomePage() {',
+      '  return (',
+      '    <Shell menu={menu}>',
+      '      <BeforeAfter rows={pains} afterLabel="After" />',
+      '      <BeforeAfter rows={gains} afterLabel="After" />',
+      '      <Panel />',
+      '    </Shell>',
+      '  );',
+      '}',
+      '',
+    ].join('\n'),
+    'packages/pricing/package.json': { name: '@acme/pricing' },
+    'packages/pricing/src/plans.ts': "export const plans = { starter: { tagline: 'Data that updates automatically.', promise: 'Numbers you can trust.' } };\n",
+    // A shared panel with a heading of its own. Its package is not stamped, so the page names no element for it.
+    'packages/ui/package.json': { name: '@acme/ui' },
+    'packages/ui/src/Panel.tsx': 'export const Panel = () => <section><h2>Settings</h2></section>;\n',
+  });
+  linkPackage(repo, '@acme/pricing', 'packages/pricing');
+  linkPackage(repo, '@acme/ui', 'packages/ui');
+
+  const site = join(repo, 'apps/site');
+  const hub = await startHub(site, { direct: true });
+  const ask = talkTo(hub);
+  const got = (file) => readFileSync(join(repo, file), 'utf8');
+  const at = (file, opening, nth = 0) => stampOf(got(`apps/site/${file}`), file, opening, nth);
+  /** What the page says of a row's text: the span that holds it, the row, the element that rendered the component, the layout. */
+  const row = (nth) => ({
+    parent: at('src/before-after.tsx', '<span>'),
+    callers: [at('src/before-after.tsx', '<p '), at('src/home-page.tsx', '<BeforeAfter', nth), at('src/home-page.tsx', '<div>'), at('src/home-page.tsx', '<Shell')],
+    tag: 'span',
+  });
+  return {
+    hub,
+    got,
+    at,
+    row,
+    send: async (...edits) => {
+      for (const one of edits) await ask('POST', '/api/edits', one);
+      return ask('POST', '/api/send', { ids: edits.map((one) => one.id) });
+    },
+    now: async (id) => (await ask('GET', '/api/state')).edits.find((one) => one.id === id),
+    observe: (id, shows) => ask('POST', '/api/observe', { id, shows }),
+    again: (id) => ask('POST', '/api/send', { ids: [id] }),
+  };
+}
+
+test('a text read from a list that a page handed the component is written there, though a shared package holds the same words', async () => {
+  const app = await rowsApp();
+  try {
+    const plans = app.got('packages/pricing/src/plans.ts');
+    // The span shows `row.after`; the row is one of `rows`; `rows` is what `<BeforeAfter rows={pains}>` gave;
+    // `pains` is written out above it. The words were followed there, not searched for.
+    const followed = edit('Data that updates automatically.', 'Reports that refresh themselves.', app.row(0), { id: 't1' });
+    // The same component, handed a list built with a spread: what it holds is not all written out, so the package counts.
+    const spread = edit('Numbers you can trust.', 'Figures you can rely on.', app.row(1), { id: 't2' });
+    // The shared panel's own heading. The layout around it was handed a menu with the same word,
+    // which says nothing about where the heading got it.
+    const panel = edit('Settings', 'Preferences', { callers: [app.at('src/home-page.tsx', '<Panel'), app.at('src/home-page.tsx', '<div>'), app.at('src/home-page.tsx', '<Shell')], tag: 'h2' }, { id: 't3' });
+    const answer = await app.send(followed, spread, panel);
+    assert.deepEqual([answer.sent, answer.handed], [3, 2]);
+    const home = app.got('apps/site/src/home-page.tsx');
+    assert.ok(home.includes("after: 'Reports that refresh themselves.' },"));
+    assert.ok(home.includes("after: 'Numbers you can trust.' }];"));
+    assert.ok(home.includes("const menu = [{ label: 'Settings' }];"));
+    assert.equal(app.got('packages/pricing/src/plans.ts'), plans);
+    assert.deepEqual([(await app.now('t1')).status, (await app.now('t1')).direct], ['landed', true]);
+    assert.deepEqual([(await app.now('t2')).status, (await app.now('t3')).status], ['sent', 'sent']);
+
+    // The menu's own link goes to the agent as well. The layout it is read through renders what it wraps,
+    // and what it wraps may hold another layout, made where no stamp shows it, such as in MDX.
+    const link = edit('Settings', 'Preferences', { parent: app.at('src/home-page.tsx', '<a '), callers: [app.at('src/home-page.tsx', '<nav>'), app.at('src/home-page.tsx', '<div>'), app.at('src/home-page.tsx', '<Shell')], tag: 'a' }, { id: 't4' });
+    assert.equal((await app.send(link)).handed, 1);
+    assert.ok(app.got('apps/site/src/home-page.tsx').includes("const menu = [{ label: 'Settings' }];"));
+  } finally {
+    await app.hub.close();
+  }
+});
+
+test('a text written where it was followed to is still proved by the page, and put back when the page does not show it', async () => {
+  const app = await rowsApp();
+  try {
+    const before = app.got('apps/site/src/home-page.tsx');
+    const change = edit('Data that updates automatically.', 'Reports that refresh themselves.', app.row(0), { id: 'p1' });
+    assert.equal((await app.send(change)).handed, 0);
+    assert.notEqual(app.got('apps/site/src/home-page.tsx'), before);
+
+    // The page went on showing the old words: they came from somewhere else after all.
+    await app.observe('p1', 'Data that updates automatically.');
+    const failed = await app.now('p1');
+    assert.equal(failed.status, 'mismatch');
+    assert.match(failed.result, /written into the code, but the page did not change/);
+
+    // Sent again, the file is put back first, and the change is for an agent.
+    assert.equal((await app.again('p1')).handed, 1);
+    assert.equal(app.got('apps/site/src/home-page.tsx'), before);
+    const handed = await app.now('p1');
+    assert.equal(handed.status, 'sent');
+    assert.match(handed.previous, /wrote this into src\/home-page\.tsx, line 4 .* put back/);
+  } finally {
+    await app.hub.close();
+  }
+});
+
+/** A hub of its own, writing directly, for a project of one page. */
+async function onePage(page) {
+  const project = writeFiles(folder('one-page'), { 'src/page.tsx': page });
+  const own = await startHub(project, { direct: true });
+  const ask = talkTo(own);
+  const got = () => readFileSync(join(project, 'src/page.tsx'), 'utf8');
+  return {
+    hub: own,
+    got,
+    put: (code) => writeFileSync(join(project, 'src/page.tsx'), code),
+    /** The stamp of the `nth` element that opens with `opening`, as the page has it now. */
+    at: (opening, nth = 0) => stampOf(got(), 'src/page.tsx', opening, nth),
+    save: (one) => ask('POST', '/api/edits', one),
+    send: (...ids) => ask('POST', '/api/send', { ids }),
+    revert: (id, newId) => ask('POST', '/api/revert', { id, newId }),
+    now: async (id) => (await ask('GET', '/api/state')).edits.find((one) => one.id === id),
+  };
+}
+
+test('texts sent together are written where the page saw them, though one of them shortens the file above another', async () => {
+  const page = [
+    "const PRIMARY = 'Keep';",
+    "const SECONDARY = 'Keep';",
+    'export function Page() {',
+    '  return (',
+    '    <main>',
+    '      <p>',
+    '        A paragraph that runs',
+    '        over three lines',
+    '        to the end.',
+    '      </p>',
+    '      <button>{PRIMARY}</button>',
+    '      <hr />',
+    '      <button>{SECONDARY}</button>',
+    '    </main>',
+    '  );',
+    '}',
+    '',
+  ].join('\n');
+  const app = await onePage(page);
+  try {
+    // The paragraph comes later in the file than the const the button shows, so it is written first,
+    // and its three lines become one. The button's stamp was taken before that.
+    const paragraph = edit('A paragraph that runs over three lines to the end.', 'Short now.', { parent: app.at('<p>'), callers: [app.at('<main>')], tag: 'p' });
+    const button = edit('Keep', 'Store', { parent: app.at('<button>'), callers: [app.at('<main>')], tag: 'button' });
+    await app.save(paragraph);
+    await app.save(button);
+    assert.equal((await app.send(paragraph.id, button.id)).handed, 0);
+    assert.equal(app.got(), page.replace("PRIMARY = 'Keep'", "PRIMARY = 'Store'").replace(/<p>\n[^]*?<\/p>/, '<p>\n        Short now.\n      </p>'));
+  } finally {
+    await app.hub.close();
+  }
+});
+
+test('a text followed through the code from a stamp the file has moved on from is left to the agent', async () => {
+  const page = [
+    "const NAV = [{ label: 'Company' }, { label: 'Blog' }];",
+    "const END = [{ label: 'Company' }, { label: 'Jobs' }];",
+    'export function Page() {',
+    '  return (',
+    '    <main>',
+    '      <h1>Welcome</h1>',
+    '      <nav>{NAV.map((link) => <a key={link.label}>{link.label}</a>)}</nav>',
+    '      <div>{END.map((link) => <a key={link.label}>{link.label}</a>)}</div>',
+    '    </main>',
+    '  );',
+    '}',
+    '',
+  ].join('\n');
+  const app = await onePage(page);
+  try {
+    const target = { parent: app.at('<a '), callers: [app.at('<nav>'), app.at('<main>')], tag: 'a' };
+    // Made on the page, and not sent yet.
+    const company = edit('Company', 'About us', target, { id: 'moved' });
+    await app.save(company);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Then the heading goes, and the links below move up to where the nav's stamp points.
+    app.put(page.replace('      <h1>Welcome</h1>\n', ''));
+    assert.equal((await app.send('moved')).handed, 1);
+    assert.equal(app.got(), page.replace('      <h1>Welcome</h1>\n', ''));
+
+    // Made again on the page as it is now, it is written into the nav.
+    const again = edit('Company', 'About us', { parent: app.at('<a '), callers: [app.at('<nav>'), app.at('<main>')], tag: 'a' }, { id: 'fresh' });
+    await app.save(again);
+    assert.equal((await app.send('fresh')).handed, 0);
+    assert.ok(app.got().startsWith("const NAV = [{ label: 'About us' }, { label: 'Blog' }];\nconst END = [{ label: 'Company' }"));
+  } finally {
+    await app.hub.close();
+  }
+});
+
+test('a text in a prop of a component is written only from stamps that still name the code, and only where no element moves', async () => {
+  const page = [
+    "import { Notice, Tab } from 'ui-kit';",
+    'export function Page() {',
+    '  return (',
+    '    <main>',
+    '      <nav><Tab label="Home" /><Tab label="Billing" /></nav>',
+    '      <Notice title="Saved" />',
+    '      <Notice title="Saved" />',
+    '    </main>',
+    '  );',
+    '}',
+    '',
+  ].join('\n');
+  const app = await onePage(page);
+  try {
+    // An installed component shows its props in elements no file of the project writes: the page names it first.
+    const of = (text, opening, nth, id) => edit(text, `${text} now`, { callers: [app.at(opening, nth), app.at('<main>')], tag: 'span' }, { id });
+    // Longer words for the first tab would move the second along its line, and the edit keeps its stamps to be put back with.
+    await app.save(of('Home', '<Tab ', 0, 'first'));
+    assert.equal((await app.send('first')).handed, 1);
+    assert.equal((await app.now('first')).notWritten, 'the new text would move elements of the page in the code');
+    // The last element of its line moves none.
+    await app.save(of('Billing', '<Tab ', 1, 'last'));
+    assert.equal((await app.send('last')).handed, 0);
+    assert.ok(app.got().includes('<nav><Tab label="Home" /><Tab label="Billing now" /></nav>'));
+
+    // Made on the second notice. Then a line comes in above, and the stamp it was made with names the first one.
+    await app.save(of('Saved', '<Notice', 1, 'moved'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const grown = app.got().replace('    <main>\n', '    <main>\n      <h1>Welcome</h1>\n');
+    app.put(grown);
+    assert.equal((await app.send('moved')).handed, 1);
+    assert.equal((await app.now('moved')).notWritten, 'the code has moved on since the page was rendered');
+    assert.equal(app.got(), grown);
+    // Made again on the page as it is now, it is written into the second notice.
+    await app.save(of('Saved', '<Notice', 1, 'fresh'));
+    assert.equal((await app.send('fresh')).handed, 0);
+    assert.ok(app.got().includes('<Notice title="Saved" />\n      <Notice title="Saved now" />'));
+  } finally {
+    await app.hub.close();
+  }
+});
+
+test('a text in a prop of a shared package’s component is not written when the package holds the same words', async () => {
+  const repo = writeFiles(folder('own-words'), {
+    'package.json': { private: true, workspaces: ['apps/*', 'packages/*'] },
+    'apps/site/package.json': { name: 'site', dependencies: { '@acme/ui': '*' } },
+    'apps/site/src/page.tsx': 'import { Modal } from "@acme/ui";\nexport const Page = () => <main><Modal title="Close" /><Modal title="Archive" /></main>;\n',
+    // The modal's own button says "Close" as well: a page that shows "Close" in the modal may show either.
+    'packages/ui/package.json': { name: '@acme/ui' },
+    'packages/ui/src/Modal.tsx': 'export const Modal = ({ title }) => <div><h2>{title}</h2><button>Close</button></div>;\n',
+  });
+  linkPackage(repo, '@acme/ui', 'packages/ui');
+  const site = join(repo, 'apps/site');
+  const other = await startHub(site, { direct: true });
+  try {
+    const talk = talkTo(other);
+    const code = readFileSync(join(site, 'src/page.tsx'), 'utf8');
+    const modal = (nth) => ({ callers: [stampOf(code, 'src/page.tsx', '<Modal', nth), stampOf(code, 'src/page.tsx', '<main>')], tag: 'button' });
+    await talk('POST', '/api/edits', edit('Close', 'Dismiss', modal(0), { id: 'own' }));
+    await talk('POST', '/api/edits', edit('Archive', 'Store away', { ...modal(1), tag: 'h2' }, { id: 'given' }));
+    const answer = await talk('POST', '/api/send', {});
+    assert.deepEqual([answer.sent, answer.handed], [2, 1]);
+    const now = (await talk('GET', '/api/state')).edits;
+    assert.equal(now.find((one) => one.id === 'own').notWritten, 'a package the project uses holds the same words');
+    assert.equal(readFileSync(join(site, 'src/page.tsx'), 'utf8'), code.replace('title="Archive"', 'title="Store away"'));
+  } finally {
+    await other.close();
+  }
+});
+
+test('a text followed through the code is put back only where its stamps still name the same code', async () => {
+  const page = (label) =>
+    [
+      `const NAV = [{ label: ${label} }];`,
+      "const END = [{ label: 'About us' }];",
+      'export function Page() {',
+      '  return (',
+      '    <main>',
+      '      <p>',
+      '        A paragraph that runs',
+      '        over two lines.',
+      '      </p>',
+      '      <nav>{NAV.map((link) => <a key={link.label}>{link.label}</a>)}</nav>',
+      '      <nav>{END.map((link) => <a key={link.label}>{link.label}</a>)}</nav>',
+      '    </main>',
+      '  );',
+      '}',
+      '',
+    ].join('\n');
+  const nav = (app) => ({ parent: app.at('<a '), callers: [app.at('<nav>'), app.at('<main>')], tag: 'a' });
+
+  // Written on one line instead of two, the words would move both lists up a line. The edit keeps
+  // the page's stamps to put the words back with, and the first one would then name the second list.
+  const twoLines = await onePage(page('`Company\n  info`'));
+  try {
+    const company = edit('Company info', 'About us', nav(twoLines));
+    await twoLines.save(company);
+    assert.equal((await twoLines.send(company.id)).handed, 1);
+    assert.equal(twoLines.got(), page('`Company\n  info`'));
+  } finally {
+    await twoLines.hub.close();
+  }
+
+  // Longer words before an element on the same line move it along that line.
+  const oneLine = "const SAVE = 'Save'; export const Page = () => <main><button>{SAVE}</button></main>;\n";
+  const sameLine = await onePage(oneLine);
+  try {
+    const save = edit('Save', 'Store it', { parent: sameLine.at('<button>'), callers: [sameLine.at('<main>')], tag: 'button' });
+    await sameLine.save(save);
+    assert.equal((await sameLine.send(save.id)).handed, 1);
+    assert.equal(sameLine.got(), oneLine);
+  } finally {
+    await sameLine.hub.close();
+  }
+
+  // Below every element, the words may take fewer lines: nothing the page names moves.
+  const below = (intro) => ['export function Page() {', '  return <main><p>{INTRO}</p></main>;', '}', `const INTRO = ${intro};`, ''].join('\n');
+  const atEnd = await onePage(below('`Hello\n  there`'));
+  try {
+    const hello = edit('Hello there', 'Hi there', { parent: atEnd.at('<p>'), callers: [atEnd.at('<main>')], tag: 'p' });
+    await atEnd.save(hello);
+    assert.equal((await atEnd.send(hello.id)).handed, 0);
+    assert.equal(atEnd.got(), below('`Hi there`'));
+  } finally {
+    await atEnd.hub.close();
+  }
+
+  const app = await onePage(page("'Company info'"));
+  try {
+    // Written, and put back: the stamps still name the first list.
+    const company = edit('Company info', 'About us', nav(app), { id: 'first' });
+    await app.save(company);
+    assert.equal((await app.send('first')).handed, 0);
+    assert.equal(app.got(), page("'About us'"));
+    assert.equal((await app.revert('first', 'back')).status, 'landed');
+    assert.equal(app.got(), page("'Company info'"));
+
+    // Written again, then the paragraph above becomes one line: the stamps the edit was made with
+    // now name the second list, which holds the same words. Put back, it goes to the agent.
+    const again = edit('Company info', 'About us', nav(app), { id: 'second' });
+    await app.save(again);
+    assert.equal((await app.send('second')).handed, 0);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    app.put(app.got().replace('A paragraph that runs\n        over two lines.', 'A paragraph on one line.'));
+    const shifted = app.got();
+    assert.equal((await app.revert('second', 'back again')).status, 'sent');
+    assert.equal(app.got(), shifted);
+  } finally {
+    await app.hub.close();
+  }
+});
+
 test('other wordings are kept until they are picked from or turned down, across a restart of the hub', async () => {
-  const kept = realpathSync(mkdtempSync(join(tmpdir(), 'lw-wordings-')));
+  const kept = folder('wordings');
   const ask = { id: 'v1', page: '/', target: { callers: [], tag: 'h1' }, text: 'Old heading', count: 3, instruction: 'shorter', surroundings: '' };
   let one = await startHub(kept);
-  const talk = (hubNow, method, path, body) =>
-    fetch(`http://127.0.0.1:${hubNow.port}${path}`, {
-      method,
-      headers: { 'x-lastword-token': hubNow.token, 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    }).then((response) => response.json());
+  // The hub that runs now: the first, then the one started after it.
+  const talk = (...asked) => talkTo(one)(...asked);
   try {
-    await talk(one, 'POST', '/api/variations', ask);
-    await talk(one, 'POST', '/api/variations', { ...ask, id: 'v2', text: 'Second heading' });
+    await talk('POST', '/api/variations', ask);
+    await talk('POST', '/api/variations', { ...ask, id: 'v2', text: 'Second heading' });
     // An agent takes both and answers the first.
-    await talk(one, 'GET', '/agent/work?agent=a1');
-    await talk(one, 'POST', '/agent/variations?agent=a1', { id: 'v1', options: ['Heading', 'Title', 'Top'] });
+    await talk('GET', '/agent/work?agent=a1');
+    await talk('POST', '/agent/variations?agent=a1', { id: 'v1', options: ['Heading', 'Title', 'Top'] });
   } finally {
     await one.close();
   }
 
   one = await startHub(kept);
   try {
-    const { variations } = await talk(one, 'GET', '/api/state');
+    const { variations } = await talk('GET', '/api/state');
     const first = variations.find((request) => request.id === 'v1');
     assert.deepEqual([first.status, first.options, first.instruction], ['done', ['Heading', 'Title', 'Top'], 'shorter']);
     // The one that was being written when the hub stopped is asked for again.
     assert.equal(variations.find((request) => request.id === 'v2').status, 'waiting');
 
-    await talk(one, 'DELETE', '/api/variations/v1');
-    assert.deepEqual((await talk(one, 'GET', '/api/state')).variations.map((request) => request.id), ['v2']);
+    await talk('DELETE', '/api/variations/v1');
+    assert.deepEqual((await talk('GET', '/api/state')).variations.map((request) => request.id), ['v2']);
   } finally {
     await one.close();
   }

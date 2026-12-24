@@ -15,6 +15,11 @@ test('what comes before mousedown is never cancelled, or a real mouse could not 
   }
 });
 
+test('a drop is cancelled, in the text being typed as well: what was dragged never reaches the page', () => {
+  assert.equal(cancelsDefault('drop', false), true);
+  assert.equal(cancelsDefault('drop', true), true);
+});
+
 test('the text being typed keeps its caret, selection and context menu, but not its clicks', () => {
   for (const type of ['mouseup', 'dblclick', 'contextmenu']) assert.equal(cancelsDefault(type, true), false, type);
   assert.equal(cancelsDefault('click', true), true);

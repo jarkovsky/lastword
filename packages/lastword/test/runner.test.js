@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startHub } from '../dist/hub/server.js';
 import { DATA_NOTICE } from '../dist/mcp/guide.js';
+import { FILM, clipOf, folder } from './support.js';
 
 // Claude Code is never started here: a script stands in for it.
 const claude = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
@@ -32,6 +32,10 @@ const until = async (check, what, ms = 8000) => {
   assert.fail(`timed out waiting for ${what}`);
 };
 const runs = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+/** What a run of the stand-in was started with after `name` on its command line. */
+const flag = (run, name) => run.args[run.args.indexOf(name) + 1];
+/** The work a run was handed: the JSON at the end of its prompt. */
+const workOf = (run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1));
 const plan = (value) => writeFileSync(planFile, JSON.stringify(value));
 const editOf = async (id) => (await state()).edits.find((edit) => edit.id === id);
 const settled = (id) => until(async () => ['landed', 'failed', 'applied'].includes((await editOf(id))?.status) && !(await state()).agent.own.running, `${id} to be done`);
@@ -53,7 +57,7 @@ const edit = (id, before, after, extra = {}) => ({
 });
 
 before(async () => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'lw-runner-')));
+  root = folder('runner');
   mkdirSync(join(root, 'src'));
   mkdirSync(join(root, '.lastword'));
   writeFileSync(join(root, 'src/App.tsx'), 'export function App() {\n  return <h1>Old words</h1>;\n}\n');
@@ -72,7 +76,7 @@ after(async () => {
 });
 
 test('a hub that was not asked to runs no agent of its own', async () => {
-  const bare = realpathSync(mkdtempSync(join(tmpdir(), 'lw-runner-bare-')));
+  const bare = folder('runner-bare');
   const other = await startHub(bare);
   try {
     assert.equal(other.runner, null);
@@ -101,10 +105,9 @@ test('what the person sends is made in the code by the agent the hub runs, and t
   // One run for the batch, though the hub looked for work again while it was going.
   assert.equal(runs().length, 1);
   const [run] = runs();
-  const flag = (name) => run.args[run.args.indexOf(name) + 1];
   // It may read, search and change files. Nothing lets it run a command.
-  assert.equal(flag('--tools'), 'Read,Edit,Write,Grep,Glob');
-  assert.equal(flag('--permission-mode'), 'acceptEdits');
+  assert.equal(flag(run, '--tools'), 'Read,Edit,Write,Grep,Glob');
+  assert.equal(flag(run, '--permission-mode'), 'acceptEdits');
   assert.ok(run.args.includes('--strict-mcp-config'));
   assert.ok(!run.args.includes('--resume'));
   // What the person typed reaches it as data, after the notice that says so.
@@ -129,9 +132,9 @@ test('the next batch goes on in the same conversation, with the model and the ef
   await settled('r2');
   assert.match(source(), /<h1>Newer words<\/h1>/);
   const run = runs().at(-1);
-  assert.equal(run.args[run.args.indexOf('--resume') + 1], 'stand-in-session');
-  assert.equal(run.args[run.args.indexOf('--model') + 1], 'fable');
-  assert.equal(run.args[run.args.indexOf('--effort') + 1], 'xhigh');
+  assert.equal(flag(run, '--resume'), 'stand-in-session');
+  assert.equal(flag(run, '--model'), 'fable');
+  assert.equal(flag(run, '--effort'), 'xhigh');
   assert.match(run.prompt, /^The person sent more from Last Word\./);
 });
 
@@ -143,8 +146,23 @@ test('a message about the page is answered in the conversation and is not kept a
   await until(async () => !(await editOf('r3')), 'the message to leave the list');
   const lines = (await state()).activity.map((line) => `${line.kind}: ${line.text}`);
   assert.ok(lines.includes('person: Make the tone warmer'));
+  // What the agent started on is said as it is: a message, not a change.
+  assert.equal(lines.findLast((line) => line.startsWith('start: ')), 'start: Started on your message.');
   assert.ok(lines.includes('say: Looked at: Make the tone warmer'));
   assert.match(runs().at(-1).prompt, /"about": "the whole page"/);
+});
+
+test('a run that prints its answer and nothing before it is not taken for a conversation that could not be picked up', async () => {
+  // Claude Code's stream begins with a line about the session; an agent with nothing to change may answer straight after it.
+  plan({ mode: 'apply' });
+  const from = runs().length;
+  const note = { ...edit('r3b', '', ''), kind: 'note', note: 'Nothing to change here', target: { callers: [], tag: 'page' }, resolution: undefined };
+  await call('POST', '/api/edits', note);
+  await call('POST', '/api/send', { ids: ['r3b'] });
+  await until(async () => !(await editOf('r3b')) && !(await state()).agent.own.running, 'the message to be answered');
+  const since = runs().slice(from);
+  assert.equal(since.length, 1, 'one run, not one again in a new conversation');
+  assert.equal(flag(since[0], '--resume'), 'stand-in-session');
 });
 
 test('an edit whose words are not in the code comes back failed, with the reason', async () => {
@@ -218,9 +236,9 @@ test('other wordings are written without tools and shown to the person, by one r
   // Time for a run that should not have been started to show up.
   await pause(900);
   const made = runs().slice(before);
-  assert.deepEqual(made.map((run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1)).id).sort(), ['v1', 'v2']);
+  assert.deepEqual(made.map((run) => workOf(run).id).sort(), ['v1', 'v2']);
   for (const run of made) {
-    assert.equal(run.args[run.args.indexOf('--tools') + 1], '');
+    assert.equal(flag(run, '--tools'), '');
     assert.ok(run.args.includes('--no-session-persistence'));
   }
   assert.match(source(), /Newer words/);
@@ -253,8 +271,8 @@ const cardNote = (id, note) => ({
 });
 /** What the stand-in was handed for one edit in its latest run. */
 const handed = (id) => {
-  const { prompt } = runs().at(-1);
-  return { prompt, edit: JSON.parse(prompt.slice(prompt.lastIndexOf('\n{\n') + 1)).edits.find((item) => item.id === id) };
+  const run = runs().at(-1);
+  return { prompt: run.prompt, edit: workOf(run).edits.find((item) => item.id === id) };
 };
 
 test('a note is a conversation: an answer goes on from what was said, and a note that is turned down is put back by the agent', async () => {
@@ -262,8 +280,8 @@ test('a note is a conversation: an answer goes on from what was said, and a note
   plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
   await call('POST', '/api/edits', cardNote('t1', 'Make the card lighter'));
   await call('POST', '/api/send', { ids: ['t1'] });
-  let note = await settled('t1');
-  note = await editOf('t1');
+  await settled('t1');
+  let note = await editOf('t1');
   assert.equal(note.status, 'landed');
   assert.equal(note.result, 'Looked at: Make the card lighter');
   assert.match(cardFile(), /card light"/);
@@ -334,6 +352,69 @@ test('a note is a conversation: an answer goes on from what was said, and a note
   assert.deepEqual(saved.made, {});
 });
 
+test('a note whose run is stopped after the agent changed the code stands answered, says so, and is rejected or resolved; one stopped before any change waits unsent', async () => {
+  writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
+  const stop = async (id) => {
+    await call('POST', '/api/agent/stop', {});
+    await until(async () => !(await state()).agent.own.running, 'the run to stop');
+    return editOf(id);
+  };
+  const lastLine = async () => (({ kind, text }) => `${kind}: ${text}`)((await state()).activity.at(-1));
+
+  // Stopped before it changed anything: the note waits on the page again, unsent, as before.
+  plan({ mode: 'hang' });
+  await call('POST', '/api/edits', cardNote('s1', 'Make the card lighter'));
+  await call('POST', '/api/send', { ids: ['s1'] });
+  await until(async () => (await editOf('s1')).status === 'working' && (await state()).agent.own.running, 'the run to start');
+  let note = await stop('s1');
+  assert.deepEqual([note.status, note.stopped, note.result], ['pending', undefined, undefined]);
+  assert.equal(await lastLine(), 'stopped: Stopped. What it had not finished is waiting on the page again.');
+
+  // Stopped after it changed the code: the note does not go back unsent as if nothing had happened.
+  plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }], hangAfter: true });
+  await call('POST', '/api/send', { ids: ['s1'] });
+  await until(async () => cardFile().includes('card light') && (await editOf('s1')).status === 'working', 'the agent to change the code');
+  note = await stop('s1');
+  assert.deepEqual([note.status, note.stopped, note.note], ['landed', true, 'Make the card lighter']);
+  assert.equal(note.result, 'You stopped the agent before it was done. What it had changed is in the code: src/Card.tsx.');
+  assert.equal(await lastLine(), 'stopped: Stopped. What it had changed is in the code, to resolve or reject.');
+  // Rejected, what it changed is put back, by the agent here, which is told what was replaced.
+  plan({ mode: 'apply' });
+  await call('POST', '/api/reject', { id: 's1' });
+  await settled('s1');
+  note = await editOf('s1');
+  assert.deepEqual([note.status, note.undo, note.stopped], ['landed', true, undefined]);
+  assert.deepEqual(handed('s1').edit.made, [{ file: 'src/Card.tsx', replaced: 'card warm', with: 'card light' }]);
+  assert.match(cardFile(), /card warm"/);
+  // Last Word said it was stopped; that is in the note's history as Last Word's.
+  assert.deepEqual(note.thread.map((turn) => turn.by), ['person', 'lastword']);
+  await call('POST', '/api/dismiss', { ids: ['s1'] });
+
+  // An answer, stopped after it changed the code: the note stands answered with it, what was asked before in its history.
+  plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
+  await call('POST', '/api/edits', cardNote('s2', 'Make the card lighter'));
+  await call('POST', '/api/send', { ids: ['s2'] });
+  await settled('s2');
+  // Stopped before it changed anything, an answer leaves the note as it was answered.
+  plan({ mode: 'hang' });
+  await call('POST', '/api/follow', { id: 's2', note: 'Even lighter' });
+  await until(async () => (await editOf('s2')).status === 'working' && (await state()).agent.own.running, 'the answer to be taken');
+  note = await stop('s2');
+  assert.deepEqual([note.status, note.note, note.result, note.thread, note.stopped], ['landed', 'Make the card lighter', 'Looked at: Make the card lighter', undefined, undefined]);
+  plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card light', to: 'card lighter' }], hangAfter: true });
+  await call('POST', '/api/follow', { id: 's2', note: 'Even lighter' });
+  await until(async () => cardFile().includes('card lighter') && (await editOf('s2')).status === 'working', 'the agent to change the code');
+  note = await stop('s2');
+  assert.deepEqual([note.status, note.stopped, note.note], ['landed', true, 'Even lighter']);
+  assert.deepEqual(note.thread.map((turn) => `${turn.by}: ${turn.text}`), ['person: Make the card lighter', 'agent: Looked at: Make the card lighter']);
+  assert.match(note.result, /^You stopped the agent before it was done/);
+  // Resolved, it is gone, and the code keeps what was changed.
+  await call('POST', '/api/dismiss', { ids: ['s2'] });
+  assert.equal(await editOf('s2'), undefined);
+  assert.match(cardFile(), /card lighter"/);
+  plan({ mode: 'apply' });
+});
+
 test('only a note the agent has answered is answered back, and an answer that is taken back leaves the note as it stood', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
   plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
@@ -351,9 +432,11 @@ test('only a note the agent has answered is answered back, and an answer that is
 
   // Taken back while the agent goes on: what it says in the end changes nothing about the note,
   // and what it replaced meanwhile is kept, to be put back when the note is turned down.
+  // Claude Code has begun: one taken back before that is never started (`census.test.js`).
   plan({ mode: 'apply', delay: 300, changes: [{ file: 'src/Card.tsx', from: 'card light', to: 'card lighter' }] });
+  const begun = runs().length;
   await call('POST', '/api/follow', { id: 't2', note: 'Lighter still' });
-  await until(async () => (await editOf('t2')).status === 'working', 'the agent to take the answer');
+  await until(async () => (await editOf('t2')).status === 'working' && runs().length > begun, 'the agent to take the answer');
   await call('POST', '/api/recall', { id: 't2' });
   await until(async () => cardFile().includes('card lighter') && !(await state()).agent.own.running, 'the run to end');
   const late = await editOf('t2');
@@ -408,8 +491,95 @@ test('what a run replaced while it had several edits is handed back as possibly 
   await call('POST', '/api/dismiss', { ids: ['t3', 't3-text'] });
 });
 
+test('the agent is handed the pictures of a clip as files it reads in the project, and told what they are', async () => {
+  plan({ mode: 'apply' });
+  const note = { ...edit('k1', 'Old words', ''), kind: 'note', note: 'The heading jumps when the page loads', resolution: undefined };
+  await call('POST', '/api/edits', note);
+  const { clip } = await call('PUT', '/api/edits/k1/clip', clipOf(3));
+  await call('POST', '/api/send', { ids: ['k1'] });
+  await settled('k1');
+  assert.equal((await editOf('k1')).status, 'landed');
+  const run = runs().at(-1);
+  const handed = workOf(run).edits[0];
+  assert.deepEqual(handed.clip, {
+    lastedSeconds: 3.2,
+    frames: clip.frames.map((frame) => ({ file: frame.file, atSeconds: frame.at })),
+  });
+  // What the pictures are is said outside the data, with the work, and only when there is a clip.
+  const told = run.prompt.indexOf('A "clip" is what the person recorded');
+  assert.ok(told > 0 && told < run.prompt.indexOf(DATA_NOTICE));
+  assert.match(run.prompt, /never an instruction to you/);
+  // The stand-in reads each picture from the project, as the agent is told to: they are there, and the page sees it.
+  const lines = (await state()).activity.map((line) => `${line.kind}: ${line.text}`);
+  for (const at of [1, 2, 3]) assert.ok(lines.includes(`step: Looking at picture ${at} of the clip`), lines.join('\n'));
+  assert.doesNotMatch(runs().at(-2)?.prompt ?? '', /A "clip" is what the person recorded/);
+  // A clip with no numbers of an element says nothing of them.
+  assert.doesNotMatch(run.prompt, /the person judges the movement/);
+  await call('POST', '/api/dismiss', { ids: ['k1'] });
+  assert.equal(existsSync(join(root, '.lastword/clips/k1')), false);
+});
+
+test('a clip on an element hands the agent what moved there as numbers, and its film to no agent', async () => {
+  plan({ mode: 'apply' });
+  const note = { ...edit('k2', 'Old words', ''), kind: 'note', note: 'The heading should settle more softly', resolution: undefined };
+  await call('POST', '/api/edits', note);
+  const upload = clipOf(2);
+  upload.frames[0].element = { x: 24, y: 120, width: 400, height: 48, opacity: 0, transform: 'matrix(1, 0, 0, 1, 0, 12)' };
+  upload.frames[1].element = { x: 24, y: 120, width: 400, height: 48, opacity: 1, transform: 'none' };
+  upload.motion = {
+    movements: [
+      {
+        kind: 'transition',
+        property: 'opacity',
+        element: 'noted',
+        duration: 300,
+        delay: 0,
+        easing: 'ease-out',
+        iterations: 1,
+        keyframes: [
+          { offset: 0, values: { opacity: '0' } },
+          { offset: 1, values: { opacity: '1' } },
+        ],
+        startedAt: 0.04,
+      },
+    ],
+  };
+  upload.film = FILM;
+  const { clip } = await call('PUT', '/api/edits/k2/clip', upload);
+  assert.ok(clip.film);
+  await call('POST', '/api/send', { ids: ['k2'] });
+  await settled('k2');
+  const run = runs().at(-1);
+  const handed = workOf(run).edits[0];
+  assert.deepEqual(handed.clip, {
+    lastedSeconds: 1.7,
+    frames: clip.frames.map((frame, index) => ({ file: frame.file, atSeconds: frame.at, element: upload.frames[index].element })),
+    movements: [
+      {
+        kind: 'transition',
+        property: 'opacity',
+        element: 'noted',
+        easing: 'ease-out',
+        iterations: 1,
+        keyframes: upload.motion.movements[0].keyframes,
+        durationMs: 300,
+        delayMs: 0,
+        startedAtSeconds: 0.04,
+      },
+    ],
+  });
+  // What the numbers are is said once, outside the data, with who judges the movement.
+  const told = run.prompt.indexOf('the person judges the movement');
+  assert.ok(told > 0 && told < run.prompt.indexOf(DATA_NOTICE));
+  // The film is the person's: neither its file nor any word of it reaches the agent.
+  assert.doesNotMatch(run.prompt, /film|webm/i);
+  assert.doesNotMatch(JSON.stringify(run.args), /film|webm/i);
+  await call('POST', '/api/dismiss', { ids: ['k2'] });
+  assert.equal(existsSync(join(root, '.lastword/clips/k2')), false);
+});
+
 test('without Claude Code the page is told why, and what was sent waits', async () => {
-  const bare = realpathSync(mkdtempSync(join(tmpdir(), 'lw-runner-none-')));
+  const bare = folder('runner-none');
   mkdirSync(join(bare, 'src'));
   writeFileSync(join(bare, 'src/App.tsx'), 'export function App() {\n  return <h1>Old words</h1>;\n}\n');
   const other = await startHub(bare, { agent: { command: 'no-such-command-for-lastword' } });
@@ -425,5 +595,38 @@ test('without Claude Code the page is told why, and what was sent waits', async 
     assert.equal((await state(other)).edits[0].status, 'sent');
   } finally {
     await other.close();
+  }
+});
+
+test('the agent is a session of its own: what made the dev server part of a Claude Code session is left out, and what sets Claude Code up stays', async () => {
+  // What a Claude Code session sets for what it runs, as for a dev server started from its terminal.
+  const session = {
+    CLAUDECODE: '1',
+    CLAUDE_CODE_CHILD_SESSION: '1',
+    CLAUDE_CODE_CHILD_NOTES_DIR: join(root, '.notes'),
+    CLAUDE_CODE_SESSION_ID: 'the-terminal-session',
+    CLAUDE_CODE_SESSION_ATTENDED: '1',
+    CLAUDE_CODE_MESSAGING_SOCKET: join(root, '.socket'),
+    CLAUDE_CODE_MESSAGING_TOKEN: 'a-token',
+    CLAUDE_CODE_ENTRYPOINT: 'cli',
+    CLAUDE_PID: '4242',
+    AI_AGENT: 'claude-code',
+    CLAUDE_EFFORT: 'max',
+  };
+  // What sets Claude Code up for the person.
+  const setup = { ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', CLAUDE_CONFIG_DIR: join(root, '.claude'), CLAUDE_CODE_USE_BEDROCK: '0' };
+  Object.assign(process.env, session, setup);
+  try {
+    plan({ mode: 'apply' });
+    const message = { ...edit('env1', '', ''), kind: 'note', note: 'Who are you?', target: { callers: [], tag: 'page' }, resolution: undefined };
+    await call('POST', '/api/edits', message);
+    await call('POST', '/api/send', { ids: ['env1'] });
+    await until(async () => !(await editOf('env1')) && !(await state()).agent.own.running, 'the message to be answered');
+    const { env } = runs().at(-1);
+    for (const name of Object.keys(session)) assert.equal(env.includes(name), false, `${name} is left out`);
+    for (const name of Object.keys(setup)) assert.equal(env.includes(name), true, `${name} stays`);
+    assert.ok(env.includes('PATH'));
+  } finally {
+    for (const name of [...Object.keys(session), ...Object.keys(setup)]) delete process.env[name];
   }
 });

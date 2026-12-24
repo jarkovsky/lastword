@@ -1,5 +1,6 @@
 import type { Look } from '../shared/protocol.js';
-import { CLONE_ATTR, HOST_TAG, inUi } from './dom.js';
+import { CounterBook, SVG, drawsNothing, unescaped } from './counters.js';
+import { CLONE_ATTR, HOST_TAG, LOOK_ATTR, inUi } from './dom.js';
 
 /**
  * A picture of an element: a copy of it that looks the same with nothing of
@@ -13,7 +14,6 @@ import { CLONE_ATTR, HOST_TAG, inUi } from './dom.js';
  * out: that is most of it, and it is what keeps a picture small.
  */
 
-const SVG = 'http://www.w3.org/2000/svg';
 /** An element with more inside it than this is not pictured: taking it would hold the page up. */
 const MAX_ELEMENTS = 1000;
 /** What a picture may weigh. The hub takes it in one request. */
@@ -46,7 +46,17 @@ const INHERITED = new Set([
  * properties that say a side by the direction of the text, each of which has a twin that says it by the
  * side of the page.
  */
-const SKIPPED = /^(?:animation|transition|cursor$|anchor-|position-anchor|position-try|position-visibility|view-transition|view-timeline|scroll-timeline|container-name|will-change|d$)|(?:^|-)(?:block|inline)(?:-|$)/;
+const SKIPPED_STYLES = /^(?:animation|transition|cursor$|anchor-|position-anchor|position-try|position-visibility|view-transition|view-timeline|scroll-timeline|container-name|will-change|d$)|(?:^|-)(?:block|inline)(?:-|$)/;
+
+/**
+ * What says how an element moves by itself: its transitions and animations. A picture leaves them out, since they
+ * do not show at rest, so they are kept apart (`Look.moves`), to tell a change of them from no change at all.
+ */
+const MOTION = [
+  'transition-property', 'transition-duration', 'transition-timing-function', 'transition-delay', 'transition-behavior',
+  'animation-name', 'animation-duration', 'animation-timing-function', 'animation-delay', 'animation-iteration-count',
+  'animation-direction', 'animation-fill-mode', 'animation-play-state', 'animation-composition',
+];
 
 /** Elements that are left out of a picture altogether. */
 const DROPPED = new Set(['script', 'style', 'link', 'meta', 'base', 'title', 'template', 'noscript', 'slot']);
@@ -58,10 +68,16 @@ const KEPT = new Set([
   'open', 'dir', 'lang', 'start', 'reversed', 'disabled', 'multiple', 'size',
 ]);
 
+/** An attribute that could run a script: a handler of an event, or an address that is a script. */
+function unsafe(attribute: Attr): boolean {
+  return attribute.name.startsWith('on') || /^\s*javascript:/i.test(attribute.value);
+}
+
 /** Where the browser's own styles are read: elements that no style sheet of the page reaches. */
 let bench: ShadowRoot | null = null;
 const defaults = new Map<string, Map<string, string>>();
 
+/** The styles the browser gives an element of a kind by itself, read once for each kind. */
 function defaultsFor(tag: string, svg: boolean, type: string): Map<string, string> {
   const key = `${svg ? 'svg ' : ''}${tag} ${type}`;
   const known = defaults.get(key);
@@ -95,7 +111,7 @@ function defaultsFor(tag: string, svg: boolean, type: string): Map<string, strin
 function stylesOf(style: CSSStyleDeclaration, base: Map<string, string>, parent: CSSStyleDeclaration | null): string {
   let text = '';
   for (const name of style) {
-    if (SKIPPED.test(name)) continue;
+    if (SKIPPED_STYLES.test(name)) continue;
     const value = style.getPropertyValue(name);
     // What a parent hands down is written where the child differs from it, even with the browser's own value.
     if (value === base.get(name) && !(INHERITED.has(name) && (!parent || parent.getPropertyValue(name) !== value))) continue;
@@ -106,32 +122,44 @@ function stylesOf(style: CSSStyleDeclaration, base: Map<string, string>, parent:
 
 class TooLarge extends Error {}
 
+/** How far the taking of one picture has come. */
 interface Taking {
   elements: number;
   /** About how much has been written so far. */
   size: number;
   /** What tells this look from another one. */
   mark: string[];
+  /** The transitions and animations of each element, in the same order. */
+  moves: string[];
+  /** The element the picture is of. */
+  root: Element;
+  /** The numbers the page draws with counters, read the first time the picture meets one. */
+  counters: CounterBook | null;
 }
 
-/** The text a `content` value writes, when it is plain words. */
-function written(content: string): string {
+/** The text a `content` value writes: its words, and the numbers of its counters as the page draws them. */
+function written(content: string, original: Element, which: '::before' | '::after', taking: Taking): string {
   const match = /^"((?:[^"\\]|\\.)*)"$/.exec(content);
-  return match ? match[1].replace(/\\([0-9a-f]{1,6}) ?|\\(.)/gi, (_, code: string, char: string) => (code ? String.fromCodePoint(parseInt(code, 16)) : char)) : '';
+  if (match) return unescaped(match[1]);
+  if (!content.includes('counter')) return '';
+  taking.counters ??= new CounterBook(taking.root);
+  return taking.counters.text(content, original, which);
 }
 
+/** A span that draws what an element's `::before` or `::after` draws, or null when it draws nothing. */
 function pseudo(original: Element, which: '::before' | '::after', own: CSSStyleDeclaration, taking: Taking): HTMLElement | null {
   const style = getComputedStyle(original, which);
+  if (drawsNothing(style)) return null;
   const content = style.getPropertyValue('content');
-  if (!content || content === 'none' || content === 'normal' || style.getPropertyValue('display') === 'none') return null;
   const copy = document.createElement('span');
   const styles = stylesOf(style, defaultsFor('span', false, ''), own);
   copy.setAttribute('style', `${styles}animation:none;transition:none;`);
-  copy.textContent = written(content);
+  copy.textContent = written(content, original, which, taking);
   taking.mark.push(`<${which}>${styles}${copy.textContent}`);
   return copy;
 }
 
+/** Copies an element and what is in it for a picture, with every style written on it. Null for what a picture leaves out. */
 function copyElement(original: Element, parent: CSSStyleDeclaration | null, taking: Taking): Element | null {
   const name = original.localName;
   if (DROPPED.has(name) || inUi(original) || original.hasAttribute(CLONE_ATTR)) return null;
@@ -148,10 +176,9 @@ function copyElement(original: Element, parent: CSSStyleDeclaration | null, taki
 
   for (const attribute of [...original.attributes]) {
     const key = attribute.name;
-    if (key.startsWith('on') || key === 'style' || key === 'class' || key.startsWith('data-')) continue;
-    if (/^\s*javascript:/i.test(attribute.value)) continue;
-    // Inside a drawing, what the shapes are is in their attributes.
-    if (svg ? true : KEPT.has(key) && tag === name) copy.setAttribute(key, attribute.value);
+    if (unsafe(attribute) || key === 'style' || key === 'class' || key.startsWith('data-')) continue;
+    // Inside a drawing, what the shapes are is in their attributes. An element that stands in for another takes none of its attributes.
+    if (svg || (KEPT.has(key) && tag === name)) copy.setAttribute(key, attribute.value);
   }
   if (canvas) {
     try {
@@ -172,6 +199,7 @@ function copyElement(original: Element, parent: CSSStyleDeclaration | null, taki
   // An element in the middle of a movement looks different at every moment: only what it is counts.
   const moving = typeof original.getAnimations === 'function' && original.getAnimations().length > 0;
   taking.mark.push(`<${name} ${original.getAttribute('class') ?? ''}>${moving ? '' : styles}`);
+  taking.moves.push(MOTION.map((property) => style.getPropertyValue(property)).join(' '));
 
   if (canvas || BOXED.has(name)) return copy;
   if (original instanceof HTMLTextAreaElement) {
@@ -215,7 +243,7 @@ export function takeLook(element: HTMLElement): Look | null {
   if (!box.width || !box.height) return null;
   // Counted before anything is read: a large part of a page is turned down at once.
   if (element.getElementsByTagName('*').length >= MAX_ELEMENTS * 2) return null;
-  const taking: Taking = { elements: 0, size: 0, mark: [] };
+  const taking: Taking = { elements: 0, size: 0, mark: [], moves: [], root: element, counters: null };
   let copy: Element | null;
   try {
     // The outermost element is written out in full: where the picture is shown, nothing is handed down to it.
@@ -229,23 +257,48 @@ export function takeLook(element: HTMLElement): Look | null {
   copy.setAttribute('style', `${copy.getAttribute('style') ?? ''}margin:0;position:relative;inset:auto;float:none;transform:none;translate:none;rotate:none;scale:none;`);
   const html = copy.outerHTML;
   if (html.length > MAX_HTML) return null;
-  return { html, width: Math.round(box.width * 100) / 100, height: Math.round(box.height * 100) / 100, mark: digest(taking.mark.join('')) };
-}
-
-/** Whether an element looks now as it did in a picture of it. */
-export function looksLike(element: HTMLElement, look: Look): boolean {
-  return takeLook(element)?.mark === look.mark;
+  return {
+    html,
+    width: Math.round(box.width * 100) / 100,
+    height: Math.round(box.height * 100) / 100,
+    mark: digest(taking.mark.join('')),
+    moves: digest(taking.moves.join('\n')),
+  };
 }
 
 /**
- * Draws a picture into an element of the editor. The picture came back from the
- * hub, so nothing in it is trusted to be what `takeLook` wrote: anything that
- * could run or load a page is taken out again.
+ * Whether an element looks now as it did in a picture of it (`like`), and, when it does, whether it moves otherwise
+ * than it did then (`moved`): its transitions or animations changed, which the picture does not show.
  */
-export function drawLook(into: HTMLElement, look: Look): void {
+export function compareLook(element: HTMLElement, look: Look): { like: boolean; moved: boolean } {
+  const now = takeLook(element);
+  const like = now?.mark === look.mark;
+  return { like, moved: like && look.moves !== undefined && now?.moves !== look.moves };
+}
+
+/**
+ * The colour a picture is laid on: that of the nearest element around it that paints one. The page
+ * around the element may have moved since the picture was taken, into the room it took then, and
+ * would show through a picture that has no ground of its own.
+ */
+export function groundOf(element: Element): string {
+  for (let at = element.parentElement; at; at = at.parentElement) {
+    const color = getComputedStyle(at).backgroundColor;
+    if (color && color !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(color)) return color;
+  }
+  return 'Canvas';
+}
+
+/**
+ * Builds the element that shows a picture, to be put where it is shown. Building it is the slow
+ * part, so it can be done ahead of the moment it is wanted. The picture came back from the hub,
+ * so nothing in it is trusted to be what `takeLook` wrote: anything that could run or load a page
+ * is taken out again.
+ */
+export function lookElement(look: Look): HTMLElement {
   const holder = document.createElement('div');
   // A picture, not a part of the page: nothing in it is read out or reached.
-  holder.setAttribute('data-lw-look', '');
+  holder.setAttribute(LOOK_ATTR, '');
   holder.setAttribute('aria-hidden', 'true');
   // Nothing of the editor's own styles reaches the picture, and nothing is handed down to it.
   holder.style.cssText = `all:initial;display:block;width:${look.width}px;height:${look.height}px;pointer-events:none;`;
@@ -256,10 +309,8 @@ export function drawLook(into: HTMLElement, look: Look): void {
       element.remove();
       continue;
     }
-    for (const attribute of [...element.attributes]) {
-      if (attribute.name.startsWith('on') || /^\s*javascript:/i.test(attribute.value)) element.removeAttribute(attribute.name);
-    }
+    for (const attribute of [...element.attributes]) if (unsafe(attribute)) element.removeAttribute(attribute.name);
   }
   root.append(...parsed.body.childNodes);
-  into.replaceChildren(holder);
+  return holder;
 }

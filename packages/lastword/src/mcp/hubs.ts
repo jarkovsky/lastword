@@ -1,9 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { type HubInfo, hubFile, hubUrl } from '../hub/ensure.js';
-import { projectId } from '../hub/id.js';
-import type { AgentWork, EditResult } from '../shared/protocol.js';
+import { type HubInfo, hubAnswers, hubUrl, readHubFile } from '../hub/ensure.js';
+import { type AgentWork, type EditResult, type Reported, TOKEN_HEADER } from '../shared/protocol.js';
 
 const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'target']);
 const MAX_DEPTH = 4;
@@ -14,7 +13,7 @@ const FOLDERS_TTL_MS = 30_000;
  * Folders that could be the root of a dev server: the starting folder, the
  * folders above it, and every folder below it that has a package.json.
  */
-export function candidateRoots(start: string): string[] {
+function candidateRoots(start: string): string[] {
   const found = new Set<string>([start]);
   for (let dir = dirname(start), steps = 0; steps < 6 && dir !== dirname(dir); dir = dirname(dir), steps++) found.add(dir);
 
@@ -61,7 +60,7 @@ export class HubLink {
   private async listen(): Promise<void> {
     try {
       const response = await fetch(`${this.base}/agent/events?agent=${this.agent}${this.wakes ? '&wakes=1' : ''}`, {
-        headers: { 'x-lastword-token': this.info.token },
+        headers: { [TOKEN_HEADER]: this.info.token },
         signal: this.stop.signal,
       });
       if (!response.ok || !response.body) throw new Error(`status ${response.status}`);
@@ -94,12 +93,12 @@ export class HubLink {
     this.changed();
   }
 
-  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async call<T>(method: string, path: string, body?: unknown, seconds = 10): Promise<T> {
     const response = await fetch(`${this.base}${path}${path.includes('?') ? '&' : '?'}agent=${this.agent}`, {
       method,
-      headers: { 'x-lastword-token': this.info.token, 'content-type': 'application/json' },
+      headers: { [TOKEN_HEADER]: this.info.token, 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(seconds * 1000),
     });
     if (!response.ok) throw new Error(`The dev server answered ${response.status}.`);
     return (await response.json()) as T;
@@ -118,8 +117,12 @@ export class HubLink {
     if (waiting && answer?.work) this.hasWork = true;
   }
 
-  report(results: EditResult[]): Promise<{ results: { id: string; status: string }[] }> {
-    return this.call('POST', '/agent/results', { results });
+  /**
+   * Reports what the agent did. For a version of a note, the dev server answers once the page has taken its
+   * picture, which it waits up to 20 seconds for.
+   */
+  report(results: EditResult[]): Promise<{ results: Reported[] }> {
+    return this.call('POST', '/agent/results', { results }, 30);
   }
 
   answerVariation(id: string, options: string[], failure?: string): Promise<unknown> {
@@ -144,6 +147,7 @@ export class Hubs {
   private folders: string[] = [];
   private foldersAt = 0;
   private listeners = new Set<() => void>();
+  private looking: Promise<HubLink[]> | null = null;
 
   constructor(
     readonly root: string,
@@ -154,8 +158,19 @@ export class Hubs {
     return [...this.links.values()].filter((link) => link.alive);
   }
 
-  /** Looks for dev servers that started or stopped since the last call. */
-  async discover(): Promise<HubLink[]> {
+  /**
+   * Looks for dev servers that started or stopped since the last call. A call that
+   * comes while a look is under way shares it: two looks at once would each open a
+   * link to a new hub, and the one replaced would keep its stream open.
+   */
+  discover(): Promise<HubLink[]> {
+    this.looking ??= this.look().finally(() => {
+      this.looking = null;
+    });
+    return this.looking;
+  }
+
+  private async look(): Promise<HubLink[]> {
     const now = Date.now();
     if (now - this.foldersAt > FOLDERS_TTL_MS) {
       this.folders = candidateRoots(this.root);
@@ -163,19 +178,12 @@ export class Hubs {
     }
     const seen = new Set<string>();
     for (const folder of this.folders) {
-      const file = hubFile(folder);
-      if (!existsSync(file)) continue;
-      let info: HubInfo;
-      try {
-        info = JSON.parse(readFileSync(file, 'utf8')) as HubInfo;
-      } catch {
-        continue;
-      }
+      const info = readHubFile(folder);
       if (!info?.port || !info.token || !info.root) continue;
       const key = `${info.root}\n${info.port}\n${info.token}`;
       seen.add(key);
       if (this.links.get(key)?.alive) continue;
-      if (!(await this.answers(info))) continue;
+      if (!(await hubAnswers(info, info.root))) continue;
       this.links.set(key, new HubLink(info, this.agent, () => this.signal(), this.wakes));
     }
     for (const [key, link] of this.links) {
@@ -184,16 +192,6 @@ export class Hubs {
       void link.close();
     }
     return this.all;
-  }
-
-  private async answers(info: HubInfo): Promise<boolean> {
-    try {
-      const response = await fetch(`${hubUrl(info)}/health`, { signal: AbortSignal.timeout(800) });
-      const body = (await response.json()) as { id?: string };
-      return body.id === projectId(info.root);
-    } catch {
-      return false;
-    }
   }
 
   /** Takes the waiting work of every hub that says it has some. */

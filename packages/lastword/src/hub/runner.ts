@@ -1,21 +1,14 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { describeEdit, describeVariation, threadSteps } from '../mcp/describe.js';
+import { noteOf, wordingsOf } from '../mcp/answers.js';
+import { describeEdit, describeSelfWrites, describeVariation, selfWriteSteps, threadSteps, versionSteps } from '../mcp/describe.js';
 import { runPrompt, wordingsPrompt } from '../mcp/guide.js';
-import { type Edit, type EditResult, type Made, PAGE_TAG, type VariationRequest } from '../shared/protocol.js';
-import type { Store } from './store.js';
-
-/**
- * The agent the dev server runs by itself. When the person sends edits and no
- * agent of their own is there to take them, the hub starts Claude Code without
- * a terminal, hands it the edits, and shows on the page what it is doing.
- *
- * What the hub writes into a source file by itself is in `direct.ts`, and is never
- * more than the words of one text. Everything else is changed here, by Claude Code, as
- * the person's own agent, with their sign-in and their settings. It is given the tools to read,
- * search and change files, and nothing that runs a command.
- */
+import { type Edit, type EditResult, type Made, type SelfWrite, type VariationRequest, aboutPage } from '../shared/protocol.js';
+import { clipPicture } from './clips.js';
+import { ownEnvironment } from './environment.js';
+import { type Call, Census, recordTurn } from './restore.js';
+import { OWN_AGENT, type Store } from './store.js';
 
 export interface RunnerOptions {
   /** The command that starts Claude Code. */
@@ -26,8 +19,6 @@ export interface RunnerOptions {
   effort?: string;
 }
 
-/** The name the hub's own agent takes work under. */
-const AGENT = 'own';
 /** Edits sent a moment apart go in one run, and an agent of the person's own gets the first go. */
 const SETTLE_MS = 400;
 const MAX_RUN_MS = 10 * 60_000;
@@ -65,22 +56,44 @@ interface Outcome {
   /** The last `result` line Claude Code printed. */
   result: Record<string, unknown> | null;
   errors: string;
-  /** Whether the agent got as far as answering or using a tool. */
+  /**
+   * Whether the conversation got under way: the agent said something, used a tool, or answered. An agent that has
+   * nothing to do may print its answer and nothing before it; a conversation that cannot be picked up prints no answer.
+   */
   began: boolean;
   missing: boolean;
+  /** What the run replaced in files, in order, as its tool calls say. */
+  made: Made[];
+  /** Every tool call that changes a file, in order, with whether it was carried out. */
+  calls: Call[];
 }
 
+/**
+ * The agent the dev server runs by itself. When the person sends edits and no
+ * agent of their own is there to take them, the hub starts Claude Code without
+ * a terminal, hands it the edits, and shows on the page what it is doing.
+ *
+ * What the hub writes into a source file by itself is in `direct.ts`, the words of one text, and in
+ * `restore.ts`, what this agent wrote for a note, put back or put in again exactly as it was. Everything
+ * else is changed here, by Claude Code, as the person's own agent, with their sign-in and their settings.
+ * It is given the tools to read, search and change files, and nothing that runs a command.
+ */
 export class Runner {
   private readonly command: string;
   private readonly settingsFile: string;
   private model: string;
   private effort: string;
   private child: ChildProcess | null = null;
+  /**
+   * Whether a run on edits is under way, from the moment it takes them until what it did is on record: the census
+   * before it and after it included. Only one is, so that no census is taken over another run's work.
+   */
+  private editing = false;
+  /** What Last Word changed in the code itself that was handed to a run which never began: told with the next one. */
+  private unsaid: SelfWrite[] = [];
   private wordings = new Set<ChildProcess>();
   private timer: NodeJS.Timeout | null = null;
   private session: { id: string; turns: number } | null = null;
-  /** What the run that is going has replaced in files so far. */
-  private madeNow: Made[] = [];
   private stopping = false;
   private closed = false;
   private readonly onChange = (): void => this.schedule();
@@ -110,7 +123,7 @@ export class Runner {
   private async look(): Promise<void> {
     const found = await new Promise<boolean>((done) => {
       try {
-        const child = spawn(this.command, ['--version'], { stdio: 'ignore' });
+        const child = spawn(this.command, ['--version'], { stdio: 'ignore', env: ownEnvironment() });
         child.once('error', () => done(false));
         child.once('exit', (code) => done(code === 0));
       } catch {
@@ -118,12 +131,13 @@ export class Runner {
       }
     });
     if (this.closed) return;
-    this.store.setOwn(
-      found
-        ? { available: true, reason: undefined }
-        : { available: false, reason: `Claude Code was not found: the command "${this.command}" did not start.` },
-    );
+    this.store.setOwn(found ? { available: true, reason: undefined } : { available: false, reason: this.notFound() });
     this.schedule();
+  }
+
+  /** Why the agent cannot run, said to the person when its command does not start. */
+  private notFound(): string {
+    return `Claude Code was not found: the command "${this.command}" did not start.`;
   }
 
   /** Changes the model, how hard it thinks, or both. They hold from the next run on. */
@@ -143,11 +157,14 @@ export class Runner {
     return [...(this.model ? ['--model', this.model] : []), ...(this.effort ? ['--effort', this.effort] : [])];
   }
 
-  /** Stops the run that is going. What it had in hand waits on the page again, unsent. */
+  /**
+   * Stops the run that is going, or keeps it from starting. What it had in hand waits on the page again, unsent, but
+   * for a note it had changed the code for: that stands answered, with what the code holds (`Store.recallTaken`).
+   */
   stop(): void {
-    if (!this.child) return;
+    if (!this.editing) return;
     this.stopping = true;
-    this.child.kill('SIGTERM');
+    this.child?.kill('SIGTERM');
   }
 
   close(): void {
@@ -165,7 +182,7 @@ export class Runner {
   private schedule(): void {
     if (this.timer || !this.ready()) return;
     const waiting = this.store.waitingWork();
-    const edits = waiting.edits > 0 && !this.child;
+    const edits = waiting.edits > 0 && !this.editing;
     const wordings = waiting.variations > 0 && this.wordings.size < MAX_WORDINGS_AT_ONCE;
     if (!edits && !wordings) return;
     this.timer = setTimeout(() => {
@@ -178,12 +195,12 @@ export class Runner {
     // An agent of the person's own that is listening, or is woken by a send, comes first.
     if (!this.ready() || this.store.externalTakes()) return;
     // Only what nobody has in hand yet: what this agent took before, it is still running.
-    if (!this.child) {
-      const { edits } = this.store.takeWork(AGENT, 'edits', Infinity, false);
-      if (edits.length) void this.runEdits(edits);
+    if (!this.editing) {
+      const { edits, lastWord } = this.store.takeWork(OWN_AGENT, 'edits', Infinity, false);
+      if (edits.length) void this.runEdits(edits, lastWord);
     }
     while (this.wordings.size < MAX_WORDINGS_AT_ONCE) {
-      const [request] = this.store.takeWork(AGENT, 'variations', 1, false).variations;
+      const [request] = this.store.takeWork(OWN_AGENT, 'variations', 1, false).variations;
       if (!request) break;
       void this.runWording(request);
     }
@@ -191,52 +208,95 @@ export class Runner {
 
   // ---- Edits ----
 
-  private async runEdits(edits: Edit[]): Promise<void> {
+  /** `since` is what the dev server changed in the code itself since this agent's last turn. */
+  private async runEdits(taken: Edit[], since: SelfWrite[] = []): Promise<void> {
+    const lastWord = [...this.unsaid, ...since];
+    this.unsaid = [];
     const store = this.store;
-    const count = edits.length;
+    this.editing = true;
     store.setOwn({ running: true });
-    store.log('start', `Started on ${count} ${count === 1 ? 'change' : 'changes'}.`);
+    store.log('start', startLine(taken));
     const started = Date.now();
-    const described = edits.map((edit) => describeEdit(edit, this.root, this.root, store.madeFor(edit.id)));
-    const work = JSON.stringify({ edits: described }, null, 1);
-    const steps = threadSteps(described);
-    this.madeNow = [];
 
+    // What the files hold before the agent touches them, for a note: what it writes is kept whole, so that
+    // the hub can put it back itself (`restore.ts`). Read a few files at a time, so that the hub answers the
+    // page meanwhile; Claude Code starts once it is done.
+    const census = taken.some((edit) => edit.kind === 'note' && !aboutPage(edit)) ? await Census.gather(this.root) : null;
+    // Meanwhile the hub may have begun to close, the person may have stopped the agent, or taken an edit back.
+    if (this.closed) return;
+    const edits = taken.filter((edit) => store.holds(OWN_AGENT, edit.id));
+    if (this.stopping || !edits.length) {
+      this.stopping = false;
+      this.editing = false;
+      // Nothing was run, so nothing was changed: what a turn of versions may have built, it did not.
+      if (census && edits.length) store.addWrote(edits.map((edit) => edit.id), recordTurn(census, [], this.root));
+      // The agent was not told what Last Word changed itself: it is told with its next run.
+      this.unsaid = lastWord;
+      const { back } = store.recallTaken(OWN_AGENT);
+      store.log('stopped', edits.length ? (back ? 'Stopped before it began. What it had is waiting on the page again.' : 'Stopped before it began.') : 'What it had was taken back before it began.');
+      store.setOwn({ running: false });
+      this.schedule();
+      return;
+    }
+
+    const described = edits.map((edit) => describeEdit(edit, this.root, this.root, store.madeFor(edit.id)));
+    const changed = describeSelfWrites(lastWord, this.root, this.root);
+    const work = JSON.stringify({ ...(changed.length ? { lastWordChanged: changed } : {}), edits: described }, null, 1);
+    const steps = [...selfWriteSteps(changed), ...threadSteps(described), ...versionSteps(described)];
     const session = this.session && this.session.turns < MAX_TURNS ? this.session : null;
     let outcome = await this.claude(runPrompt(work, !!session, steps), session?.id);
+    const calls = [...outcome.calls];
     if (session && !outcome.began && !this.stopping && !outcome.missing) {
       // The conversation could not be picked up again, as when its file was cleared away. Start a new one.
       this.session = null;
       outcome = await this.claude(runPrompt(work, false, steps));
+      calls.push(...outcome.calls);
     }
 
     this.child = null;
+    // A run that printed its end told everything it did; one that was cut off may not have, and the files are
+    // looked at again, as the census was taken.
+    const ended = outcome.result !== null;
+    const after = census && !ended ? await Census.gather(this.root) : undefined;
+    this.editing = false;
+    const record = census ? recordTurn(census, calls, this.root, ended, after) : null;
+    if (record) store.addWrote(edits.map((edit) => edit.id), record);
     // What was replaced for a note is kept with it, however the run ended: the code holds it either way.
-    // A run tells nothing about which of several edits a replacement was for, so each note is told that.
-    const notes = edits.filter((edit) => edit.kind === 'note' && edit.target.tag !== PAGE_TAG).map((edit) => edit.id);
-    store.addMade(notes, edits.length > 1 ? this.madeNow.map((one) => ({ ...one, shared: true })) : this.madeNow);
-    this.madeNow = [];
+    // The store keeps it for notes only. A run tells nothing about which of several edits a replacement
+    // was for, so each note is told that.
+    const made = outcome.made;
+    store.addMade(
+      edits.map((edit) => edit.id),
+      edits.length > 1 ? made.map((one) => ({ ...one, shared: true })) : made,
+    );
+    // The hub is closing, and stopped the run: what it had is offered again when the hub starts again.
+    if (this.closed) return;
     const stopped = this.stopping;
     this.stopping = false;
     const seconds = Math.max(1, Math.round((Date.now() - started) / 1000));
 
     if (outcome.missing) {
-      store.giveBack(AGENT);
-      store.setOwn({ running: false, available: false, reason: `Claude Code was not found: the command "${this.command}" did not start.` });
+      store.giveBack(OWN_AGENT);
+      store.setOwn({ running: false, available: false, reason: this.notFound() });
       return;
     }
     const answer = outcome.result?.structured_output as { results?: unknown; reply?: unknown } | undefined;
     const given = Array.isArray(answer?.results) ? (answer.results as Record<string, unknown>[]) : null;
 
     if (stopped && !given) {
-      const back = store.recallTaken(AGENT);
-      store.log('stopped', back ? 'Stopped. What it had not finished is waiting on the page again.' : 'Stopped.');
+      // What the code holds of the run: the files of a whole record, or else every file a write was made to or begun on.
+      const wrote =
+        record && record.incomplete === undefined
+          ? record.files.map((one) => one.file)
+          : [...new Set([...made.map((one) => one.file), ...calls.filter((call) => call.done !== false && typeof call.input.file_path === 'string').map((call) => this.shown(String(call.input.file_path)))])];
+      const { back, kept } = store.recallTaken(OWN_AGENT, wrote);
+      const lines = [...(kept ? ['What it had changed is in the code, to resolve or reject.'] : []), ...(back ? ['What it had not finished is waiting on the page again.'] : [])];
+      store.log('stopped', ['Stopped.', ...lines].join(' '));
     } else if (given && outcome.result?.is_error !== true) {
       const results: EditResult[] = edits.map((edit) => {
         const said = given.find((item) => item?.id === edit.id);
         if (!said) return { id: edit.id, status: 'failed', note: 'The agent did not say what it did with this.' };
-        const note = typeof said.note === 'string' && said.note.trim() ? said.note.trim().slice(0, 600) : undefined;
-        return { id: edit.id, status: said.status === 'failed' ? 'failed' : 'applied', note };
+        return { id: edit.id, status: said.status === 'failed' ? 'failed' : 'applied', note: noteOf(said.note) };
       });
       store.report(results, true);
       if (typeof answer?.reply === 'string') store.log('say', answer.reply);
@@ -267,10 +327,10 @@ export class Runner {
       ...(resume ? ['--resume', resume] : []),
     ];
     return new Promise((done) => {
-      const outcome: Outcome = { code: null, result: null, errors: '', began: false, missing: false };
+      const outcome: Outcome = { code: null, result: null, errors: '', began: false, missing: false, made: [], calls: [] };
       let child: ChildProcess;
       try {
-        child = spawn(this.command, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'] });
+        child = spawn(this.command, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'], env: ownEnvironment() });
       } catch {
         done({ ...outcome, missing: true });
         return;
@@ -280,8 +340,8 @@ export class Runner {
         outcome.errors += '\nIt took too long and was stopped.';
         child.kill('SIGTERM');
       }, MAX_RUN_MS);
-      /** The tool calls that change a file, by id, with what each replaces, so their results can be told apart. */
-      const changing = new Map<string, Made[]>();
+      /** The tool calls that change a file, by id, so that their results can be told apart. */
+      const called = new Map<string, Call>();
       let buffer = '';
 
       const read = (line: string): void => {
@@ -301,18 +361,26 @@ export class Runner {
             const step = this.stepOf(String(part.name), (part.input ?? {}) as Record<string, unknown>);
             if (step) this.store.log('step', step);
             if (/^(Edit|Write|MultiEdit)$/.test(String(part.name)) && typeof part.id === 'string') {
-              changing.set(part.id, this.madeBy(String(part.name), (part.input ?? {}) as Record<string, unknown>));
+              const call: Call = { tool: String(part.name), input: (part.input ?? {}) as Record<string, unknown> };
+              called.set(part.id, call);
+              outcome.calls.push(call);
             }
           }
         } else if (event.type === 'user') {
           // A file was changed: an edit whose words are now in the code has landed, before the run is over.
-          const done = contentOf(event).filter(
-            (part) => part.type === 'tool_result' && changing.has(String(part.tool_use_id)) && part.is_error !== true,
-          );
-          for (const part of done) this.madeNow.push(...(changing.get(String(part.tool_use_id)) ?? []));
-          if (done.length) this.store.confirmTaken(AGENT);
+          let changed = false;
+          for (const part of contentOf(event)) {
+            const call = part.type === 'tool_result' ? called.get(String(part.tool_use_id)) : undefined;
+            if (!call) continue;
+            call.done = part.is_error !== true;
+            if (!call.done) continue;
+            outcome.made.push(...this.madeBy(call.tool, call.input));
+            changed = true;
+          }
+          if (changed) this.store.confirmTaken(OWN_AGENT);
         } else if (event.type === 'result') {
           outcome.result = event;
+          if (event.is_error !== true) outcome.began = true;
         }
       };
 
@@ -360,8 +428,11 @@ export class Runner {
   private stepOf(tool: string, input: Record<string, unknown>): string {
     const file = typeof input.file_path === 'string' ? this.shown(input.file_path) : '';
     switch (tool) {
-      case 'Read':
-        return file ? `Reading ${file}` : '';
+      case 'Read': {
+        // A picture of a clip the person recorded is named for what it is, not by the hub's folder.
+        const picture = clipPicture(file);
+        return picture ? `Looking at picture ${picture.number} of the clip` : file ? `Reading ${file}` : '';
+      }
       case 'Edit':
       case 'MultiEdit':
         return file ? `Changing ${file}` : '';
@@ -399,7 +470,7 @@ export class Runner {
     const answer = await new Promise<{ options: string[]; failure?: string }>((done) => {
       let child: ChildProcess;
       try {
-        child = spawn(this.command, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'] });
+        child = spawn(this.command, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'], env: ownEnvironment() });
       } catch {
         done({ options: [], failure: 'Claude Code could not be started.' });
         return;
@@ -425,12 +496,10 @@ export class Runner {
           // Not an answer.
         }
         const structured = result?.structured_output as { options?: unknown; failed?: unknown } | undefined;
-        const options = Array.isArray(structured?.options)
-          ? structured.options.filter((option): option is string => typeof option === 'string' && !!option.trim()).map((option) => option.trim())
-          : [];
+        const options = wordingsOf(structured?.options);
         if (options.length && result?.is_error !== true) return done({ options: options.slice(0, Math.max(1, request.count)) });
         const said = typeof structured?.failed === 'string' && structured.failed.trim() ? structured.failed.trim() : '';
-        done({ options: [], failure: said || failureOf({ code, result, errors, began: true, missing: false }) });
+        done({ options: [], failure: said || failureOf({ code, result, errors }) });
       });
       child.stdin?.on('error', () => undefined);
       child.stdin?.end(wordingsPrompt(described));
@@ -442,13 +511,28 @@ export class Runner {
   }
 }
 
+/** What a run starts on, for the person to follow. A turn of a note's versions says which. */
+function startLine(edits: Edit[]): string {
+  const versions = edits.length === 1 ? edits[0].versions : undefined;
+  if (versions?.turn === 'build') return `Building version ${versions.list.length + 1} of ${versions.count}.`;
+  if (versions?.turn === 'back') return 'Putting the code back as it was before the note.';
+  // A message about the page is not a change, and is not counted as one.
+  const messages = edits.filter(aboutPage).length;
+  const changes = edits.length - messages;
+  const what = [
+    changes ? `${changes} ${changes === 1 ? 'change' : 'changes'}` : '',
+    messages ? (messages === 1 ? 'your message' : `${messages} messages`) : '',
+  ].filter(Boolean);
+  return `Started on ${what.join(' and ')}.`;
+}
+
 function contentOf(event: Record<string, unknown>): Record<string, unknown>[] {
   const content = (event.message as { content?: unknown } | undefined)?.content;
   return Array.isArray(content) ? (content as Record<string, unknown>[]) : [];
 }
 
 /** Why a run did not end with an answer, in a sentence. */
-function failureOf(outcome: Outcome): string {
+function failureOf(outcome: Pick<Outcome, 'code' | 'result' | 'errors'>): string {
   const said = typeof outcome.result?.result === 'string' ? outcome.result.result.trim() : '';
   const errors = outcome.errors.trim().split('\n').filter(Boolean).slice(-2).join(' ');
   const reason = said || errors || (outcome.code === null ? 'it was stopped' : `it ended with code ${outcome.code}`);

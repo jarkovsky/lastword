@@ -1,5 +1,6 @@
 /** DOM helpers for the in-page editor. Nothing here touches the hub. */
 
+/** Where in source an element was written, as `file:line:column`. The Vite plugin or the Next.js loader puts it there. */
 export const STAMP_ATTR = 'data-lw';
 /** Marks a copy of a block that the editor made. The page's framework does not know about it. */
 export const CLONE_ATTR = 'data-lw-clone';
@@ -12,22 +13,39 @@ export const HIDDEN_ATTR = 'data-lw-hidden';
 export const VEILED_ATTR = 'data-lw-veiled';
 /** Wraps data inside a copy so it cannot be typed into. */
 export const LOCKED_ATTR = 'data-lw-locked';
+/** Marks words in a copy that are hidden from the eye, so they cannot be typed into either (`unseen.ts`). */
+export const UNSEEN_ATTR = 'data-lw-unseen';
+/** The editor's own element. It stays last in its parent, so that what it draws can be attached to the page (`pins.ts`). */
 export const HOST_TAG = 'last-word-root';
 /** A piece of the editor's interface that is attached to an element of the page. It sits inside the host. */
 export const PIN_TAG = 'last-word-pin';
 /** Names an element of the page so that a pin can be attached to it. */
 export const PIN_ATTR = 'data-lw-pin';
+/** Set on the editor's element while "Hold to see before" is held: what it drew on the page steps back. */
+export const PEEK_ATTR = 'data-lw-peek';
+/** Marks a pin that stays in sight meanwhile: the card that is held, and the picture it shows. */
+export const STAYS_ATTR = 'data-lw-stays';
+/** Set on the editor's element while the page under it is dark: all it draws takes the dark tone (`tone.ts`). */
+export const DARK_ATTR = 'data-lw-dark';
 /** How data is marked in the markup handed to an agent. */
 export const DATA_TAG = 'lw-data';
+/** Set on the page's root element while a mode is on, to say which pointer the page shows. */
+export const MODE_ATTR = 'data-lw-mode';
+/** Marks the style sheet the editor adds to the page. */
+export const STYLE_ATTR = 'data-lw-style';
+/** Marks the element that shows a picture of how an element looked (`look.ts`). */
+export const LOOK_ATTR = 'data-lw-look';
 
 const SKIPPED_TAGS = new Set([
   'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION', 'IFRAME', 'CANVAS', 'VIDEO', 'AUDIO',
 ]);
 
-function isSkipped(element: Element): boolean {
+/** Elements whose contents are not words of the page: code, form fields, media and drawings. */
+export function isSkipped(element: Element): boolean {
   return SKIPPED_TAGS.has(element.tagName) || element.localName === 'svg';
 }
 
+/** A text with every run of white space, no-break spaces included, made one space, and none at either end. */
 export function normalize(text: string): string {
   return text.replace(/[\s\u00a0]+/g, ' ').trim();
 }
@@ -46,17 +64,89 @@ export function cloneOf(node: Node | null): HTMLElement | null {
   return element?.closest<HTMLElement>(`[${CLONE_ATTR}]`) ?? null;
 }
 
+/** Whether a change of the page is the page's own: not of the editor, its copies, or an attribute it sets. */
+export function pagesOwn(record: MutationRecord): boolean {
+  if (inUi(record.target) || cloneOf(record.target)) return false;
+  if (record.type === 'attributes') return !record.attributeName?.startsWith('data-lw');
+  // The editor's own element being put in place is not a change of the page.
+  return !(record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].every((node) => inUi(node)));
+}
+
 interface Fiber {
   return: Fiber | null;
+  child: Fiber | null;
+  sibling: Fiber | null;
+  alternate: Fiber | null;
+  stateNode: unknown;
   memoizedProps: Record<string, unknown> | null;
   _debugInfo?: { props?: Record<string, unknown> }[] | null;
 }
 
-function fiberOf(element: Element): Fiber | null {
-  for (const key of Object.keys(element)) {
-    if (key.startsWith('__reactFiber$')) return (element as unknown as Record<string, Fiber>)[key];
+/** What React keeps on a node under a key of its own, which starts with `prefix`. */
+function reactKey<T>(node: object, prefix: string): T | null {
+  for (const key of Object.keys(node)) {
+    if (key.startsWith(prefix)) return (node as Record<string, T>)[key] ?? null;
   }
   return null;
+}
+
+function fiberOf(element: Element): Fiber | null {
+  return reactKey<Fiber>(element, '__reactFiber$');
+}
+
+interface FiberRoot {
+  current?: Fiber;
+}
+
+/**
+ * The elements of one React root, each with the fiber that is on the page now, and the root and tree they were read
+ * from. They stand until the end of the task they were read in, while the root still points to that tree
+ * (`currentFiber`).
+ */
+let drawn: { root: FiberRoot; tree: Fiber; fibers: Map<Element, Fiber> } | null = null;
+
+/**
+ * The fiber of an element that holds what is on the page now. React keeps two fibers for each element
+ * and renders into them by turns: one is on the page, the other holds the render before, and keeps it
+ * until the next. An element points to the fiber it was made with, which may be either. The old one has
+ * the old props, and leads up to the old render of each element around it: after a hot reload has moved
+ * lines, the places in the code that were. The props React keeps on the element do not tell them apart,
+ * since both fibers may hold the very same ones. Which is on the page is known from the root, which points
+ * to its tree as it is now. From there up, each fiber leads to one with the props on the page: React points
+ * a fiber up again whenever it renders into it, and renders into it whenever the props above it change.
+ *
+ * The tree is read once in a task and kept to the end of it, unless the root points to another tree before
+ * then. React puts a render on the page between one task and the next, and changes nothing in the tree on the
+ * page until it does: it renders into the other fibers. Looking that up needs no search for the root, which
+ * would take longer than the lookup itself for each of the thousands of elements a page asks about in one go.
+ * It is not kept for a later task: the root has two fibers too and points to them by turns, so two renders
+ * later it points to the very fiber it did, while the elements a render left alone are on the fibers of the
+ * render between.
+ */
+function currentFiber(element: Element): Fiber | null {
+  const fiber = fiberOf(element);
+  // A fiber that was never rendered into again has no other one.
+  if (!fiber?.alternate) return fiber;
+  if (drawn && drawn.root.current === drawn.tree) {
+    const known = drawn.fibers.get(element);
+    if (known) return known;
+  }
+  let container: Fiber | null = null;
+  for (let node: Node | null = element; node && !container; node = node.parentNode) container = reactKey<Fiber>(node, '__reactContainer$');
+  const root = container?.stateNode as FiberRoot | null | undefined;
+  const current = root?.current;
+  if (!root || !current) return fiber;
+  if (drawn?.root !== root || drawn.tree !== current) {
+    const fibers = new Map<Element, Fiber>();
+    const stack = [current];
+    for (let next = stack.pop(); next; next = stack.pop()) {
+      if (next.stateNode instanceof Element) fibers.set(next.stateNode, next);
+      for (let child = next.child; child; child = child.sibling) stack.push(child);
+    }
+    if (!drawn) queueMicrotask(() => (drawn = null));
+    drawn = { root, tree: current, fibers };
+  }
+  return drawn.fibers.get(element) ?? fiber;
 }
 
 /** Whether React has taken charge of an element. Before that, changing its text breaks hydration. */
@@ -74,7 +164,7 @@ export function chainOf(element: Element): string[] {
   const push = (value: unknown): void => {
     if (typeof value === 'string' && value && !chain.includes(value)) chain.push(value);
   };
-  let fiber = fiberOf(element);
+  let fiber = currentFiber(element);
   if (fiber) {
     for (let depth = 0; fiber && depth < 80; depth++, fiber = fiber.return) {
       push(fiber.memoizedProps?.[STAMP_ATTR]);
@@ -114,6 +204,7 @@ export function textNodesIn(root: Node): Text[] {
   return nodes;
 }
 
+/** The text nodes with visible words that are children of an element itself, not of an element inside it. */
 export function directTextNodes(element: Element): Text[] {
   const nodes: Text[] = [];
   for (const child of element.childNodes) {
@@ -171,31 +262,59 @@ export function textAt(x: number, y: number): { node: Text; offset: number } | n
   return inside ? { node: node as Text, offset } : null;
 }
 
-/** Words that help a reader place an element: the closest heading above it. */
 const HEADINGS = 'h1,h2,h3,h4,h5,h6';
+/** What HTML counts as a section: the headings in one head what is in it, and nothing outside it. */
+const SECTIONS = 'section,article,aside,nav';
+/** A heading's rank: 1 for `h1`, which outranks every other. */
 const levelOf = (heading: Element): number => Number(heading.localName[1]);
+/**
+ * The headings of the page inside an element, in order, but for those of a section inside it, which head that
+ * section alone. No copy of the page's, and none of the editor's own.
+ */
+const headingsIn = (element: Element): Element[] =>
+  [...element.querySelectorAll(HEADINGS)].filter((heading) => {
+    const section = heading.parentElement?.closest(SECTIONS);
+    return !cloneOf(heading) && !inUi(heading) && (!section || section === element || !element.contains(section));
+  });
+
+/** An element's own heading: the first heading in it, when it outranks every other in it. A list of cards with a title each has none. */
+function ownHeading(element: Element): Element | null {
+  const [first, ...rest] = headingsIn(element);
+  return first && rest.every((other) => levelOf(other) > levelOf(first)) ? first : null;
+}
 
 /**
- * The heading an element sits under: the nearest one before it that outranks
- * every heading inside it. A card with its own h3 is placed by the section's h2,
- * not by the h3 of the card before it. `read` gives a heading's words.
+ * The heading near an element, which helps a reader place it. It is the element's own heading, such as a
+ * section's; or else the nearest heading before it, within its section, that outranks every heading inside it: a
+ * list of cards with an h3 each is placed by the h2 of its section, not by the h3 of a card before it. A heading in
+ * another section heads that section alone, and a section whose own heading comes after the element still heads
+ * it. `read` gives a heading's words.
  */
-export function contextFor(element: Element, read: (heading: Element) => string = (heading) => heading.textContent ?? ''): string {
-  const inside = [...(element.matches(HEADINGS) ? [element] : []), ...element.querySelectorAll(HEADINGS)];
+export function contextFor(element: Element, read: (heading: Element) => string): string {
+  const words = (heading: Element): string => normalize(read(heading)).slice(0, 120);
+  const own = ownHeading(element);
+  if (own) return words(own);
+  const inside = [...(element.matches(HEADINGS) ? [element] : []), ...headingsIn(element)];
   const limit = Math.min(7, ...inside.map(levelOf));
-  const fits = (heading: Element): boolean => levelOf(heading) < limit && !heading.closest(`[${CLONE_ATTR}]`) && !inUi(heading);
+  const fits = (heading: Element | null): heading is Element => !!heading && levelOf(heading) < limit;
   for (let current: Element | null = element; current && current !== document.body; current = current.parentElement) {
+    // Every heading before the element in this section was looked at: the section's own may come after it.
+    if (current !== element && current.matches(SECTIONS)) {
+      const heading = ownHeading(current);
+      if (fits(heading)) return words(heading);
+    }
     for (let sibling = current.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
-      const candidates = [...sibling.querySelectorAll(HEADINGS)].reverse();
-      if (sibling.matches(HEADINGS)) candidates.push(sibling);
-      const heading = candidates.find(fits);
-      if (heading) return normalize(read(heading)).slice(0, 120);
+      if (sibling.matches(SECTIONS)) continue;
+      const candidates = headingsIn(sibling);
+      if (sibling.matches(HEADINGS) && !cloneOf(sibling) && !inUi(sibling)) candidates.push(sibling);
+      const heading = candidates.reverse().find(fits);
+      if (heading) return words(heading);
     }
   }
   return '';
 }
 
-export type RunItem = Text | HTMLElement;
+type RunItem = Text | HTMLElement;
 
 export interface Layout {
   /** The block's elements in order, with `#` for each run of visible text. Words are left out. */
@@ -209,13 +328,14 @@ export interface Layout {
 /** Reads the structure of a block: which elements it has and where its text runs are. */
 export function layoutOf(root: Element): Layout {
   const runs: RunItem[][] = [];
-  const tokens: (string | RunItem[])[] = [];
+  /** Markup as it comes, with the number of each run of text where it stands. */
+  const tokens: (string | number)[] = [];
   let current: RunItem[] | null = null;
   const add = (item: RunItem): void => {
     if (!current) {
       current = [];
+      tokens.push(runs.length);
       runs.push(current);
-      tokens.push(current);
     }
     current.push(item);
   };
@@ -245,14 +365,12 @@ export function layoutOf(root: Element): Layout {
   const textOf = (run: RunItem[]): string =>
     run.map((item) => (item instanceof Text ? item.data : (item.textContent ?? ''))).join('');
   const visible = runs.map((run) => normalize(textOf(run)) !== '');
-  const shape = tokens
-    .map((token) => (typeof token === 'string' ? token : visible[runs.indexOf(token)] ? '#' : ''))
-    .join('');
+  const shape = tokens.map((token) => (typeof token === 'string' ? token : visible[token] ? '#' : '')).join('');
   return { shape, runs, visible };
 }
 
 /** A copy of a block for the person to type into, without anything the editor added to the original. */
-export function copyOf(block: HTMLElement, mark = ''): HTMLElement {
+export function copyOf(block: HTMLElement): HTMLElement {
   const copy = block.cloneNode(true) as HTMLElement;
   for (const nested of [...copy.querySelectorAll(`[${CLONE_ATTR}]`)]) nested.remove();
   for (const hidden of [...copy.querySelectorAll(`[${HIDDEN_ATTR}]`)]) hidden.removeAttribute(HIDDEN_ATTR);
@@ -261,7 +379,7 @@ export function copyOf(block: HTMLElement, mark = ''): HTMLElement {
   copy.removeAttribute('id');
   copy.removeAttribute(PIN_ATTR);
   copy.removeAttribute(HIDDEN_ATTR);
-  copy.setAttribute(CLONE_ATTR, mark);
+  copy.setAttribute(CLONE_ATTR, '');
   return copy;
 }
 
@@ -313,7 +431,7 @@ export function escapeAttribute(value: string): string {
 /** Every element on the page that carries a given stamp, leaving out the editor's own copies. */
 export function elementsWithStamp(stamp: string): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>(`[${STAMP_ATTR}="${escapeAttribute(stamp)}"]`)].filter(
-    (element) => !element.closest(`[${CLONE_ATTR}]`),
+    (element) => !cloneOf(element),
   );
 }
 
@@ -334,7 +452,7 @@ export function caretOffsetIn(root: Element): number | null {
   return before.toString().length;
 }
 
-/** Puts the caret a number of characters into a block, never inside locked data. */
+/** Puts the caret a number of characters into a block, never inside locked data or words hidden from the eye. */
 export function placeCaret(root: Element, offset: number): void {
   const selection = document.getSelection();
   if (!selection) return;
@@ -342,21 +460,21 @@ export function placeCaret(root: Element, offset: number): void {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let remaining = offset;
   let last: Text | null = null;
+  let placed = false;
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
     last = node;
     if (remaining <= node.data.length) {
-      const lock = node.parentElement?.closest(`[${LOCKED_ATTR}]`);
+      const lock = node.parentElement?.closest(`[${LOCKED_ATTR}], [${UNSEEN_ATTR}]`);
       if (lock && root.contains(lock)) range.setStartAfter(lock);
       else range.setStart(node, remaining);
-      range.collapse(true);
-      selection.removeAllRanges();
-      selection.addRange(range);
-      return;
+      placed = true;
+      break;
     }
     remaining -= node.data.length;
   }
-  if (last) range.setStart(last, last.data.length);
-  else range.selectNodeContents(root);
+  // Past the end: after the last text, or at the start of a block with none.
+  if (!placed && last) range.setStart(last, last.data.length);
+  else if (!placed) range.selectNodeContents(root);
   range.collapse(true);
   selection.removeAllRanges();
   selection.addRange(range);
@@ -394,13 +512,6 @@ export function wordsOf(
   return text;
 }
 
-/** The words inside a piece of markup. */
-export function textOfHtml(html: string): string {
-  const template = document.createElement('template');
-  template.innerHTML = html;
-  return normalize(wordsOf(template.content));
-}
-
 /** Where something sits on screen, hugging its words where it has any. */
 export function rectOf(anchor: HTMLElement | Text): DOMRect | null {
   if (!anchor.isConnected) return null;
@@ -409,4 +520,21 @@ export function rectOf(anchor: HTMLElement | Text): DOMRect | null {
   const rect = range.getBoundingClientRect();
   if (rect.width || rect.height) return rect;
   return anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : null;
+}
+
+/**
+ * Keeps a choice in this browser, across reloads, or with `tab` for as long as the tab is open.
+ * Storage can be blocked: the choice is then not remembered, and nothing else is lost.
+ */
+export function remember(key: string, value: string, tab = false): void {
+  try {
+    (tab ? sessionStorage : localStorage).setItem(key, value);
+  } catch {
+    // Not remembered across reloads.
+  }
+}
+
+/** Whether an element fills its line, so that what is beside it is not the rest of its sentence. */
+export function fillsLine(element: Element): boolean {
+  return !getComputedStyle(element).display.startsWith('inline');
 }
