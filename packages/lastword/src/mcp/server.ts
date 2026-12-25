@@ -114,10 +114,13 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
         await hubs.discover();
         // Saying "waiting" also asks each dev server whether it has anything.
         await hubs.setWaiting(true);
+        if (signal.aborted) break;
         enqueue(await hubs.take());
+        // Nobody reads the answer of a cancelled call: what it took is for the next one.
+        if (signal.aborted) break;
         if (queue.length) return nextBatch();
         const left = deadline - Date.now();
-        if (left <= 0 || signal.aborted) break;
+        if (left <= 0) break;
         if (Date.now() - lastProgress > 15_000) {
           lastProgress = Date.now();
           progress(Math.round((lastProgress - started) / 1000));

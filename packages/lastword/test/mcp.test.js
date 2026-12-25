@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -11,8 +12,9 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ErrorCode, ListResourcesResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { projectId } from '../dist/hub/id.js';
 import { startHub } from '../dist/hub/server.js';
-import { FILM, clipOf } from './support.js';
+import { FILM, clipOf, writeFiles } from './support.js';
 import { CHANNEL_INSTRUCTIONS, CHANNEL_MESSAGE, DATA_NOTICE, INSTRUCTIONS } from '../dist/mcp/guide.js';
 import { describeSelfWrites, workMessage } from '../dist/mcp/describe.js';
 import { Hubs } from '../dist/mcp/hubs.js';
@@ -60,7 +62,7 @@ const reportEdits = async (results, agent = client) => textOf(await agent.callTo
 
 async function connect(...more) {
   const next = new Client({ name: 'test-agent', version: '0.0.0' });
-  await next.connect(new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp', '--root', root, ...more], stderr: 'inherit' }));
+  await next.connect(new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp', ...more, '--root', root], stderr: 'inherit' }));
   return next;
 }
 
@@ -421,6 +423,44 @@ test('a wait the agent cancels stops at once, and the bridge goes on answering',
   await soon(async () => !(await hubState()).agent.waiting, 60, 50);
   assert.equal((await hubState()).agent.waiting, false);
   assert.match(await waitForEdits(0), /Nothing is waiting/);
+});
+
+test('what a cancelled wait had already taken is handed to the next one, with what the dev server changed itself', async () => {
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'lw-mcp-cancel-')));
+  const taking = Promise.withResolvers();
+  const cancelled = Promise.withResolvers();
+  let left = { lastWord: [{ file: 'src/App.tsx', did: 'put back as it was', note: 'Quieter' }], edits: [edit('taken', 'Old words', 'New words')], variations: [], again: [] };
+  // A hub that is slow to hand its work over, so that the agent can cancel just then.
+  const slow = createServer(async (request, response) => {
+    const say = (body) => response.end(JSON.stringify(body));
+    if (request.url === '/health') say({ id: projectId(project) });
+    else if (request.url.startsWith('/agent/events')) response.write(`data: ${JSON.stringify({ work: true })}\n\n`);
+    else if (request.url.startsWith('/agent/work')) {
+      taking.resolve();
+      await cancelled.promise;
+      say(left);
+      left = { edits: [], variations: [], again: [] };
+    } else say({ work: false });
+  });
+  await new Promise((ready) => slow.listen(0, '127.0.0.1', ready));
+  writeFiles(project, { '.lastword/hub.json': { port: slow.address().port, token: 't', pid: process.pid, root: project } });
+  const agent = await connect('--root', project);
+  try {
+    const wait = new AbortController();
+    const first = agent.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 20 } }, undefined, { signal: wait.signal });
+    await taking.promise;
+    wait.abort();
+    await assert.rejects(first);
+    await agent.ping();
+    cancelled.resolve();
+    const second = await waitForEdits(5, agent);
+    assert.match(second, /"id": ?"taken"/);
+    assert.match(second, /"lastWordChanged"/);
+  } finally {
+    await agent.close();
+    slow.closeAllConnections();
+    slow.close();
+  }
 });
 
 test('versions of a note are built one at a time: a report is answered once the page has the picture, and each is put back', async () => {
