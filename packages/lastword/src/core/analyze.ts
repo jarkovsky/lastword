@@ -1,5 +1,6 @@
 import type { SourceRange } from '../shared/protocol.js';
-import { type Node, cleanJsxText, parseSource, stringValue, walk } from './ast.js';
+import { type Node, cleanJsxText, parseSource, rangeOf, stringValue, walk } from './ast.js';
+import { NON_COPY_ATTRIBUTES } from './copy.js';
 import { stampableName } from './stamp.js';
 
 /** A piece of fixed text written in source. */
@@ -38,22 +39,6 @@ export interface FileAnalysis {
   templates: Template[];
   /** Stamped elements keyed by `line:column` of their opening `<`. */
   elements: Map<string, ElementInfo>;
-}
-
-/** Attributes whose values are never copy. */
-export const NON_COPY_ATTRIBUTES = /^(class|className|id|href|src|srcSet|key|type|name|htmlFor|for|style|rel|target|role|method|action|lang|dir|viewBox|d|fill|stroke|xmlns|width|height|data-.*|on[A-Z].*)$/;
-
-/** Where a node is written in a file. */
-export function rangeOf(node: Node, file: string): SourceRange {
-  return {
-    file,
-    start: node.start,
-    end: node.end,
-    line: node.loc.start.line,
-    column: node.loc.start.column + 1,
-    endLine: node.loc.end.line,
-    endColumn: node.loc.end.column + 1,
-  };
 }
 
 /** Collects the fixed text and the host elements of one source file. */

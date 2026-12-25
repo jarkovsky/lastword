@@ -1,4 +1,5 @@
 import { parse } from '@babel/parser';
+import type { SourceRange } from '../shared/protocol.js';
 
 /** A syntax tree node. Only the fields this package reads are typed. */
 export interface Node {
@@ -109,4 +110,100 @@ export function cleanJsxText(text: string): string {
     result += line;
   }
   return result;
+}
+
+// ---- Reading syntax ----
+
+export const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'ObjectMethod', 'ClassMethod', 'ClassPrivateMethod']);
+/** Expressions that only say what type their expression has: its value passes through them unchanged. */
+export const WRAPPERS = new Set(['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'TSTypeAssertion', 'ParenthesizedExpression']);
+
+/** Where a node is written in a file. */
+export function rangeOf(node: Node, file: string): SourceRange {
+  return {
+    file,
+    start: node.start,
+    end: node.end,
+    line: node.loc.start.line,
+    column: node.loc.start.column + 1,
+    endLine: node.loc.end.line,
+    endColumn: node.loc.end.column + 1,
+  };
+}
+
+export const within = (node: Node, outer: Node): boolean => node.start >= outer.start && node.end <= outer.end;
+/** The name an element is written with, such as `p`, `Card` or `UI.Card`. */
+export const nameOf = (element: Node): Node => (element.openingElement as Node).name as Node;
+export const isHost = (name: Node): boolean => name.type === 'JSXIdentifier' && /^[a-z]/.test(name.name as string);
+/** Whether a JSX element is one of the page's own, such as `p`, rather than a component. */
+export const hostElement = (element: Node): boolean => isHost(nameOf(element));
+export const tagOf = (element: Node): string => String(nameOf(element).name);
+export const isMember = (node: Node): boolean => node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression';
+
+/** An attribute's name, or '' for a namespaced one such as `xlink:href`. */
+export const attributeName = (attribute: Node): string =>
+  (attribute.name as Node).type === 'JSXIdentifier' ? String((attribute.name as Node).name) : '';
+
+/** Whether an element is React's fragment, which renders what is between its tags and nothing else. */
+export function fragmentElement(element: Node): boolean {
+  const name = nameOf(element);
+  return (name.type === 'JSXIdentifier' ? name.name : name.type === 'JSXMemberExpression' ? (name.property as Node).name : null) === 'Fragment';
+}
+
+/** An expression without the type assertions and parentheses around it. */
+export function unwrap(node: Node): Node {
+  let inner = node;
+  while (WRAPPERS.has(inner.type)) inner = inner.expression as Node;
+  return inner;
+}
+
+/** The property a member expression reads by its name, or null when the code does not say which. */
+export function memberName(node: Node): string | null {
+  if (!isMember(node)) return null;
+  const property = node.property as Node;
+  if (!node.computed) return property.type === 'Identifier' ? (property.name as string) : null;
+  return property.type === 'StringLiteral' ? (property.value as string) : null;
+}
+
+/** The property a member expression reads, by its name or its number, or null when the code does not say which. */
+export function readName(member: Node): string | null {
+  const property = member.property as Node;
+  if (member.computed && property.type === 'NumericLiteral') return String(property.value);
+  return memberName(member);
+}
+
+/** The key of an object's property, or null when it is computed. */
+export function keyName(property: Node): string | null {
+  const key = property.key as Node;
+  if (property.computed) return null;
+  if (key.type === 'Identifier') return key.name as string;
+  if (key.type === 'StringLiteral') return key.value as string;
+  if (key.type === 'NumericLiteral') return String(key.value);
+  return null;
+}
+
+/** A name imported or exported: written as a name, or as a string. */
+export function moduleName(node: Node): string | null {
+  if (node.type === 'Identifier') return node.name as string;
+  if (node.type === 'StringLiteral') return node.value as string;
+  return null;
+}
+
+export function isMapCall(node: Node): boolean {
+  if (node.type !== 'CallExpression' && node.type !== 'OptionalCallExpression') return false;
+  return memberName(node.callee as Node) === 'map';
+}
+
+/** What a function returns: its expression body, or the value of each `return` of its own. */
+export function returnsOf(fn: Node): Node[] {
+  const body = fn.body as Node;
+  if (body.type !== 'BlockStatement') return [body];
+  const found: Node[] = [];
+  const visit = (node: Node): void => {
+    if (FUNCTIONS.has(node.type) || node.type === 'ClassDeclaration' || node.type === 'ClassExpression') return;
+    if (node.type === 'ReturnStatement' && node.argument) found.push(node.argument as Node);
+    eachChild(node, visit);
+  };
+  visit(body);
+  return found;
 }

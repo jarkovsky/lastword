@@ -1,21 +1,7 @@
 import { posix } from 'node:path';
-import { type Node, isNode } from './ast.js';
-import { type Binding, type Tree, FUNCTIONS, bindingOf, declares, isHost, moduleName, nameOf } from './tree.js';
-
-/**
- * Which function of the project an element of a component is written with: one declared in the
- * element's file, or one exported by the one file of the project its import names, through a
- * relative path or the `paths` of the project's tsconfig.json. These are lookups: a name that
- * leads anywhere else leads to nothing, and `trace.ts` stops there.
- */
-
-/** How a module name maps to folders of the project: `paths` from its tsconfig.json or jsconfig.json. */
-export interface Alias {
-  /** Such as `@/*`. */
-  pattern: string;
-  /** Paths from the project's root, such as `src/*`. */
-  targets: string[];
-}
+import { type Alias, aliasTargets } from './aliases.js';
+import { type Node, FUNCTIONS, isHost, isNode, moduleName } from './ast.js';
+import { type Binding, type Tree, bindingOf, declares } from './tree.js';
 
 /** The project, as tracing reads it. */
 export interface Files {
@@ -49,19 +35,7 @@ export function componentName(tree: Tree, fn: Node): string | null | undefined {
   return undefined;
 }
 
-/** Whether an element is written with the name of this component: declared beside it, or imported from its file. */
-export function namesComponent(files: Files, tree: Tree, element: Node, fn: Node, home: Tree): boolean {
-  const name = nameOf(element);
-  if (name.type !== 'JSXIdentifier' || isHost(name)) return false;
-  const binding = bindingOf(tree, name.name as string, name);
-  if (!binding) return false;
-  if (tree === home && declares(binding, fn)) return true;
-  if (binding.kind !== 'import') return false;
-  const imported = importOf(files, tree, binding);
-  return imported?.file === home.file && exportsAs(home, fn, imported.name);
-}
-
-/** The function of a component an element names: declared in its file, or exported by the one project file it imports it from. */
+/** The function an element's name stands for: declared in its file, or exported by the one file of the project it is imported from. */
 export function componentOf(files: Files, tree: Tree, name: Node): { tree: Tree; fn: Node } | null {
   if (name.type !== 'JSXIdentifier' || isHost(name)) return null;
   const binding = bindingOf(tree, name.name as string, name);
@@ -144,20 +118,4 @@ function resolveModule(files: Files, from: string, source: string): string | nul
     for (const one of tries) if (files.has(one)) found.add(one);
   }
   return found.size === 1 ? [...found][0] : null;
-}
-
-/** Where a module name may lead through `paths`: an exact pattern first, else the one with the longest prefix. */
-function aliasTargets(aliases: Alias[], source: string): string[] {
-  const exact = aliases.find((alias) => !alias.pattern.includes('*') && alias.pattern === source);
-  if (exact) return exact.targets;
-  let best: { alias: Alias; star: string; length: number } | null = null;
-  for (const alias of aliases) {
-    const at = alias.pattern.indexOf('*');
-    if (at === -1) continue;
-    const prefix = alias.pattern.slice(0, at);
-    const suffix = alias.pattern.slice(at + 1);
-    if (source.length < prefix.length + suffix.length || !source.startsWith(prefix) || !source.endsWith(suffix)) continue;
-    if (!best || prefix.length > best.length) best = { alias, star: source.slice(prefix.length, source.length - suffix.length), length: prefix.length };
-  }
-  return best ? best.alias.targets.map((target) => target.replace('*', best!.star)) : [];
 }

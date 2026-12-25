@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ProjectIndex, matchTemplate } from '../dist/core/project.js';
+import { ProjectIndex } from '../dist/core/project.js';
+import { matchTemplate } from '../dist/core/templates.js';
 import { BEFORE_AFTER, folder, stampOf, writeFiles } from './support.js';
 
 /** The index of a project of these files, on disk. */

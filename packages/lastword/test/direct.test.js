@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
-import { linkedPackages } from '../dist/core/project.js';
+import { linkedPackages } from '../dist/core/packages.js';
 import { hubArguments } from '../dist/hub/ensure.js';
 import { startHub } from '../dist/hub/server.js';
 import { BEFORE_AFTER, folder, linkPackage, stampOf, talkTo, writeFiles } from './support.js';

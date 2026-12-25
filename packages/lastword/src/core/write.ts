@@ -1,15 +1,8 @@
 import { type Node, cleanJsxText, normalizeText, parseStrict, stringValue, walk } from './ast.js';
+import { holdsCopy } from './copy.js';
 import { MARKDOWN_FILE, analyzeMarkdown, frontMatterEnd } from './markdown.js';
 
-/**
- * Puts new words where a piece of fixed text is written in a source file.
- *
- * It changes that one piece of text and nothing else, and it says no whenever
- * it is not sure: the caller then hands the change to an agent, which can read
- * around the place. Every answer is checked before it is given: the changed
- * file must still parse, hold the same structure as before, and carry the new
- * words at that place.
- */
+/** One piece of text of a file replaced, or why it was not. The result is parsed and compared with what was there before it is given. */
 export type Rewrite = { ok: true; code: string } | { ok: false; why: string };
 
 interface Place {
@@ -44,31 +37,6 @@ export function rewriteText(code: string, file: string, place: Place, before: st
 }
 
 // ---- JavaScript and TypeScript ----
-
-/** Where a string may sit and still be taken for words a reader sees, when only a search found it. */
-function holdsCopy(parent: Node | null, key: string | null): boolean {
-  switch (parent?.type) {
-    case 'JSXAttribute':
-    case 'JSXExpressionContainer':
-    case 'ArrayExpression':
-    case 'ReturnStatement':
-      return true;
-    case 'ObjectProperty':
-    case 'ClassProperty':
-      return key === 'value';
-    case 'VariableDeclarator':
-      return key === 'init';
-    case 'ArrowFunctionExpression':
-      return key === 'body';
-    case 'ConditionalExpression':
-      return key === 'consequent' || key === 'alternate';
-    case 'LogicalExpression':
-    case 'AssignmentPattern':
-      return key === 'right';
-    default:
-      return false;
-  }
-}
 
 interface Found {
   node: Node;

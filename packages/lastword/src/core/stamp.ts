@@ -1,6 +1,5 @@
 import MagicString from 'magic-string';
-import { type Node, parseSource, someNode, walk } from './ast.js';
-import { moduleName } from './tree.js';
+import { type Node, moduleName, parseSource, someNode, walk } from './ast.js';
 
 /** The attribute that carries an element's source location: `file:line:column`. */
 export const STAMP_ATTR = 'data-lw';

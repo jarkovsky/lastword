@@ -1,11 +1,4 @@
-import { type Node, eachChild, isNode } from './ast.js';
-
-/**
- * A parsed file, read once into what following names through it needs: the parent of every
- * node, the elements by the place a stamp names, every use of a name, and what each scope
- * declares. Also the small readers of syntax the tracer shares. Nothing here decides whether
- * a place is certain: `trace.ts` does.
- */
+import { type Node, FUNCTIONS, WRAPPERS, eachChild, isMapCall, isNode, within } from './ast.js';
 
 /** A parsed file, with what tracing needs to know about its nodes. */
 export interface Tree {
@@ -21,10 +14,7 @@ export interface Tree {
   scopes: Map<Node, Map<string, Binding[]>>;
   /** Names a type is made from (`typeof name`): what they hold is a type that other code is checked against. */
   types: Set<string>;
-  /**
-   * Whether the file uses React's fragment as a value (`as={Fragment}`, `const Tag = bare ? Fragment : 'div'`) or renames it:
-   * a component element of it may then be left without a stamp (see `core/stamp.ts`).
-   */
+  /** Whether the file uses React's fragment as a value (`as={Fragment}`) or renames it: a component's element may then have no stamp. */
   fragment: boolean;
   /** Whether the file has a namespace or a module block, whose names this does not keep apart from the file's own. */
   namespaces: boolean;
@@ -48,45 +38,16 @@ export interface Binding {
   specifier?: Node;
 }
 
-export const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'ObjectMethod', 'ClassMethod', 'ClassPrivateMethod']);
 const SCOPES = new Set([...FUNCTIONS, 'Program', 'BlockStatement', 'StaticBlock', 'SwitchStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'CatchClause', 'ClassExpression']);
 const TYPE_KEYS = new Set(['typeAnnotation', 'typeParameters', 'typeArguments', 'returnType', 'superTypeArguments', 'implements']);
 const TYPE_NODES = new Set(['TSTypeAliasDeclaration', 'TSInterfaceDeclaration', 'TSDeclareFunction', 'TSDeclareMethod']);
-/** Expressions that only say what type their expression has: its value passes through them unchanged. */
-export const WRAPPERS = new Set(['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'TSTypeAssertion', 'ParenthesizedExpression']);
 
-// ---- Reading syntax ----
-
-export const within = (node: Node, outer: Node): boolean => node.start >= outer.start && node.end <= outer.end;
-/** The name an element is written with, such as `p`, `Card` or `UI.Card`. */
-export const nameOf = (element: Node): Node => (element.openingElement as Node).name as Node;
-export const isHost = (name: Node): boolean => name.type === 'JSXIdentifier' && /^[a-z]/.test(name.name as string);
-/** Whether a JSX element is one of the page's own, such as `p`, rather than a component. */
-export const hostElement = (element: Node): boolean => isHost(nameOf(element));
-export const tagOf = (element: Node): string => String(nameOf(element).name);
-export const isMember = (node: Node): boolean => node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression';
-
-/** An attribute's name, or '' for a namespaced one such as `xlink:href`. */
-export const attributeName = (attribute: Node): string =>
-  (attribute.name as Node).type === 'JSXIdentifier' ? String((attribute.name as Node).name) : '';
+// ---- Where a node stands ----
 
 /** The element an attribute is written on. */
 export function elementOfAttribute(tree: Tree, attribute: Node): Node | undefined {
   const opening = tree.up.get(attribute)?.parent;
   return opening && tree.up.get(opening)?.parent;
-}
-
-/** Whether an element is React's fragment, which renders what is between its tags and nothing else. */
-export function fragmentElement(element: Node): boolean {
-  const name = nameOf(element);
-  return (name.type === 'JSXIdentifier' ? name.name : name.type === 'JSXMemberExpression' ? (name.property as Node).name : null) === 'Fragment';
-}
-
-/** An expression without the type assertions and parentheses around it. */
-export function unwrap(node: Node): Node {
-  let inner = node;
-  while (WRAPPERS.has(inner.type)) inner = inner.expression as Node;
-  return inner;
 }
 
 /** The node that holds an expression, past parentheses and types. */
@@ -96,35 +57,15 @@ export function outside(tree: Tree, node: Node): Node {
   return inner;
 }
 
-/** The property a member expression reads by its name, or null when the code does not say which. */
-export function memberName(node: Node): string | null {
-  if (!isMember(node)) return null;
-  const property = node.property as Node;
-  if (!node.computed) return property.type === 'Identifier' ? (property.name as string) : null;
-  return property.type === 'StringLiteral' ? (property.value as string) : null;
-}
+/** The value passes on to what holds it: ask there. */
+export const UP = Symbol('up');
 
-/** The property a member expression reads, by its name or its number, or null when the code does not say which. */
-export function readName(member: Node): string | null {
-  const property = member.property as Node;
-  if (member.computed && property.type === 'NumericLiteral') return String(property.value);
-  return memberName(member);
-}
-
-/** The key of an object's property, or null when it is computed. */
-export function keyName(property: Node): string | null {
-  const key = property.key as Node;
-  if (property.computed) return null;
-  if (key.type === 'Identifier') return key.name as string;
-  if (key.type === 'StringLiteral') return key.value as string;
-  if (key.type === 'NumericLiteral') return String(key.value);
-  return null;
-}
-
-/** A name imported or exported: written as a name, or as a string. */
-export function moduleName(node: Node): string | null {
-  if (node.type === 'Identifier') return node.name as string;
-  if (node.type === 'StringLiteral') return node.value as string;
+/** Asks each place an expression's value reaches what is done with it there, from the nearest out, until one answers. */
+export function climb<T>(tree: Tree, start: Node, answer: (parent: Node, key: string) => T | typeof UP): T | null {
+  for (let link = tree.up.get(outside(tree, start)); link; link = tree.up.get(outside(tree, link.parent))) {
+    const found = answer(link.parent, link.key);
+    if (found !== UP) return found;
+  }
   return null;
 }
 
@@ -135,11 +76,6 @@ export function isCalled(tree: Tree, node: Node): boolean {
   const { parent, key } = link;
   if (parent.type === 'TaggedTemplateExpression') return key === 'tag';
   return (parent.type === 'CallExpression' || parent.type === 'OptionalCallExpression' || parent.type === 'NewExpression') && key === 'callee';
-}
-
-export function isMapCall(node: Node): boolean {
-  if (node.type !== 'CallExpression' && node.type !== 'OptionalCallExpression') return false;
-  return memberName(node.callee as Node) === 'map';
 }
 
 /** The call of `list.map(…)` a function is the callback of, or null. */
@@ -153,23 +89,8 @@ export function readsArguments(tree: Tree, fn: Node): boolean {
   return (tree.uses.get('arguments') ?? []).some((use) => within(use, fn));
 }
 
-/** What a function returns: its expression body, or the value of each `return` of its own. */
-export function returnsOf(fn: Node): Node[] {
-  const body = fn.body as Node;
-  if (body.type !== 'BlockStatement') return [body];
-  const found: Node[] = [];
-  const visit = (node: Node): void => {
-    if (FUNCTIONS.has(node.type) || node.type === 'ClassDeclaration' || node.type === 'ClassExpression') return;
-    if (node.type === 'ReturnStatement' && node.argument) found.push(node.argument as Node);
-    eachChild(node, visit);
-  };
-  visit(body);
-  return found;
-}
-
 // ---- Indexing a file ----
 
-/** Parses nothing: indexes a parsed file for tracing. */
 export function treeOf(program: Node, file: string): Tree {
   const tree: Tree = {
     file,

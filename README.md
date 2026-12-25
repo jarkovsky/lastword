@@ -234,7 +234,7 @@ A retyped text is written into its file by the dev server, with no agent, when a
     - words that your code does more with than show them: compares them, builds a link from them, hands them to a function, makes a type of them;
     - a component of which the page may be showing another copy than the one Last Word found: one that takes `children`, renders itself, or is handed to something that reads its props.
 
-    These are examples. Every stop, and the reason for it, is in `packages/lastword/src/core/trace.ts`.
+    These are examples. Every stop, and the reason for it, is in `trace.ts`, `uses.ts` and `rendering.ts` in `packages/lastword/src/core`.
   - It is the only place in your project that holds those words and the element takes its text from a variable. In a monorepo, no shared package that your app uses may hold those words either: the page may get them from there. A match that is only in a test or a story does not count, nor does a string that stands where the program uses it, such as in a comparison or as an argument of a call.
 - The file still says what the page showed when you made the change. For a text found by following your code, or in a prop, none of the files the page named has changed since, and the new words leave every element in the file where it was: the change keeps the places the page named, to put the old words back with.
 - The new words can be written there without touching anything else. The changed file is read back before it is saved: it must still parse, have the same structure as before, and carry your words, character for character, where the old ones were.
