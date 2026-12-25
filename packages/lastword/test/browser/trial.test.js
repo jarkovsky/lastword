@@ -3,7 +3,7 @@ import { statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, markerDot, noteField, pictures, point, switchOn, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, markerDot, noteField, pictures, point, switchOn, ui, until, viteDev } from './support.js';
 
 /**
  * Versions of an element that are tried in the code itself, on the Vite demo with a real mouse and keyboard. The dev
@@ -37,7 +37,7 @@ const shows = {
   3: (now) => now.heading === 'Everything you need to get paid on time',
 };
 
-before(() => demo.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort']));
+before(() => demo.start(viteDev));
 after(() => demo.stop());
 
 /** Pins a note to the features section that asks for `count` versions, and sends it. */

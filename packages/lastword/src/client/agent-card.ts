@@ -63,6 +63,12 @@ export class AgentCard implements Part {
     this.editor.stage.render();
   }
 
+  /** The list stays open beside what is opened from it, but lets go of the keyboard: Enter is the card's then, not the row's. */
+  leaveList(): void {
+    const focused = this.editor.stage.root.activeElement;
+    if (focused instanceof HTMLElement && this.changes.el.contains(focused)) focused.blur();
+  }
+
   update(): void {
     const { open, session } = this.editor;
     const changes = tally(session.state);

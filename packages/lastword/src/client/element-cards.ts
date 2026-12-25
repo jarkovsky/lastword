@@ -34,6 +34,7 @@ export class ElementCards {
   reveal(edit: Edit): void {
     const { agentCard, elsewhere, markers, session, stage } = this.editor;
     if (edit.page !== session.page) return elsewhere.goTo(edit.page, edit.id);
+    agentCard.leaveList();
     this.revealed.add(edit.id);
     markers.update();
     markers.of(edit.id)?.element.scrollIntoView({ block: 'center', behavior: 'smooth' });

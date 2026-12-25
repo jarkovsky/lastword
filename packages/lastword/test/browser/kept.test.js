@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, noteField, pinNote, retype, switchOn, typed, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, noteField, pinNote, retype, switchOn, typed, ui, until, viteDev } from './support.js';
 
 /**
  * What a person began is not lost and what the editor says is true, whatever comes in between: another click, new
@@ -16,7 +16,7 @@ const { skip, api, edits, recorded, plan, open, tidy, read } = demo;
 const TIMEOUT = 60_000;
 const HEADING = 'Everything you need to succeed';
 
-before(() => demo.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort'], '', { LASTWORD_DIRECT: 'off' }));
+before(() => demo.start(viteDev, '', { LASTWORD_DIRECT: 'off' }));
 after(() => demo.stop());
 
 const write = (from, to) => writeFileSync(join(demo.root, source), read(source).replace(from, to));

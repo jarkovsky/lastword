@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDown, keepsData, markerOn, markers, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until, wentRound } from './support.js';
+import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDown, keepsData, markerOn, markers, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until, viteDev, wentRound } from './support.js';
 
 /**
  * Drives the Vite demo in a real browser, with a real mouse and keyboard.
@@ -91,7 +91,7 @@ const apart = (one, other) => one.bottom <= other.top || one.top >= other.bottom
 const placeCard = (page, spot) => page.evaluate((at) => (at === 'right' ? localStorage.removeItem('lastword:card') : localStorage.setItem('lastword:card', at)), spot);
 
 // Every change here is for the agent, which a stand-in plays. `everyday.test.js` covers what the hub writes by itself.
-before(() => demo.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort'], '', { LASTWORD_DIRECT: 'off' }));
+before(() => demo.start(viteDev, '', { LASTWORD_DIRECT: 'off' }));
 after(() => demo.stop());
 
 test('a click starts an edit, and what is typed replaces the words', { skip, timeout: TIMEOUT }, async () => {
@@ -1523,7 +1523,7 @@ test('a note is a conversation: the person answers what the agent made in its ca
     await clickMarker(page, hero, 'A note');
     await field.waitFor();
     await cardButton(page, 'Hold to see original').waitFor();
-    assert.deepEqual(await buttons(), ['Hold to see originalO', 'Reject', 'Resolve']);
+    assert.deepEqual(await buttons(), ['Hold to see original\nO', 'Reject', 'Resolve']);
     assert.match(await cardButton(page, 'Reject').getAttribute('title'), /Put the code back as it was before this note/);
     assert.match(await cardButton(page, 'Resolve').getAttribute('title'), /Keep the change/);
 

@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDown, keepsData, markerOn, noteField, pinNote, point, problemsOf, retype, switchOn, tool, typed, ui, until, wentRound } from './support.js';
+import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDown, keepsData, markerOn, nextDev, noteField, pinNote, point, problemsOf, retype, switchOn, tool, typed, ui, until, wentRound } from './support.js';
 
 /**
  * Drives the Next.js demo in a real browser, with a real mouse and keyboard.
@@ -21,7 +21,7 @@ const TIMEOUT = 120_000;
 const HEADING = 'Revolutionize the way you get paid';
 
 // Every change here is for the agent, which a stand-in plays. `everyday.test.js` covers what the hub writes by itself.
-before(() => demo.start((port) => ['node_modules/next/dist/bin/next', 'dev', '--port', String(port)], '', { LASTWORD_DIRECT: 'off' }), { timeout: 150_000 });
+before(() => demo.start(nextDev, '', { LASTWORD_DIRECT: 'off' }), { timeout: 150_000 });
 after(() => demo.stop());
 
 /** Marks the page, so that a later look tells whether it was loaded again. */

@@ -34,11 +34,12 @@ export class Wordings {
 
   /** Shows the versions that wait for a text, on the page that has it. */
   reveal(request: VariationRequest): void {
-    const { elsewhere, session, stage, toast } = this.editor;
+    const { agentCard, elsewhere, session, stage, toast } = this.editor;
     if (request.page !== session.page) return elsewhere.goTo(request.page, request.id);
     const node = session.finder.textFor(request);
     if (node) {
       node.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      agentCard.leaveList();
       this.open(node, request);
     } else {
       session.edits.cancelVariations(request.id);
