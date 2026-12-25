@@ -4,13 +4,6 @@ import { basename, delimiter, isAbsolute, join, relative, resolve, sep } from 'n
 import type { OpenResult } from '../shared/protocol.js';
 import { ownEnvironment } from './environment.js';
 
-/**
- * Opens a place of the project's code in the person's code editor.
- *
- * Only editors with a window are started. One that runs in a terminal would
- * need the terminal the dev server runs in, which is not the hub's to take.
- */
-
 interface Editor {
   name: string;
   /** The command that opens a file, as it is called on the PATH. */
@@ -51,6 +44,7 @@ const EDITORS: Editor[] = [
   jetbrains('Rider', 'rider'),
 ];
 
+/** These would need the terminal that the dev server runs in. */
 const TERMINAL_EDITORS = new Set(['vi', 'vim', 'nvim', 'emacs', 'nano', 'hx', 'helix', 'micro', 'kak', 'pico', 'ed']);
 
 interface Choice {
@@ -161,8 +155,8 @@ function start(choice: Choice, args: string[]): Promise<boolean> {
 }
 
 /**
- * Opens `file:line:column` of the project. The file must be inside the project
- * folder: the page asks for this, and a page must not be able to open anything else.
+ * Opens `file:line:column` in the person's code editor. The page asks for this, and must not be able to open anything
+ * outside the project.
  */
 export async function openInEditor(root: string, place: string, preferred?: string): Promise<OpenResult> {
   const match = /^(.*?)(?::(\d+))?(?::(\d+))?$/.exec(place.trim());

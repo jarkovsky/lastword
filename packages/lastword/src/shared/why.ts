@@ -89,22 +89,14 @@ function aboutFile({ file = '', left }: Refusal, line: string): string {
   return line.replace('{file}', () => file) + also;
 }
 
-/**
- * The line on the card of a note whose version Last Word did not put in the code when the person pressed "Try it",
- * or nothing. It lasts until the next press, or until another version is looked at. A version left in the code says
- * why in a line of its own.
- */
+/** Why the version the person pressed "Try it" on was not put in, for the card. One left in the code has its own line. */
 export function tryWhy(edit: Edit): string | null {
   const versions = edit.versions;
   if (edit.status !== 'landed' || !versions?.refused || versions.dirty) return null;
   return `Last Word did not put it in the code: ${plainTry(versions.refused)}.`;
 }
 
-/**
- * The line that says why a change is the agent's to do, for the card of the change, or nothing when it is
- * not: a text that waits has not gone yet, and a note says so only when the dev server did not put its code
- * back, or a chosen version in, itself.
- */
+/** Why a change is the agent's to do, for its card, or nothing. A note says so only of code put back or a version put in. */
 export function agentWhy(edit: Edit): string | null {
   if (!edit.notWritten) return null;
   if (edit.kind === 'note') return edit.undo ? backWhy(edit) : edit.versions?.chosen ? useWhy(edit) : null;
