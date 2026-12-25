@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { ProjectIndex, matchTemplate } from '../dist/core/project.js';
 import { BEFORE_AFTER, folder, stampOf, writeFiles } from './support.js';
 
 /** The index of a project of these files, on disk. */
 const project = (files) => new ProjectIndex(writeFiles(folder('project'), files));
+/** What the code holds at a place that was found. */
+const written = (index, { file, start, end }) => readFileSync(join(index.root, file), 'utf8').slice(start, end);
 
 const files = {
   'src/App.tsx': [
@@ -35,7 +39,7 @@ test('finds text written between the tags of the element that shows it', () => {
   assert.equal(found.confidence, 'exact');
   assert.equal(found.source.file, 'src/App.tsx');
   assert.equal(found.source.line, 6);
-  assert.equal(index.read(found.source), 'Get paid faster');
+  assert.equal(written(index, found.source), 'Get paid faster');
 });
 
 test('follows text passed to a component back to where the component is used', () => {
@@ -49,7 +53,7 @@ test('follows text passed to a component back to where the component is used', (
   assert.equal(prop.kind, 'literal');
   assert.equal(prop.attribute, 'label');
   // The place of a string is the whole string as written, quotes included.
-  assert.equal(index.read(prop.source), '"Read the docs"');
+  assert.equal(written(index, prop.source), '"Read the docs"');
 });
 
 test('finds text that lives in a plain string elsewhere', () => {
@@ -160,7 +164,7 @@ test('follows the text a component shows back to the list its caller wrote out a
   assert.equal(found.confidence, 'traced');
   assert.equal(found.source.file, 'src/home-page.tsx');
   assert.equal(found.source.line, 3);
-  assert.equal(index.read(found.source), "'Data that updates automatically.'");
+  assert.equal(written(index, found.source), "'Data that updates automatically.'");
   // The other row is found the same way, in its own place.
   assert.equal(index.resolve(row(traced, 'Numbers you can trust.', 'src/home-page.tsx', '<BeforeAfter')).source.line, 4);
 });
@@ -169,9 +173,9 @@ test('follows a list mapped where it is written, an object read by its keys, and
   const index = project(traced);
   const at = (file, opening) => stampIn(traced, file, opening);
   const item = index.resolve({ text: 'Works offline', parent: at('src/features.tsx', '<li '), callers: [at('src/features.tsx', '<ul>'), at('src/features.tsx', '<section')] });
-  assert.deepEqual([item.confidence, index.read(item.source)], ['traced', "'Works offline'"]);
+  assert.deepEqual([item.confidence, written(index, item.source)], ['traced', "'Works offline'"]);
   const title = index.resolve({ text: 'Everything in one place', parent: at('src/features.tsx', '<h2>'), callers: [at('src/features.tsx', '<section')] });
-  assert.deepEqual([title.confidence, index.read(title.source)], ['traced', '`Everything in one place`']);
+  assert.deepEqual([title.confidence, written(index, title.source)], ['traced', '`Everything in one place`']);
 
   // `@/plan-card` is `src/plan-card.tsx` by the project's tsconfig.json, and `props.plan` is what `<PlanCard plan={plan}>` gave.
   const plan = index.resolve({
@@ -179,7 +183,7 @@ test('follows a list mapped where it is written, an object read by its keys, and
     parent: at('src/plan-card.tsx', '<h3>'),
     callers: [at('src/plan-card.tsx', '<div>'), at('src/pricing.tsx', '<PlanCard'), at('src/pricing.tsx', '<section>')],
   });
-  assert.deepEqual([plan.confidence, plan.source.file, index.read(plan.source)], ['traced', 'src/pricing.tsx', "'Team plan'"]);
+  assert.deepEqual([plan.confidence, plan.source.file, written(index, plan.source)], ['traced', 'src/pricing.tsx', "'Team plan'"]);
 });
 
 /** Asserts that a text was not traced: it is left to the search, which finds what it finds. */
@@ -499,7 +503,7 @@ test('does not follow words that the code uses for more than showing them', () =
   const shown = project({ ...source, ...shownOnly });
   assert.equal(shown.resolve(tab).confidence, 'traced');
   const link = shown.resolve({ ...words('Pricing', '<a ', '<nav>') });
-  assert.deepEqual([link.confidence, shown.read(link.source)], ['traced', "'Pricing'"]);
+  assert.deepEqual([link.confidence, written(shown, link.source)], ['traced', "'Pricing'"]);
   const titled = project({ ...source, 'src/card.tsx': source['src/card.tsx'].replace('<h2>{title}</h2><Mark on={active === title} />', '<h2 title={title}>{title}</h2><Mark on={active} />') });
   assert.equal(titled.resolve(card).confidence, 'traced');
 });

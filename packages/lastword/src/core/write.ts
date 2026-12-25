@@ -1,5 +1,5 @@
 import { type Node, cleanJsxText, normalizeText, parseStrict, stringValue, walk } from './ast.js';
-import { MARKDOWN_FILE, analyzeMarkdown } from './markdown.js';
+import { MARKDOWN_FILE, analyzeMarkdown, frontMatterEnd } from './markdown.js';
 
 /**
  * Puts new words where a piece of fixed text is written in a source file.
@@ -214,17 +214,6 @@ function attributeString(raw: string, text: string): string {
 const PLAIN_VALUE = /^[\p{L}][\p{L}\p{N} .,!?()\-–—/&%+’“”]*$/u;
 /** Words that would start a list, a heading, a quote, a rule or a table where they stand. */
 const BLOCK_START = /^(#{1,6}(\s|$)|[-+*>|=]|\d{1,9}[.)](\s|$))/;
-
-function frontMatterEnd(code: string): number {
-  const lines = code.split('\n');
-  if (!/^---\s*$/.test(lines[0] ?? '')) return 0;
-  let at = lines[0].length + 1;
-  for (let i = 1; i < lines.length; i++) {
-    if (/^(---|\.\.\.)\s*$/.test(lines[i])) return at;
-    at += lines[i].length + 1;
-  }
-  return 0;
-}
 
 function escapeMarkdown(text: string): string {
   return text

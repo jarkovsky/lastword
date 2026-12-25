@@ -20,31 +20,22 @@ export function isNode(value: unknown): value is Node {
   return typeof value === 'object' && value !== null && typeof (value as Node).type === 'string';
 }
 
-/** TypeScript where the extension says so, and JSX in every file but a plain `.ts` one. */
-function pluginsFor(file: string): never {
-  const plugins: string[] = [];
+/** Parses JavaScript or TypeScript, with JSX where the extension allows it. Gives null when it cannot. */
+const parser = (errorRecovery: boolean) => (code: string, file: string): Node | null => {
+  const plugins: ('typescript' | 'jsx')[] = [];
   if (/\.[cm]?tsx?$/.test(file)) plugins.push('typescript');
   if (!/\.[cm]?ts$/.test(file)) plugins.push('jsx');
-  return plugins as never;
-}
-
-/** Parses JavaScript or TypeScript, with JSX where the extension allows it. Returns null when the file cannot be parsed. */
-export function parseSource(code: string, file: string): Node | null {
   try {
-    return parse(code, { sourceType: 'module', errorRecovery: true, plugins: pluginsFor(file) }).program as unknown as Node;
+    return parse(code, { sourceType: 'module', errorRecovery, plugins }).program as unknown as Node;
   } catch {
     return null;
   }
-}
+};
 
-/** Parses a file and gives up on the first thing that is wrong with it. */
-export function parseStrict(code: string, file: string): Node | null {
-  try {
-    return parse(code, { sourceType: 'module', plugins: pluginsFor(file) }).program as unknown as Node;
-  } catch {
-    return null;
-  }
-}
+/** Reads past a mistake where the parser can: a file is often looked at while it is being written. */
+export const parseSource = parser(true);
+/** Gives up on the first mistake. */
+export const parseStrict = parser(false);
 
 /** Each node directly under this one, in the order of its keys, with the key it is held under. */
 export function eachChild(node: Node, visit: (child: Node, key: string) => void): void {

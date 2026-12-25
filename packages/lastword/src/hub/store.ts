@@ -1,8 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { normalizeText } from '../core/ast.js';
 import { foldTypography } from '../core/markdown.js';
-import { ProjectIndex, linkedPackages, normalizeText } from '../core/project.js';
+import { ProjectIndex, linkedPackages } from '../core/project.js';
 import { type FileChange, carryStamps } from './carry.js';
 import { Clips, type Recorded, fewerClips, forgetClips, heldClips } from './clips.js';
 import { Looks } from './looks.js';

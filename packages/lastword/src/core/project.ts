@@ -25,26 +25,14 @@ interface CachedFile {
   mtimeMs: number;
   size: number;
   analysis: FileAnalysis | null;
-  /**
-   * How each of the analysis's literals is compared with a text of the page, worked out once per version
-   * of the file rather than for every text asked about: `normalizeText` of its value, and that folded
-   * as a Markdown renderer would (`foldTypography`) for Markdown, null for code.
-   */
-  reads: { plain: string; folded: string | null }[];
+  /** The file's literals by how a search compares them, worked out once per version of the file. */
+  literals: Map<string, Literal[]>;
   /** The parsed code, read the first time a text is traced through the file. */
   tree?: Tree | null;
 }
 
-export type { ResolveQuery, Resolution, TextPart };
-export { normalizeText };
-
-function readsOf(analysis: FileAnalysis | null): CachedFile['reads'] {
-  return (analysis?.literals ?? []).map((literal) => {
-    const plain = normalizeText(literal.value);
-    // A Markdown renderer may curl quotes and join dashes on the way to the page.
-    return { plain, folded: literal.kind === 'markdown' ? foldTypography(plain) : null };
-  });
-}
+/** Text as a search compares it. A Markdown renderer may curl quotes and join dashes on the way to the page. */
+const compared = (text: string, file: string): string => (MARKDOWN_FILE.test(file) ? foldTypography(normalizeText(text)) : normalizeText(text));
 
 /**
  * The folders of the local packages a project uses: the packages its package.json
@@ -158,7 +146,8 @@ export class ProjectIndex implements Files {
         analysis = null;
       }
     }
-    this.files.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, analysis, reads: readsOf(analysis) });
+    const literals = Map.groupBy(analysis?.literals ?? [], (literal) => compared(literal.value, file));
+    this.files.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, analysis, literals });
   }
 
   /** The element a stamp points at, or null when the source has moved on. */
@@ -223,20 +212,10 @@ export class ProjectIndex implements Files {
     return [];
   }
 
-  /** The current source text of a range, or null when the file is gone. */
-  read(range: Pick<SourceRange, 'file' | 'start' | 'end'>): string | null {
-    try {
-      return readFileSync(join(this.root, range.file), 'utf8').slice(range.start, range.end);
-    } catch {
-      return null;
-    }
-  }
-
   /** How many places in source hold exactly this text. */
   count(text: string): number {
     this.refresh();
-    const wanted = normalizeText(text);
-    return wanted ? this.showing(wanted).length : 0;
+    return text.trim() ? this.showing(text).length : 0;
   }
 
   /** Whether a JSON file of the project, such as a translation, holds this text. A page may show it, and no place in one is looked for. */
@@ -246,17 +225,9 @@ export class ProjectIndex implements Files {
     return false;
   }
 
-  /** Every piece of fixed text in the project that reads as `wanted`, which is already normalized. */
-  private showing(wanted: string): Literal[] {
-    const folded = foldTypography(wanted);
-    const found: Literal[] = [];
-    for (const cached of this.files.values()) {
-      cached.analysis?.literals.forEach((literal, i) => {
-        const { plain, folded: shown } = cached.reads[i];
-        if (plain === wanted || shown === folded) found.push(literal);
-      });
-    }
-    return found;
+  /** Every piece of fixed text in the project that reads as this. */
+  private showing(text: string): Literal[] {
+    return [...this.files].flatMap(([file, cached]) => cached.literals.get(compared(text, file)) ?? []);
   }
 
   resolve(query: ResolveQuery): Resolution {

@@ -51,39 +51,23 @@ export function analyzeMarkdown(code: string, file: string): FileAnalysis {
     const value = chars.map((char) => char.text).join('');
     if (!value.trim()) return;
     const last = chars[chars.length - 1];
-    literals.push({ value, range: rangeOf(chars[0].at, last.at + last.width), kind: 'markdown' });
+    literals.push({ value, range: rangeOf(chars[0].at, last.at + last.width) });
   };
 
   const lines = code.split('\n');
   let offset = 0;
   let index = 0;
 
-  // Front matter: the values are often shown as titles and descriptions.
-  if (/^---\s*$/.test(lines[0] ?? '')) {
-    let end = 1;
-    while (end < lines.length && !/^(---|\.\.\.)\s*$/.test(lines[end])) end++;
-    if (end < lines.length) {
-      let at = lines[0].length + 1;
-      for (let i = 1; i < end; i++) {
-        const match = /^(\s*(?:-\s+)?(?:[\w-]+:\s*)?)(.*?)\s*$/.exec(lines[i]);
-        if (match?.[2]) {
-          let value = match[2];
-          let start = at + match[1].length;
-          const quoted = /^(["'])(.*)\1$/.exec(value);
-          if (quoted) {
-            value = quoted[2];
-            start += 1;
-          }
-          if (value && !/^[[{|>&*!]/.test(value)) {
-            literals.push({ value, range: rangeOf(start, start + value.length), kind: 'markdown' });
-          }
-        }
-        at += lines[i].length + 1;
-      }
-      offset = at + lines[end].length + 1;
-      index = end + 1;
-    }
+  const body = frontMatterEnd(code);
+  for (; offset < body; offset += lines[index].length + 1, index++) {
+    // The values are often shown as titles and descriptions.
+    const [, key, written] = /^(\s*(?:-\s+)?(?:[\w-]+:\s*)?)(.*?)\s*$/.exec(lines[index])!;
+    const quoted = /^(["'])(.*)\1$/.exec(written);
+    const value = quoted ? quoted[2] : written;
+    const start = offset + key.length + (quoted ? 1 : 0);
+    if (index && value && !/^[[{|>&*!]/.test(value)) literals.push({ value, range: rangeOf(start, start + value.length) });
   }
+  if (body) offset += lines[index++].length + 1;
 
   let block: Char[] = [];
   const flush = (): void => {
@@ -140,6 +124,18 @@ export function analyzeMarkdown(code: string, file: string): FileAnalysis {
   flush();
 
   return { literals, templates: [], elements: new Map() };
+}
+
+/** Where the line that closes a file's front matter starts, or 0 when it has none. */
+export function frontMatterEnd(code: string): number {
+  const lines = code.split('\n');
+  if (!/^---\s*$/.test(lines[0])) return 0;
+  let at = lines[0].length + 1;
+  for (const line of lines.slice(1)) {
+    if (/^(---|\.\.\.)\s*$/.test(line)) return at;
+    at += line.length + 1;
+  }
+  return 0;
 }
 
 /** Cuts a block into the runs of words between its marks and hands each one over. */

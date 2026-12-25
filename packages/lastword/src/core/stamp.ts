@@ -16,8 +16,6 @@ const UNSTAMPED_TAGS = new Set([
 export interface StampResult {
   code: string;
   map: ReturnType<MagicString['generateMap']>;
-  /** How many elements were stamped. */
-  count: number;
 }
 
 export interface StampOptions {
@@ -70,7 +68,7 @@ export function stampSource(code: string, options: StampOptions): StampResult | 
   if (!program) return null;
 
   const out = new MagicString(code);
-  let count = 0;
+  let stamped = false;
   let bodyDone = false;
 
   // A component that is told to render a fragment (`as={Fragment}`, `options={{ wrapper: Fragment }}`)
@@ -121,15 +119,12 @@ export function stampSource(code: string, options: StampOptions): StampResult | 
     const typeArguments = node.typeArguments as Node | undefined;
     const insertAt = typeArguments?.end ?? name.end;
     out.appendLeft(insertAt, ` ${STAMP_ATTR}="${options.file}:${line}:${column + 1}"`);
-    count++;
+    stamped = true;
   });
 
-  if (count === 0 && !bodyDone) return null;
-  return {
-    code: out.toString(),
-    map: out.generateMap({ hires: true, source: options.file, includeContent: true }),
-    count,
-  };
+  if (!stamped && !bodyDone) return null;
+  // A place in the map for each word, not each character: it is several times smaller, and the next plugin has to read it.
+  return { code: out.toString(), map: out.generateMap({ hires: 'boundary', source: options.file, includeContent: true }) };
 }
 
 export interface Stamp {
