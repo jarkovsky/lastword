@@ -326,7 +326,7 @@ pnpm test:browser   # compile, then drive both demos in a real browser
 | `packages/lastword/src/client` | The editor that runs in the page. |
 | `packages/lastword/src/agent` | What every agent is handed and told. |
 | `packages/lastword/src/mcp` | The bridge an agent session of your own starts. |
-| `packages/lastword/src/setup`, `src/cli.ts` | The `lastword` command. |
+| `packages/lastword/src/cli.ts`, `src/commands` | The `lastword` command. |
 | `examples` | A Vite app and a Next.js app to try it on. |
 | `docs` | The product spec and the research on earlier tools. |
 

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { addToNextConfig, addToViteConfig } from '../dist/setup/config.js';
+import { addToNextConfig, addToViteConfig } from '../dist/commands/config.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 
@@ -127,6 +127,16 @@ test('setup adds Last Word to a Next.js app that has a Vite config for its tests
   writeFileSync(join(app, 'next.config.js'), 'module.exports = {};\n');
   assert.match(setup(), /Could not add Last Word to next\.config\.js safely[^]*const \{ withLastWord \} = require\('lastword\/next'\);[^]*module\.exports = withLastWord\(nextConfig\);/);
   assert.equal(readFileSync(join(app, 'vite.config.js'), 'utf8'), vite);
+});
+
+test('a command that is not understood changes nothing', () => {
+  const app = realpathSync(mkdtempSync(join(tmpdir(), 'lw-setup-wrong-')));
+  writeFileSync(join(app, 'vite.config.js'), 'export default { plugins: [] };\n');
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd: app, encoding: 'utf8' });
+  // `--mcp` is no folder: it was meant as an option.
+  for (const args of [['setup', '--root', '--mcp'], ['setup', '--other'], ['other']]) assert.equal(run(...args).status, 1, args.join(' '));
+  assert.match(run('setup', '--help').stdout, /^lastword: edit the copy/);
+  assert.equal(readFileSync(join(app, 'vite.config.js'), 'utf8'), 'export default { plugins: [] };\n');
 });
 
 test('setup installs nothing by itself, and connects no agent to a package that is not there', () => {
