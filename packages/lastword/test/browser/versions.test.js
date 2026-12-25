@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, holdDown, noteField, point, switchOn, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, holdDown, noteField, point, switchOn, ui, until, viteDev } from './support.js';
 
 /**
  * Versions of an element, asked for in a note and compared in place, on the Vite demo with a real mouse and
@@ -25,7 +25,7 @@ const VERSIONS = [
   { says: 'A heading that says more', changes: [{ file: source, from: `<h2>${HEADING}</h2>`, to: '<h2>Everything you need to get paid on time</h2>' }] },
 ];
 
-before(() => demo.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort'], '', { LASTWORD_DIRECT: 'off' }));
+before(() => demo.start(viteDev, '', { LASTWORD_DIRECT: 'off' }));
 after(() => demo.stop());
 
 /**

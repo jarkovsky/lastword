@@ -26,6 +26,10 @@ import { findHub } from '../../dist/hub/ensure.js';
 
 const fixtures = fileURLToPath(new URL('../fixtures/', import.meta.url));
 
+/** What Node runs, in a demo's folder, to start its dev server on a port. */
+export const viteDev = (port) => [join(fixtures, 'vite-dev.mjs'), String(port)];
+export const nextDev = (port) => ['node_modules/next/dist/bin/next', 'dev', '--port', String(port)];
+
 /**
  * A browser that a program drives shows its question about recording the tab, for a clip, to nobody: this
  * one says yes by itself. Its counterpart that says no, `--auto-reject-this-tab-capture`, does not answer

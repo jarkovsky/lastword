@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, click, clickMarker, noteField, pictures, point, switchOn, ui, until } from './support.js';
+import { Demo, click, clickMarker, noteField, pictures, point, switchOn, ui, until, viteDev } from './support.js';
 
 /**
  * A clip of the page for the agent, recorded in a real browser with the real mouse and keyboard. The browser
@@ -17,7 +17,7 @@ const demo = await Demo.prepare(root, [source]);
 const { skip, edits, recorded, plan, lines, open, tidy } = demo;
 const TIMEOUT = 60_000;
 
-before(() => demo.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort'], '', { LASTWORD_DIRECT: 'off' }));
+before(() => demo.start(viteDev, '', { LASTWORD_DIRECT: 'off' }));
 after(() => demo.stop());
 
 const visible = (page, selector) => ui(page, selector).isVisible();
@@ -620,8 +620,8 @@ test('the note box holds every one of its buttons, with a clip and without, with
       assert.equal(await control.isVisible(), false);
       const shown = await outside();
       assert.deepEqual(shown.out, [], `buttons outside the box, Live ${live ? 'on' : 'off'}, with a clip`);
-      // The ways on, Cancel, the clip's two and the one that asks for versions.
-      assert.equal(shown.count, live ? 5 : 6);
+      // The ways on, Cancel, the clip's two, and the line that asks for versions with its count.
+      assert.equal(shown.count, live ? 7 : 8);
       await click(page, ui(page, '.sheet.note .btn:has-text("Cancel")'));
       await noteField(page).waitFor({ state: 'detached' });
     }
@@ -700,7 +700,7 @@ test('the note box that asks for versions and holds a clip keeps every button in
       const box = await ui(page, '.sheet.note').boundingBox();
       assert.ok(box.x >= 0 && box.x + box.width <= width, `the box lies in the window at ${shown}: ${JSON.stringify(box)}`);
       const before = await buttons();
-      for (const one of ['Versions to compare', 'Record again', 'Remove the clip', 'Cancel']) assert.ok(before.some((button) => button.name.includes(one)), `${one} at ${shown}: ${before.map((button) => button.name)}`);
+      for (const one of ['Ask for versions', 'Record again', 'Remove the clip', 'Cancel']) assert.ok(before.some((button) => button.name.includes(one)), `${one} at ${shown}: ${before.map((button) => button.name)}`);
       const out = before.filter(({ at }) => at.x < box.x || at.y < box.y || at.x + at.width > box.x + box.width + 0.5 || at.y + at.height > box.y + box.height + 0.5);
       assert.deepEqual(out.map((button) => button.name), [], `buttons outside the box at ${shown}`);
       // A picture of a phone's window is shown no taller than one of a wide window, so that a strip of them stays low.

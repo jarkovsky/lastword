@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, markers, noteField, pinNote, point, problemsOf, retype, switchOn, tool, typed, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, markers, nextDev, noteField, pinNote, point, problemsOf, retype, switchOn, tool, typed, ui, until, viteDev } from './support.js';
 
 /**
  * The editor as a person meets it in their own app, in a real browser with a real
@@ -24,8 +24,8 @@ const HEADING = 'Unlock the power of seamless invoicing';
 const home = 'app/page.tsx';
 const next = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/next-demo/', import.meta.url))), [home]);
 
-before(() => vite.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort']));
-before(() => next.start((port) => ['node_modules/next/dist/bin/next', 'dev', '--port', String(port)]), { timeout: 150_000 });
+before(() => vite.start(viteDev));
+before(() => next.start(nextDev), { timeout: 150_000 });
 after(() => vite.stop());
 after(() => next.stop());
 
@@ -1132,7 +1132,7 @@ test("a text of a server component is written into its file, and the page shows 
     assert.equal(await page.locator('main h1').textContent(), 'Get paid sooner');
     assert.equal(await page.evaluate(() => window.__kept === true), true, 'the page was not loaded again');
     assert.equal(next.lines('claude.jsonl').length, runsBefore, 'Claude Code was not started');
-    await until(async () => (await markers(page)).length === 0, 'the marker to go by itself', 8000);
+    await ui(page, '.marker.quiet').waitFor({ timeout: 8000 });
   } finally {
     await next.tidy(page);
   }

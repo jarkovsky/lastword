@@ -1067,6 +1067,12 @@ class Editor {
     return this.pop?.kind === 'items' && this.pop.element === key;
   }
 
+  /** The list stays open beside what was opened from it, but lets go of the keyboard: Enter is the card's, not the row's. */
+  private leaveList(): void {
+    const focused = this.root.activeElement;
+    if (focused instanceof HTMLElement && this.changesList.contains(focused)) focused.blur();
+  }
+
   /** Goes to the page something was made on, to show it there. */
   private showOn(page: string, id: string): void {
     remember(ASKED, id, true);
@@ -1431,6 +1437,7 @@ class Editor {
       return;
     }
     node.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    this.leaveList();
     this.wordings.open(node, request);
     this.render();
   }
@@ -1991,6 +1998,7 @@ class Editor {
       this.showOn(edit.page, edit.id);
       return;
     }
+    this.leaveList();
     // A note that is done has no marker any more. Asked for, it gets one back.
     this.revealed.add(edit.id);
     this.renderMarkers();
