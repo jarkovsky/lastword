@@ -32,13 +32,14 @@
     "lastword": "./dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/*.tsbuildinfo"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
-    "test": "tsc -p tsconfig.json && node --test \"test/*.test.js\"",
-    "test:browser": "tsc -p tsconfig.json && node --test --test-concurrency=1 \"test/browser/*.test.js\""
+    "build": "tsc -b",
+    "dev": "tsc -b --watch --preserveWatchOutput",
+    "test": "tsc -b && node --test \"test/*.test.js\"",
+    "test:browser": "tsc -b && node --test --test-concurrency=1 \"test/browser/*.test.js\""
   },
   "dependencies": {
     "@babel/parser": "^8.1.0",

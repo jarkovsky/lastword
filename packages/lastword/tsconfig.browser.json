@@ -1,0 +1,11 @@
+{
+  // What the page loads as it is compiled. Without Node's types, so that nothing of Node is used there by mistake.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "types": [],
+    "tsBuildInfoFile": "dist/browser.tsbuildinfo"
+  },
+  "include": ["src/client", "src/shared"],
+  "exclude": []
+}
