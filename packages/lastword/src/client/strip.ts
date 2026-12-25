@@ -8,7 +8,7 @@ import { type Child, button, glyph, h } from './build.js';
  * browser plays it, and no agent is pointed at it.
  */
 
-export interface StripPicture {
+interface StripPicture {
   /** Its address, or what puts the picture into the image once it is got. */
   src: string | ((image: HTMLImageElement) => void);
   at: number;

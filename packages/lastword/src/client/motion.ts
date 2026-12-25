@@ -20,7 +20,7 @@ export interface Row extends ElementAt {
 }
 
 /** A transition or animation as the browser reported it, before it is cut down to what an agent is handed. */
-export interface Seen {
+interface Seen {
   kind: Movement['kind'];
   name?: string;
   property?: string;

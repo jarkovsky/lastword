@@ -3,12 +3,13 @@ import { tryWhy } from '../shared/why.js';
 import { button, glyph, h, titled } from './build.js';
 import type { Pop } from './card.js';
 import { ORIGINAL_TITLE, type TabActions, askLine, originalKey, showsOriginal, stepOf, versionTab } from './choices.js';
-import { remember } from './dom.js';
 import { whenReleased } from './held.js';
 import type { Peek } from './peek.js';
 import type { Mode } from './rail.js';
 import type { Session } from './session.js';
 import { apart } from './spots.js';
+import { pictured } from './status.js';
+import { thisTab } from './storage.js';
 
 /**
  * Versions of a note's element, as the person asks for them, compares them and tries them. An agent builds each one
@@ -16,32 +17,8 @@ import { apart } from './spots.js';
  * A version the hub keeps whole can be tried: the hub puts its code in, and the element itself shows it.
  */
 
-/** The numbers of the versions the page took a picture of: those there are to compare. */
-export const pictured = (edit: Edit): number[] => (edit.versions?.list ?? []).flatMap((version, index) => (version.seen === 'shown' ? [index + 1] : []));
-
 /** Whether the versions of a note are still being made. */
 const making = (edit: Edit & { versions: Versions }): boolean => edit.status === 'working' || edit.status === 'sent';
-
-/** How a note's versions stand, for the head of its entry. Null when the note's own state says it. */
-export function versionsLine(edit: Edit): string | null {
-  if (!inRound(edit)) return null;
-  const { versions } = edit;
-  const next = `Building version ${versions.list.length + 1} of ${versions.count}`;
-  if (edit.status === 'working') {
-    if (versions.waiting) return `Taking a picture of version ${versions.waiting} of ${versions.count}`;
-    return versions.turn === 'back' ? 'Putting the code back' : next;
-  }
-  // Between one turn and the next.
-  if (edit.status === 'sent' && (versions.dirty || versions.list.length)) return versions.dirty ? 'Putting the code back' : next;
-  if (edit.status === 'landed') {
-    if (versions.live) return `Version ${versions.live} is in the code now`;
-    const count = pictured(edit).length;
-    return `${count} ${count === 1 ? 'version' : 'versions'} to compare`;
-  }
-  if (edit.status === 'failed' && versions.live) return `Version ${versions.live} is still in the code`;
-  if (edit.status === 'failed' && versions.dirty) return 'The code may still hold a version';
-  return null;
-}
 
 /** Whether a version of a note can be tried in the code: the hub keeps it whole, and the versions are ready. */
 const tryable = (edit: Edit & { versions: Versions }, number: number): boolean =>
@@ -209,9 +186,6 @@ export class Flip {
   }
 }
 
-/** Where a tab keeps the note whose card was open on the version it tries (`VersionsCard.trialCard`). */
-const TRIAL_CARD = 'lastword:trial-card';
-
 /** What the card of a note's versions needs of the editor it is drawn in. */
 export interface VersionsHost {
   /** The card the editor has open now. */
@@ -233,13 +207,7 @@ export class VersionsCard {
    * The note whose card was last open on a version this tab tries, kept for as long as the tab is: a page loaded
    * again opens that card once more, and not one the person had closed, which leaves the version in the code.
    */
-  trialCard = ((): string => {
-    try {
-      return sessionStorage.getItem(TRIAL_CARD) ?? '';
-    } catch {
-      return '';
-    }
-  })();
+  trialCard = thisTab.recall('trial-card') ?? '';
 
   constructor(
     private readonly session: Session,
@@ -257,7 +225,7 @@ export class VersionsCard {
   /** Says which note's card is open on the version this tab tries, or, with '', that none is. */
   markTrialCard(id: string): void {
     this.trialCard = id;
-    remember(TRIAL_CARD, id, true);
+    thisTab.remember('trial-card', id);
   }
 
   /**

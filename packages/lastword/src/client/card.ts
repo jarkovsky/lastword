@@ -5,8 +5,8 @@ import { type Piece, wordDiff } from './diff.js';
 import { normalize } from './dom.js';
 import type { Peek } from './peek.js';
 import { type Session, inHand } from './session.js';
-import { answered, clip, comparing, statusLine } from './status.js';
-import { type Flip, type VersionsCard, pictured, versionsPart } from './versions.js';
+import { answered, comparing, pictured, shorten, statusLine } from './status.js';
+import { type Flip, type VersionsCard, versionsPart } from './versions.js';
 
 /**
  * The cards the editor opens over the page (`Pop`), and on the card of an element the entry of each change: what it
@@ -102,7 +102,7 @@ export class Items {
     );
     const turnedDown = (): HTMLElement => h('div', { class: 'turn' }, 'You rejected the change.');
     if (edit.kind === 'note') {
-      if (edit.quote) item.append(h('div', { class: 'quote' }, `“${clip(edit.quote, 160)}”`));
+      if (edit.quote) item.append(h('div', { class: 'quote' }, `“${shorten(edit.quote, 160)}”`));
       // A note is a conversation: what was said before, oldest first, then what is asked now.
       // What the person recorded of the page goes with what they said then.
       for (const turn of edit.thread ?? []) {

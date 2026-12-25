@@ -1,5 +1,6 @@
 import { ALT, glyph, h, keepCaret } from './build.js';
 import { Drag, glide } from './drag.js';
+import { thisBrowser } from './storage.js';
 
 /** What the editor does with a click: nothing, retype the text, or pin a note. */
 export type Mode = 'off' | 'edit' | 'note';
@@ -10,8 +11,11 @@ interface RailSpot {
   at: number;
 }
 
-/** Where this browser remembers the place the tools were dragged to. */
-const STORED = 'lastword:tools';
+/** Where the person last put the tools in this browser. */
+function keptSpot(): RailSpot | null {
+  const [side, at] = (thisBrowser.recall('tools') ?? '').split(' ');
+  return (side === 'left' || side === 'right') && Number(at) >= 0 && Number(at) <= 1 ? { side, at: Number(at) } : null;
+}
 
 /**
  * The tools, down a side edge of the window: a button for each mode, one of which is always on. They start on
@@ -26,7 +30,7 @@ export class Rail {
   /** Where the tools were last put, from the top of the window. */
   private top = NaN;
   /** Where the person dragged the tools to. Null leaves them where they start. */
-  private spot: RailSpot | null = null;
+  private spot = keptSpot();
   /** What the tools last kept clear of. */
   private parts: (DOMRect | null)[] = [];
   private readonly drag = new Drag(this.el);
@@ -40,14 +44,6 @@ export class Rail {
     private readonly cardTop: (side: 'left' | 'right') => number | null,
   ) {
     this.el.addEventListener('pointerdown', (event) => this.onRailDown(event));
-  }
-
-  /** Puts the tools where the person last put them in this browser. Throws where storage is blocked. */
-  restore(): void {
-    const spot = JSON.parse(localStorage.getItem(STORED) ?? 'null') as Partial<RailSpot> | null;
-    if (spot && (spot.side === 'left' || spot.side === 'right') && typeof spot.at === 'number' && spot.at >= 0 && spot.at <= 1) {
-      this.spot = { side: spot.side, at: spot.at };
-    }
   }
 
   /** Draws the tools for the mode that is on. While the editor is hidden they are not there. */
@@ -99,12 +95,7 @@ export class Rail {
   /** Puts the tools where the person wants them, or back where they start, and remembers it in this browser. */
   private moveRail(spot: RailSpot | null): void {
     this.spot = spot && { side: spot.side, at: Math.min(Math.max(spot.at, 0), 1) };
-    try {
-      if (this.spot) localStorage.setItem(STORED, JSON.stringify(this.spot));
-      else localStorage.removeItem(STORED);
-    } catch {
-      // Not remembered across reloads, nothing else is lost.
-    }
+    thisBrowser.remember('tools', this.spot && `${this.spot.side} ${this.spot.at}`);
     // They glide to their place from where they are seen now, whichever edge that place is at.
     const from = this.el.getBoundingClientRect();
     this.el.classList.add('dragging');

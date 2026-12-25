@@ -24,17 +24,12 @@ export class Spots {
   ) {}
 
   /** What was decided for `part` about `subject`, decided anew for another subject or when the page is at rest. */
-  private decide<T>(part: string, subject: unknown, decide: () => T): T {
+  decide<T>(part: string, subject: unknown, decide: () => T): T {
     const kept = this.decided.get(part);
     if (kept && kept.subject === subject && !this.settled()) return kept.value as T;
     const value = decide();
     this.decided.set(part, { subject, value });
     return value;
-  }
-
-  /** Whether something goes above what it belongs to. */
-  goesAbove(part: string, subject: unknown, decide: () => boolean): boolean {
-    return this.decide(part, subject, decide);
   }
 
   /**
@@ -44,8 +39,7 @@ export class Spots {
    * Of those places, the first that keeps clear of the agent's card on the bottom edge is taken, and a card
    * next to its part moves up for it. When none does, the card lies over the agent's card rather than over
    * what it is about.
-   * `drop` is how far down a card next to its part starts, to leave that part's corner free, and
-   * `around` is the box such a card keeps clear of: the element, when `rect` is only what it holds.
+   * `around` is the box a card next to its part keeps clear of: the element, when `rect` is only what it holds.
    * `keep` is what the card is to leave in sight before all else, such as versions of an element being compared:
    * the places under it, over it and next to it come first, and the others only when none of those is free.
    */
@@ -55,7 +49,6 @@ export class Spots {
     rect: DOMRect,
     box: DOMRect,
     wide: boolean,
-    drop = 0,
     around: DOMRect = rect,
     keep?: DOMRect,
   ): { left: number; top: number } {
@@ -64,8 +57,8 @@ export class Spots {
     const width = window.innerWidth;
     const height = window.innerHeight;
     const at = (spot: Spot): { left: number; top: number } => {
-      if (spot.side === 'right') return { left: rect.right + spot.dx + gap, top: rect.top - 4 + drop + spot.dy };
-      if (spot.side === 'left') return { left: rect.left + spot.dx - gap - box.width, top: rect.top - 4 + drop + spot.dy };
+      if (spot.side === 'right') return { left: rect.right + spot.dx + gap, top: rect.top - 4 + spot.dy };
+      if (spot.side === 'left') return { left: rect.left + spot.dx - gap - box.width, top: rect.top - 4 + spot.dy };
       if (spot.side === 'over') return { left: rect.left + spot.dx, top: rect.top + spot.dy };
       const left = Math.min(Math.max(edge, rect.left - 4), width - box.width - edge);
       return { left, top: (spot.side === 'above' ? rect.top - box.height - gap : rect.bottom + gap) + spot.dy };
@@ -74,7 +67,7 @@ export class Spots {
       const lowest = Math.max(edge, height - box.height - edge);
       const farthest = Math.max(edge, width - box.width - edge);
       // Beside something near the bottom of the window, the card moves up to stay in view.
-      const level = Math.min(Math.max(rect.top - 4 + drop, edge), lowest) - (rect.top - 4 + drop);
+      const level = Math.min(Math.max(rect.top - 4, edge), lowest) - (rect.top - 4);
       const places: Spot[] = [];
       if (keep) {
         if (keep.bottom + gap + box.height <= height - edge) places.push({ side: 'below', dx: 0, dy: keep.bottom - rect.bottom });

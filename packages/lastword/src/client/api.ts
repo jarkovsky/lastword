@@ -173,42 +173,29 @@ export class HubClient {
    * a little later each time the hub is still away. Only one stream is open at a time, and only one ticket is asked
    * for at a time.
    */
-  subscribe(onState: (state: HubState) => void, onDown: () => void, tab: string, page: () => string): () => void {
-    let source: EventSource | null = null;
-    let timer = 0;
-    let stopped = false;
+  subscribe(onState: (state: HubState) => void, onDown: () => void, tab: string, page: () => string): void {
     let wait = FIRST_RETRY_MS;
     const again = (): void => {
-      if (stopped) return;
       onDown();
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => void connect(), wait);
+      window.setTimeout(() => void connect(), wait);
       wait = Math.min(wait * 2, LAST_RETRY_MS);
     };
     const connect = async (): Promise<void> => {
       const ticket = await this.ticket().catch(() => undefined);
-      if (stopped) return;
       // Turned away, the page stays as it is when the hub cannot be reached: asking again would be turned away again.
       if (ticket === null) return onDown();
       if (ticket === undefined) return again();
       const query = `ticket=${encodeURIComponent(ticket)}&tab=${encodeURIComponent(tab)}&page=${encodeURIComponent(page())}`;
-      const opened = new EventSource(`${this.config.hub}/api/events?${query}`);
-      source = opened;
-      opened.onmessage = (event) => {
+      const stream = new EventSource(`${this.config.hub}/api/events?${query}`);
+      stream.onmessage = (event) => {
         wait = FIRST_RETRY_MS;
         onState(JSON.parse(event.data as string) as HubState);
       };
-      opened.onerror = () => {
-        opened.close();
-        if (source === opened) source = null;
+      stream.onerror = () => {
+        stream.close();
         again();
       };
     };
     void connect();
-    return () => {
-      stopped = true;
-      window.clearTimeout(timer);
-      source?.close();
-    };
   }
 }

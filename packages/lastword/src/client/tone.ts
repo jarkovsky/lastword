@@ -78,7 +78,7 @@ function behindMiddle(editor: Element): Shade | null {
 }
 
 /** Whether the page under the editor is dark. `editor` is the editor's own element, which is not part of the page. */
-export function pageIsDark(editor: Element): boolean {
+function pageIsDark(editor: Element): boolean {
   const shade = painted(document.body) ?? painted(document.documentElement) ?? behindMiddle(editor);
   if (shade) return shade.luminance < DARK_BELOW;
   const scheme = getComputedStyle(document.documentElement).colorScheme;

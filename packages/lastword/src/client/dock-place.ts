@@ -1,4 +1,5 @@
 import { Drag, glide } from './drag.js';
+import { thisBrowser } from './storage.js';
 
 /** Where the agent's card sits on the bottom edge of the window. */
 type DockSpot = 'left' | 'middle' | 'right';
@@ -9,9 +10,6 @@ type DockSpot = 'left' | 'middle' | 'right';
  * the styles). A narrower window, such as a phone's, has one place for it, the right corner, and nothing to drag.
  */
 const ROOM_FOR_THREE = 2 * 372 + 3 * 12;
-
-/** Where this browser remembers the place the card was dragged to. */
-const STORED = 'lastword:card';
 
 /**
  * Where the agent's card sits on the bottom edge of the window: in the right corner until the person drags it
@@ -36,14 +34,10 @@ export class DockPlace {
     private readonly shown: () => boolean,
     private readonly moved: () => void,
   ) {
+    const kept = thisBrowser.recall('card');
+    if (kept === 'left' || kept === 'middle') this.spot = kept;
     head.addEventListener('pointerdown', (event) => this.onDockDown(event));
     this.drag = new Drag(dock);
-  }
-
-  /** Puts the card where the person last put it in this browser. Throws where storage is blocked. */
-  restore(): void {
-    const card = localStorage.getItem(STORED);
-    if (card === 'left' || card === 'middle') this.spot = card;
   }
 
   /** Whether this window is wide enough for the agent's card to have three places, and so to be moved. */
@@ -99,12 +93,7 @@ export class DockPlace {
   /** Puts the agent's card at one of its places, gliding there from where it was let go, and remembers it in this browser. */
   private moveDock(spot: DockSpot, from: DOMRect): void {
     this.spot = spot;
-    try {
-      if (spot === 'right') localStorage.removeItem(STORED);
-      else localStorage.setItem(STORED, spot);
-    } catch {
-      // Not remembered across reloads, nothing else is lost.
-    }
+    thisBrowser.remember('card', spot === 'right' ? null : spot);
     this.place();
     // The tools take the room the card left, or make room for it.
     this.moved();

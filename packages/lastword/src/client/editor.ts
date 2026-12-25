@@ -1,11 +1,11 @@
-import { type AgentActivity, CLIP_SECONDS, type ClientConfig, type Clip, type Edit, type VariationRequest, aboutPage, inRound } from '../shared/protocol.js';
+import { type AgentActivity, CLIP_SECONDS, type ClientConfig, type Clip, type Edit, type VariationRequest, inRound } from '../shared/protocol.js';
 import { HubClient } from './api.js';
-import { ALT, type Child, MOD, button, glyph, grow, h, isMac, keepCaret, line, onEnter, sendButton, solid, tool } from './build.js';
+import { ALT, type Child, MOD, button, glyph, grow, h, isMac, keepCaret, line, onEnter, sendButton, solid } from './build.js';
 import { type Pop, Items } from './card.js';
 import { askLine } from './choices.js';
 import { type ClipHost, ClipRecorder, ClipSlot } from './clip.js';
 import { DockPlace } from './dock-place.js';
-import { DARK_ATTR, HOST_TAG, MODE_ATTR, STYLE_ATTR, blockFor, cloneOf, fillsLine, inUi, placeCaret, rectOf, remember, textAt, textNodesIn } from './dom.js';
+import { DARK_ATTR, HOST_TAG, MODE_ATTR, STYLE_ATTR, blockFor, cloneOf, fillsLine, inUi, placeCaret, rectOf, textAt, textNodesIn } from './dom.js';
 import { HOVER_EVENTS, cancelsDefault } from './events.js';
 import { LANDED_MARK_MS, MARKER_SIZE, type Marker, type Wording, covered, holdsBlocks, markedRect, markerSpot, stillChanged, toneOf } from './markers.js';
 import { Peek } from './peek.js';
@@ -16,8 +16,9 @@ import { wrapsTo } from './ring.js';
 import { Session } from './session.js';
 import { Spots } from './spots.js';
 import { ClipPictures } from './pictures.js';
-import { answered, clip, comparing, startsClaudeCode, statusLine, summary, toDecide, versionInCode } from './status.js';
+import { agentStatus, answered, changesOf, comparing, shorten, startsClaudeCode, statusLine, summary, tally, toDecide, versionInCode } from './status.js';
 import { keptStrip } from './strip.js';
+import { thisBrowser, thisTab } from './storage.js';
 import { css, pageCss } from './styles.js';
 import { type Target, isText, nameOf, targetAt } from './target.js';
 import { EXPLAIN_ATTR, Tips } from './tip.js';
@@ -108,9 +109,6 @@ function floatingAt(x: number, y: number, own: Element): DOMRect | null {
   return null;
 }
 
-/** Where this tab remembers which part of the agent's card is open, and what the person asked to see on another page. */
-const PANEL = 'lastword:panel';
-const ASKED = 'lastword:asked';
 /** How long a page has to show what was asked for: its text may come from data that is still loading. */
 const ASKED_MS = 8000;
 
@@ -415,20 +413,15 @@ class Editor {
       this.session.tab,
       () => this.session.page,
     );
-    try {
-      this.live = localStorage.getItem('lastword:live') === '1';
-      this.open = localStorage.getItem('lastword:open') === '1';
-      this.rail.restore();
-      this.dockPlace.restore();
-      const mode = sessionStorage.getItem('lastword:mode');
-      if (this.open && (mode === 'edit' || mode === 'note')) this.setMode(mode);
-      const tab = sessionStorage.getItem(PANEL);
-      if (this.open && (tab === 'changes' || tab === 'agent')) this.showPanel(tab);
-      const asked = sessionStorage.getItem(ASKED);
-      sessionStorage.removeItem(ASKED);
-      if (this.open && asked) this.asked = { id: asked, until: Date.now() + ASKED_MS };
-    } catch {
-      // Storage can be blocked; the editor then starts hidden and switched off.
+    this.live = thisBrowser.recall('live') === '1';
+    this.open = thisBrowser.recall('open') === '1';
+    const asked = thisTab.take('asked');
+    if (this.open) {
+      const mode = thisTab.recall('mode');
+      if (mode === 'edit' || mode === 'note') this.setMode(mode);
+      const tab = thisTab.recall('panel');
+      if (tab === 'changes' || tab === 'agent') this.showPanel(tab);
+      if (asked) this.asked = { id: asked, until: Date.now() + ASKED_MS };
     }
     this.render();
   }
@@ -473,7 +466,7 @@ class Editor {
   private setOpen(open: boolean): void {
     if (this.open === open) return;
     this.open = open;
-    remember('lastword:open', open ? '1' : '0');
+    thisBrowser.remember('open', open ? '1' : '0');
     // A page can change its colours in ways nothing tells of, such as a rule of its style sheets: called, the
     // editor looks again.
     if (open) this.readTone();
@@ -502,7 +495,7 @@ class Editor {
     this.mode = mode;
     // A click that still waits for the hub was made in the mode that is over.
     this.activations++;
-    remember('lastword:mode', mode, true);
+    thisTab.remember('mode', mode);
     this.session.commit();
     this.hover = null;
     this.hoverInfo = null;
@@ -848,27 +841,8 @@ class Editor {
 
   // ---- Actions ----
 
-  /** Changes and notes, without the messages written to the agent, which live in the conversation. */
   private changes(): Edit[] {
-    return this.session.state.edits.filter((edit) => !aboutPage(edit));
-  }
-
-  /** How many changes stand where, and how many wait for the person: the button and the agent's card each say it their way. */
-  private tally(): { edits: Edit[]; pending: number; sent: number; moving: number; checking: number; bad: number; toPick: number; decide: number } {
-    const edits = this.changes();
-    const count = (...statuses: Edit['status'][]): number => edits.filter((edit) => statuses.includes(edit.status)).length;
-    return {
-      edits,
-      pending: count('pending'),
-      sent: count('sent'),
-      moving: count('working'),
-      // The agent is done with these: the page has yet to show them.
-      checking: count('applied'),
-      bad: count('failed', 'mismatch'),
-      toPick: this.session.state.variations.filter((request) => request.status === 'done').length,
-      // What an agent made of a note waits for the person like a wording that is there to pick.
-      decide: edits.filter(toDecide).length,
-    };
+    return changesOf(this.session.state);
   }
 
   /** Whether anything is there to take what is sent. */
@@ -931,7 +905,7 @@ class Editor {
 
   private setLive(on: boolean): void {
     this.live = on;
-    remember('lastword:live', on ? '1' : '0');
+    thisBrowser.remember('live', on ? '1' : '0');
     this.held.clear();
     this.render();
   }
@@ -950,7 +924,7 @@ class Editor {
     this.fitMessage();
     // The answer is worth watching come in.
     this.showPanel('agent');
-    const id = this.session.setNote(null, text, undefined, undefined, undefined, this.messageClip.change());
+    const id = this.session.setNote(null, text, { clip: this.messageClip.change() });
     this.messageClip.clear();
     void this.session.send([id]).then(() => this.render());
     this.render();
@@ -1075,7 +1049,7 @@ class Editor {
 
   /** Goes to the page something was made on, to show it there. */
   private showOn(page: string, id: string): void {
-    remember(ASKED, id, true);
+    thisTab.remember('asked', id);
     location.assign(page);
   }
 
@@ -1363,7 +1337,7 @@ class Editor {
         this.render();
         return;
       }
-      const id = this.session.setNote(block, note, existing?.id, quote, ask.count(), clip);
+      const id = this.session.setNote(block, note, { id: existing?.id, quote, versions: ask.count(), clip });
       this.selected = null;
       if (sendNow) void this.send([id]);
       this.render();
@@ -1400,7 +1374,7 @@ class Editor {
       h(
         'div',
         { class: 'card' },
-        said ? h('div', { class: 'quote' }, `“${clip(said, 160)}”`) : null,
+        said ? h('div', { class: 'quote' }, `“${shorten(said, 160)}”`) : null,
         input,
         ask.element,
         recorded.el,
@@ -1515,25 +1489,6 @@ class Editor {
     this.render();
   }
 
-  /** How the agent is, and fewer words for it, for where there is no room for the whole: a file by its name alone. */
-  private agentStatus(): { state: 'off' | 'ready' | 'idle' | 'busy'; label: string; short?: string } {
-    const { agent, activity, edits } = this.session.state;
-    const own = agent.own;
-    if (!this.session.online) return { state: 'off', label: 'Dev server unreachable', short: 'Offline' };
-    if (own?.running) {
-      const last = activity.findLast((line) => line.kind === 'step' || line.kind === 'start');
-      const label = last?.text ?? 'Claude Code is working…';
-      const short = label.replace(/\S*\/(\S+)/g, '$1');
-      return { state: 'busy', label, ...(short !== label ? { short } : {}) };
-    }
-    if (edits.some((edit) => edit.status === 'working')) return { state: 'busy', label: 'Your agent is working…' };
-    if (agent.waiting) return { state: 'ready', label: 'Your agent is listening' };
-    if (own?.enabled && own.available) return { state: 'ready', label: 'Claude Code ready' };
-    if (own?.enabled && own.available === undefined) return { state: 'idle', label: 'Looking for Claude Code…' };
-    if (agent.connected) return { state: 'idle', label: 'Agent connected' };
-    return { state: 'off', label: 'No agent' };
-  }
-
   /**
    * Puts the button where the agent's card is, so that calling the editor does not move it across the window:
    * in the card's corner, or in the middle of the bottom edge. There it moves aside from whatever else floats
@@ -1568,9 +1523,9 @@ class Editor {
 
   /** The button that is left while the editor is hidden. It says when something waits, is being done, or went wrong. */
   private renderLauncher(): void {
-    const { pending, sent, moving, bad, toPick, decide } = this.tally();
+    const { pending, sent, moving, bad, toPick, decide } = tally(this.session.state);
     const waiting = pending + decide + toPick;
-    const busy = this.agentStatus().state === 'busy' || sent + moving > 0;
+    const busy = agentStatus(this.session.state, this.session.online).state === 'busy' || sent + moving > 0;
     // While the page is recorded, the control that stops it is all there is of the editor.
     const hidden = this.open || this.recorder.on;
     if (!this.changed('launcher', hidden, waiting, bad, busy)) return;
@@ -1672,7 +1627,7 @@ class Editor {
   private showPanel(tab: 'changes' | 'agent' | null): void {
     this.panelOpen = !!tab;
     if (tab) this.tab = tab;
-    remember(PANEL, tab ?? '', true);
+    thisTab.remember('panel', tab);
   }
 
   private togglePanel(tab: 'changes' | 'agent'): void {
@@ -1685,8 +1640,8 @@ class Editor {
 
   /** The agent's card: what it is doing, what waits to be sent, the conversation when it is open, and a place to write. */
   private renderDock(): void {
-    const { edits, pending, sent: waiting, moving, checking, bad, toPick, decide } = this.tally();
-    const status = this.agentStatus();
+    const { edits, pending, sent: waiting, moving, checking, bad, toPick, decide } = tally(this.session.state);
+    const status = agentStatus(this.session.state, this.session.online);
     const own = this.session.state.agent.own;
     // When all that is left is what has landed, the card's first line has the one button that clears it.
     const clears = !!edits.length && !(bad || pending || waiting || moving || checking || toPick || decide);
@@ -1726,6 +1681,7 @@ class Editor {
       const count = h('span', { class: 'count' }, summary);
       const words = h('span', { class: 'text' }, says[0] ?? '');
       const stop = own?.running ? h('span', null, 'Stop') : null;
+      const hides = `Hide Last Word (${ALT}L)`;
       this.head.replaceChildren(
         ...solid([
           h(
@@ -1767,7 +1723,7 @@ class Editor {
             status.state === 'busy' ? h('span', { class: 'spinner' }) : h('span', { class: 'dot' }),
             words,
           ),
-          tool(`Hide Last Word (${ALT}L)`, [glyph('hide')], () => this.setOpen(false), 'hide'),
+          h('button', { class: 'tool hide', type: 'button', title: hides, 'aria-label': hides, onmousedown: keepCaret, onclick: () => this.setOpen(false) }, glyph('hide')),
         ]),
       );
       this.headFit = { count, summary, parts: shown, words, says, stop, width: 0 };
@@ -1919,7 +1875,7 @@ class Editor {
               onclick: () => this.revealWordings(request),
             },
             glyph('layers'),
-            h('span', { class: 'what' }, h('div', null, `“${clip(request.text, 44)}”`), h('small', null, state + (request.page === page ? '' : ` · on ${request.page}`))),
+            h('span', { class: 'what' }, h('div', null, `“${shorten(request.text, 44)}”`), h('small', null, state + (request.page === page ? '' : ` · on ${request.page}`))),
           ),
         );
       }
@@ -2278,7 +2234,7 @@ class Editor {
           this.tag.replaceChildren(...(this.hoverInfo.locked ? [glyph('lock')] : []), this.hoverInfo.text);
         }
         this.tag.classList.toggle('locked', this.hoverInfo.locked);
-        const above = this.spots.goesAbove('tag', hover.block, () => hoverRect.top - 27 > 4);
+        const above = this.spots.decide('tag', hover.block, () => hoverRect.top - 27 > 4);
         this.pins.place(this.tagPin, hover.block, Math.max(4, hoverRect.left - 4), above ? hoverRect.top - 27 : hoverRect.bottom + 7);
       } else {
         this.tagPin.show(false);
@@ -2349,7 +2305,7 @@ class Editor {
         const box = this.popPin.el.getBoundingClientRect();
         // Versions being compared are kept in sight, the largest of them, wherever the window has room for that.
         const keep = (own && pop.compared?.(own)) || undefined;
-        const at = this.spots.beside('pop', pop, rect, box, !!pop.wide, 0, around, keep);
+        const at = this.spots.beside('pop', pop, rect, box, !!pop.wide, around, keep);
         this.pins.place(this.popPin, pop.anchor?.() ?? (pop.element?.isConnected ? pop.element : null), Math.round(at.left), Math.round(at.top));
         arriveFrom(this.popover, at, rect, box);
       }
@@ -2369,15 +2325,7 @@ class Editor {
  * Neither is a person editing copy, and both should meet the app as it is: no button to click by mistake,
  * nothing of the editor's in the picture. Such a browser gets the editor only when it asks for it.
  */
-function driven(): boolean {
-  if (!navigator.webdriver) return false;
-  try {
-    return localStorage.getItem('lastword:driven') !== '1';
-  } catch {
-    // Storage is blocked, so it cannot have asked.
-    return true;
-  }
-}
+const driven = (): boolean => navigator.webdriver && thisBrowser.recall('driven') !== '1';
 
 function start(): void {
   const config = window.__lastWord;

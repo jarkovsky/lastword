@@ -156,7 +156,7 @@ export class Pins {
     private readonly host: HTMLElement,
     private readonly css: string,
     private readonly mayName: (element: Element) => boolean,
-    private readonly made: (root: ShadowRoot) => void = () => {},
+    private readonly made: (root: ShadowRoot) => void,
   ) {
     if (SHEETS) {
       this.sheet = new CSSStyleSheet();

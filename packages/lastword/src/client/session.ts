@@ -33,6 +33,7 @@ import { compareLook, takeLook } from './look.js';
 import { type Taken, toUpload } from './record.js';
 import { type Atom, type Change, atomsOf, keepEdgeSpace, lockAtom, textChanges, unlock } from './retype.js';
 import { Shots } from './shots.js';
+import { thisTab } from './storage.js';
 import { type SetAside, putBack, setUnseenAside } from './unseen.js';
 
 /** A text node that shows an edit instead of what the framework last rendered. */
@@ -43,7 +44,7 @@ interface Override {
 }
 
 /** A block being edited right now. The person types into `clone`; `block` is hidden and untouched. */
-export interface ActiveEdit {
+interface ActiveEdit {
   block: HTMLElement;
   clone: HTMLElement;
   /** A second copy that is never shown or typed into: the block as it is in source. */
@@ -74,7 +75,19 @@ interface Preview {
   clone: HTMLElement;
 }
 
-export interface SessionHooks {
+/** What else a note says, besides its words. */
+interface NoteOptions {
+  /** The note that is reworded. */
+  id?: string;
+  /** The words the person had selected, when the note is about those. */
+  quote?: string;
+  /** How many versions of the element it asks for. */
+  versions?: number;
+  /** What the person recorded of the page for it. Null takes away the clip it had. */
+  clip?: Taken | null;
+}
+
+interface SessionHooks {
   /** Something visible changed: edits, statuses, or where they sit on the page. */
   changed(): void;
   notify(message: string): void;
@@ -109,10 +122,6 @@ const FETCH_AFTER_MS = 2500;
 const FETCH_EVERY_MS = 3000;
 /** How long until a page that could not be loaded again, since the person was writing something, tries once more. */
 const RELOAD_AGAIN_MS = 1000;
-/** Where the edits this page was already reloaded for are remembered, so it happens once for each. */
-const RELOADED_KEY = 'lastword:reloaded';
-/** Where the name of this tab is while no page is open in it. */
-const TAB_KEY = 'lastword:tab';
 /** How long a mirrored text may keep showing an edit after the edit landed elsewhere on the page. */
 const LANDED_GRACE_MS = 3000;
 /**
@@ -906,14 +915,11 @@ export class Session {
   }
 
   /**
-   * Pins a request in words to an element, or rewords one that is already there.
-   * `quote` holds the words the person had selected, when the note is about those.
+   * Pins a request in words to an element, or rewords one that is there already.
    * Without an element the note is a message about the page as a whole.
-   * `versions` is how many versions of the element it asks for, if it does.
-   * `clip` is what the person recorded of the page for it: null takes away the clip it had, and nothing leaves it.
    */
-  setNote(block: HTMLElement | null, note: string, existingId?: string, quote?: string, versions?: number, clip?: Taken | null): string {
-    const previous = existingId ? this.edit(existingId) : undefined;
+  setNote(block: HTMLElement | null, note: string, { id, quote, versions, clip }: NoteOptions = {}): string {
+    const previous = id ? this.edit(id) : undefined;
     const target = block ? (this.previewOf(block)?.[1].block ?? block) : null;
     const now = Date.now();
     const edit: Edit = {
@@ -1698,14 +1704,10 @@ export class Session {
     }
     this.behind.clear();
     if (!waiting.length) return false;
-    try {
-      // Every edit that is waiting on this page is covered by the one reload.
-      for (const edit of this.pageEdits()) if (unproven(edit)) reloaded.add(edit.id);
-      sessionStorage.setItem(RELOADED_KEY, JSON.stringify([...reloaded].slice(-200)));
-    } catch {
-      // Without a place to remember it, a reload could repeat for ever. Leave the page as it is.
-      return false;
-    }
+    // Every edit that is waiting on this page is covered by the one reload.
+    for (const edit of this.pageEdits()) if (unproven(edit)) reloaded.add(edit.id);
+    // Not remembered, a reload could repeat for ever: the page is left as it is.
+    if (!thisTab.remember('reloaded', [...reloaded].slice(-200).join(' '))) return false;
     location.reload();
     return true;
   }
@@ -1786,35 +1788,18 @@ export class Session {
  * opened by the page, starts with a copy of that storage, and is not to take itself for this one.
  */
 function tabName(): string {
-  const take = (): string | null => {
-    const name = sessionStorage.getItem(TAB_KEY);
-    sessionStorage.removeItem(TAB_KEY);
-    return name;
-  };
-  try {
-    const name = take() ?? randomId();
-    window.addEventListener('pagehide', () => sessionStorage.setItem(TAB_KEY, name));
-    // Back from the browser's cache of pages it left, the page is alive again.
-    window.addEventListener('pageshow', (event) => event.persisted && take());
-    return name;
-  } catch {
-    // Storage is blocked: a page loaded again is a tab of its own.
-    return randomId();
-  }
+  const name = thisTab.take('tab') ?? randomId();
+  window.addEventListener('pagehide', () => thisTab.remember('tab', name));
+  // Back from the browser's cache of pages it left, the page is alive again.
+  window.addEventListener('pageshow', (event) => event.persisted && thisTab.take('tab'));
+  return name;
 }
 
 /** The name a picture of a note is kept under here: the note's own, and for one of its versions the number as well. */
 const lookKey = (id: string, number: number): string => (number ? `${id}:${number}` : id);
 
-/** The edits this tab has already reloaded the page for. */
-function reloadedFor(): Set<string> {
-  try {
-    const stored: unknown = JSON.parse(sessionStorage.getItem(RELOADED_KEY) ?? '[]');
-    return new Set(Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : []);
-  } catch {
-    return new Set();
-  }
-}
+/** The edits this tab has already loaded the page again for: it happens once for each. */
+const reloadedFor = (): Set<string> => new Set((thisTab.recall('reloaded') ?? '').split(' '));
 
 /** Where in source a resolved text was written, as `file:line:column`; the likeliest place when it is not certain. */
 function placeIn(resolution: Resolution | undefined): string | null {

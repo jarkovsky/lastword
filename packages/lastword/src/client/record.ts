@@ -34,7 +34,7 @@ const HEAD = 4096;
 /** How fast the film is recorded: enough for a page's words to stay sharp while it moves. */
 const FILM_BITS = 2_500_000;
 
-export interface Shot {
+interface Shot {
   /** Seconds from the start of the recording. */
   at: number;
   blob: Blob;

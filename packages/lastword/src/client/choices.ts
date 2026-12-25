@@ -17,7 +17,7 @@ export function stepOf(event: KeyboardEvent): 1 | -1 | 0 {
   return event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
 }
 
-export interface TabLook {
+interface TabLook {
   on: boolean;
   disabled?: boolean;
   /** Being written, built or pictured. */
@@ -74,7 +74,7 @@ export const originalKey = (): HTMLElement => h('kbd', { class: 'key' }, 'O');
 /** Which keys flip through versions. */
 export const flipHint = (): Child[] => [h('kbd', null, '← →'), ' flip', originalKey(), ' hold for original'];
 
-export interface AskLine {
+interface AskLine {
   count: number;
   /** The count was changed. */
   change(to: number): void;
@@ -97,6 +97,6 @@ export function askLine({ count, change, ask, title, label = 'Ask for versions',
       glyph(on ? 'check' : 'layers'),
       h('span', { class: 'label' }, label),
     ),
-    counter(count, change, true),
+    counter(count, change),
   );
 }

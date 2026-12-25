@@ -522,18 +522,6 @@ export function rectOf(anchor: HTMLElement | Text): DOMRect | null {
   return anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : null;
 }
 
-/**
- * Keeps a choice in this browser, across reloads, or with `tab` for as long as the tab is open.
- * Storage can be blocked: the choice is then not remembered, and nothing else is lost.
- */
-export function remember(key: string, value: string, tab = false): void {
-  try {
-    (tab ? sessionStorage : localStorage).setItem(key, value);
-  } catch {
-    // Not remembered across reloads.
-  }
-}
-
 /** Whether an element fills its line, so that what is beside it is not the rest of its sentence. */
 export function fillsLine(element: Element): boolean {
   return !getComputedStyle(element).display.startsWith('inline');
