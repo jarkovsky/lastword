@@ -56,13 +56,10 @@ export function withLastWord<Config extends object = Record<string, unknown>>(
 
     const wrapped: LooseConfig = {
       ...loose,
-      turbopack: {
-        ...loose.turbopack,
-        rules: { ...loose.turbopack?.rules, '*.tsx': rule, '*.jsx': rule },
-      },
+      turbopack: { ...loose.turbopack, rules: withRule(rule, loose.turbopack?.rules) },
       webpack(webpackConfig, webpackOptions) {
         webpackConfig.module.rules.unshift({
-          test: /\.[jt]sx$/,
+          test: /\.(jsx?|tsx)$/,
           exclude: /node_modules/,
           enforce: 'pre',
           use: [loader],
@@ -72,6 +69,15 @@ export function withLastWord<Config extends object = Record<string, unknown>>(
     };
     return wrapped as Config;
   };
+}
+
+/**
+ * Puts a rule before those the app has. Next.js runs every rule that matches a file, in order,
+ * and a stamp must name the line as it was written, before another loader changes it.
+ */
+function withRule(rule: object, theirs: Record<string, unknown> = {}): Record<string, unknown> {
+  const { '*.tsx': tsx = [], '*.jsx': jsx = [], '*.js': js = [], ...others } = theirs;
+  return { '*.tsx': [rule, tsx].flat(), '*.jsx': [rule, jsx].flat(), '*.js': [rule, js].flat(), ...others };
 }
 
 export default withLastWord;

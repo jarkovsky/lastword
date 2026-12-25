@@ -10,7 +10,8 @@ interface LoaderContext {
   resourcePath: string;
 }
 
-const ROOT_LAYOUT = /^(?:src\/)?app\/layout\.[jt]sx$/;
+/** Any layout may be a root one, as in `app/[lang]/layout.js`. The one that holds the body is. */
+const LAYOUT = /^(?:src\/)?app\/(?:.+\/)?layout\.(?:jsx?|tsx)$/;
 
 module.exports = function lastWordLoader(this: LoaderContext, source: string, inputMap: unknown): void {
   const callback = this.async();
@@ -28,7 +29,7 @@ module.exports = function lastWordLoader(this: LoaderContext, source: string, in
     const file = path.relative(root, resourcePath).split(path.sep).join('/');
     if (file.startsWith('..') || file.includes('node_modules/')) return callback(null, source, inputMap);
 
-    const bodyInsert = ROOT_LAYOUT.test(file)
+    const bodyInsert = LAYOUT.test(file)
       ? (): string | null => {
           // Next.js keeps compiled files between runs, and the hub may come back on
           // another port with another token. So nothing of this run is written here:
