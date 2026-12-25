@@ -36,7 +36,7 @@ async function askForVersions(page) {
   await click(page, growth, 0.5, 0.03);
   await noteField(page).waitFor();
   await page.keyboard.type('Make this one stand out');
-  await click(page, ui(page, '.ask .toggle'));
+  await click(page, ui(page, '.ask .go'));
   await click(page, ui(page, '.ask .stepper button[aria-label="Fewer"]'));
   await page.keyboard.press('Enter');
   await recorded();

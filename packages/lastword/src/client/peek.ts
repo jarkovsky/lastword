@@ -1,6 +1,8 @@
 import type { Look } from '../shared/protocol.js';
 import { button, glyph, h } from './build.js';
+import { originalKey, showsOriginal } from './choices.js';
 import { PEEK_ATTR, STAYS_ATTR, VEILED_ATTR } from './dom.js';
+import { whenReleased } from './held.js';
 import { groundOf, lookElement } from './look.js';
 import type { Pin, Pins } from './pins.js';
 import type { Before } from './session.js';
@@ -9,8 +11,8 @@ import type { Before } from './session.js';
 const EDGE = '0 0 0 1px rgba(24,24,27,.3), 0 10px 30px rgba(24,24,27,.22)';
 
 /**
- * "Hold to see before", on the card of a change: the page shows how it was for as long as the button is held,
- * and the editor holds still meanwhile. What a note changed is shown with a picture of how its element looked
+ * "Hold to see original", on the card of a change: the page shows how it was for as long as the button is held, or the
+ * key O, and the editor holds still meanwhile. What a note changed is shown with a picture of how its element looked
  * before, laid over that element.
  */
 export class Peek {
@@ -21,6 +23,8 @@ export class Peek {
   private readonly lookBox = h('div');
   /** The element whose earlier look is being shown: it is not drawn meanwhile. */
   private looking: HTMLElement | null = null;
+  /** What each button puts on the page while it is held. */
+  private shows = new WeakMap<HTMLElement, () => (() => void) | null>();
   /** Pictures made ready to show, so that a press shows one at once. */
   private pictures = new WeakMap<Look, HTMLElement>();
 
@@ -60,7 +64,9 @@ export class Peek {
    * returns what puts it back, or null when there is nothing to show.
    */
   holdToSee(show: () => (() => void) | null): HTMLButtonElement {
-    const held = button('Hold to see before', () => undefined, '', [glyph('eye')]);
+    const held = button('Hold to see original', () => undefined, '', [glyph('eye')]);
+    held.append(originalKey());
+    this.shows.set(held, show);
     held.addEventListener('mousedown', (event) => {
       if (event.button === 0) this.peek(held, show, 'mouse');
     });
@@ -71,6 +77,15 @@ export class Peek {
       this.peek(held, show, event.key);
     });
     return held;
+  }
+
+  /** The key O does what the button on the card does. Returns whether the key was used. */
+  key(event: KeyboardEvent): boolean {
+    const held = showsOriginal(event) ? this.card.querySelector<HTMLButtonElement>('.peek .btn') : null;
+    const show = held && this.shows.get(held);
+    if (!held || !show) return false;
+    if (!event.repeat) this.peek(held, show, event.key);
+    return true;
   }
 
   /**
@@ -100,11 +115,10 @@ export class Peek {
     this.card.classList.add('peeking');
     held.classList.add('held');
     this.host.setAttribute(PEEK_ATTR, '');
-    const listening = new AbortController();
     const end = (redraw = true): void => {
       if (this.ending !== end) return;
       this.ending = null;
-      listening.abort();
+      stopListening();
       undo();
       held.classList.remove('held');
       this.card.classList.remove('peeking');
@@ -112,25 +126,8 @@ export class Peek {
       // What changed meanwhile is drawn now, and everything goes to its place again.
       if (redraw) this.redraw();
     };
-    const release = (): void => end();
-    // A release outside the window may never be heard of: a pointer that moves with no button down was let go.
-    const moved = (event: PointerEvent): void => {
-      if (!(event.buttons & 1)) end();
-    };
-    const up = (event: KeyboardEvent): void => {
-      if (event.key === by) end();
-    };
+    const stopListening = whenReleased(by, () => end(), held);
     this.ending = end;
-    const heard = { capture: true, signal: listening.signal };
-    if (by === 'mouse') {
-      window.addEventListener('mouseup', release, heard);
-      window.addEventListener('pointercancel', release, heard);
-      window.addEventListener('pointermove', moved, heard);
-    } else {
-      window.addEventListener('keyup', up, heard);
-      held.addEventListener('blur', release, { signal: listening.signal });
-    }
-    window.addEventListener('blur', release, { signal: listening.signal });
   }
 
   /** Makes the picture of how an element looked ready to show, so that a press shows it at once. */

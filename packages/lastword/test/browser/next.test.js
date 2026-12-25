@@ -151,7 +151,7 @@ test('a note on one of several cards a server component renders keeps its place 
     };
     await until(where, 'the marker to be on the second card');
     await clickMarker(page, growth, 'A note');
-    const hold = cardButton(page, 'Hold to see before');
+    const hold = cardButton(page, 'Hold to see original');
     await hold.waitFor();
     await holdDown(page, hold);
     const picture = page.locator('last-word-pin [data-lw-look] article');
@@ -169,7 +169,7 @@ test('a note on one of several cards a server component renders keeps its place 
     await ui(page, '.rail').waitFor();
     await click(page, ui(page, '.dock .changes'));
     await click(page, ui(page, '.dock .row').first());
-    await cardButton(page, 'Hold to see before').waitFor();
+    await cardButton(page, 'Hold to see original').waitFor();
     assert.equal(await where(), true);
   } finally {
     await tidy(page);
@@ -332,6 +332,29 @@ test('a button is explained when the pointer comes to it from elsewhere in the e
   }
 });
 
+test('versions of a text on another page are opened there with one press on the list', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  try {
+    await click(page, page.locator('main h1'));
+    await typed(page).waitFor();
+    await click(page, tool(page, 'Ask for versions'));
+    await ui(page, '.wordings .tab.on:text-is("1")').waitFor();
+    await page.keyboard.press('Escape');
+    await page.goto(new URL('/changelog', page.url()).href);
+    await click(page, ui(page, '.dock .changes'));
+    await click(page, ui(page, '.dock .row:has-text("to pick from")'));
+    await page.waitForURL((url) => url.pathname === '/');
+    await ui(page, '.wordings .tab.on:text-is("1")').waitFor();
+    assert.equal(await page.locator('main h1:visible').textContent(), `${HEADING}, take 1`);
+    assert.ok(await ui(page, '.dock.open .list').isVisible());
+    await click(page, ui(page, '.wordings .btn:has-text("Keep the original")'));
+    await until(async () => (await page.locator('main h1').textContent()) === HEADING, 'the original to be back');
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('going from page to page inside the app keeps every change, and a page written in Markdown is retyped like any other', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply' });
   const page = await open('changelog');
@@ -369,6 +392,20 @@ test('going from page to page inside the app keeps every change, and a page writ
       'This page· 1',
       '/changelog· 1',
     ]);
+
+    // A change of another page is opened there with one press, and the list is still open when that page has loaded.
+    await click(page, ui(page, '.dock .list .row').nth(1));
+    await page.waitForURL((url) => url.pathname === '/changelog');
+    await ui(page, '.popover .item').waitFor();
+    assert.match(await ui(page, '.popover .item').textContent(), /All that is new, latest first/);
+    assert.ok(await ui(page, '.dock.open .list').isVisible());
+    // Once: loaded again, the page shows the list and no card.
+    await page.reload();
+    await ui(page, '.dock.open .list .row').first().waitFor();
+    await ui(page, '.marker').first().waitFor();
+    await page.waitForTimeout(600);
+    assert.equal(await ui(page, '.popover .item').count(), 0);
+
     await click(page, ui(page, '.dock .send'));
     await until(async () => (await edits()).every((edit) => edit.status === 'landed'), 'both edits to land', 30_000);
     assert.match(read(home), /<h1>Get paid sooner<\/h1>/);
@@ -393,7 +430,7 @@ test('versions of a card a server component renders are pictured as the server s
     await click(page, growth, 0.5, 0.03);
     await noteField(page).waitFor();
     await page.keyboard.type('Make this one stand out');
-    await click(page, ui(page, '.ask .toggle'));
+    await click(page, ui(page, '.ask .go'));
     await click(page, ui(page, '.ask .stepper button[aria-label="Fewer"]'));
     await page.keyboard.press('Enter');
     const [asked] = await recorded();

@@ -13,6 +13,7 @@
 //                   For a note that asks for versions: "versions": [{ "says", "changes" }], one for each version it
 //                   builds, and "breakAt" or "hangAt": the version it makes its changes for and then fails or hangs on.
 //                   "failBack": true fails to put a version back.
+//                   "options": [...] are the versions of a text it answers with, in place of its own.
 //                   "hangAfter": true makes the changes for a note and then hangs, as an agent that is stopped half way.
 // A note that comes with a clip has the pictures of the clip read first, each with a Read call, as the agent is
 // told to, whatever the turn is for; a picture that is not there fails the note.
@@ -50,7 +51,7 @@ if (plan.mode === 'fail') {
 if (argument('--output-format') === 'json') {
   // Other wordings for one text.
   await pause(delay);
-  const options = Array.from({ length: data.count }, (_, index) => `${data.instruction ? `${data.instruction}: ` : ''}${data.text}, take ${index + 1}`);
+  const options = plan.options ?? Array.from({ length: data.count }, (_, index) => `${data.instruction ? `${data.instruction}: ` : ''}${data.text}, take ${index + 1}`);
   process.stdout.write(JSON.stringify({ type: 'result', is_error: false, structured_output: { options } }));
   process.exit(0);
 }

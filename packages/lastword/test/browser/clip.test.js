@@ -677,7 +677,7 @@ test('the note box that asks for versions and holds a clip keeps every button in
       await page.evaluate((dark) => (dark ? (document.body.style.background = '#0e0f11') : document.body.style.removeProperty('background')), dark);
       await until(async () => (await page.locator('last-word-root').evaluate((root) => root.hasAttribute('data-lw-dark'))) === dark, `the ${shown} tone`);
       await startNote(page, 'The dialog covers the table');
-      await click(page, ui(page, '.sheet.note .ask .toggle'));
+      await click(page, ui(page, '.sheet.note .ask .go'));
       await click(page, ui(page, '.sheet.note .ask .stepper button[aria-label="More"]'));
       await click(page, ui(page, '.sheet.note .rec'));
       await stop(page).waitFor();
@@ -685,7 +685,7 @@ test('the note box that asks for versions and holds a clip keeps every button in
       await page.keyboard.press('Escape');
       await pictures(page, '.sheet.note');
       // Back from the recording, the box asks for what it asked before, and holds the clip as well.
-      assert.equal(await ui(page, '.sheet.note .ask .toggle').getAttribute('aria-pressed'), 'true', shown);
+      assert.equal(await ui(page, '.sheet.note .ask .go').getAttribute('aria-pressed'), 'true', shown);
       assert.equal(await ui(page, '.sheet.note .ask .stepper > span').textContent(), '4', shown);
       assert.equal(await noteField(page).inputValue(), 'The dialog covers the table');
       // Once the box has come in: it grows into place.

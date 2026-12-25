@@ -53,12 +53,13 @@ The file a text is written in is not shown on the page. One click opens it in yo
 
 Select a text and the tool can propose wording for it. There are two ways to ask:
 
-- **See variations.** Choose a count and get that many alternative wordings.
+- **Ask for versions.** Choose a count and get that many alternative wordings.
 - **Instruction.** Say what should change, such as "shorter" or "say what it does".
 
 Suggestions follow these rules:
 
-- They are shown in the text itself, one at a time, and you step through them, so you judge each where it will sit.
+- They are shown in the text itself, one at a time, and you flip through them, so you judge each where it will sit. The card you flip them with holds still.
+- The original is one key away: held, it is on show, and let go, the version you were looking at is back.
 - The one you keep becomes an ordinary pending edit, which you can still retype.
 - Until you keep one or turn them all down they wait on the text, through reloads and from page to page. Closing their card loses nothing.
 - Nothing changes in the code until you send.
@@ -208,3 +209,14 @@ On 14 December 2026, after notes were used for changes of look and layout in a r
 - **Changed:** a note was one request and one answer, and the only thing to do with the answer was "Dismiss", which said neither yes nor no. A note is now a conversation with three ways on: answer it ("even lighter"), resolve it, or reject it. A change of look is seldom right the first time, and a new note for each try lost what the tries had in common.
 - **Changed:** the marker of an answered note went once its card had been opened. It now waits until the person has decided, so that looking is not deciding.
 - **Ruled out:** putting the code back by the tool itself when a change is rejected. The tool writes the words of a retyped text and nothing else; it is the agent that undoes what an agent did, told what was replaced.
+
+## What the fourth trial changed
+
+On 25 December 2026, after a session with the Next.js demo:
+
+- **Changed:** the card of a text's versions moved with every version, because it hung on the end of the text. The room of the longest version is now measured first, and the card keeps clear of that and stays put.
+- **In:** holding a key to see the original, the same on every card. Comparing two versions with each other is flipping; comparing one with what it replaces is a glance.
+- **Changed:** versions of a text and versions of an element were asked for and flipped through in two different ways. They now share one line that asks, with its count in sight, and one row of tabs.
+- **Changed:** a note that asked for versions and said nothing else was dropped without a word. Asking for versions is a request of its own: it is sent, and the agent decides what they vary.
+- **Changed:** an item of the list that is on another page took the person to that page and left them there, with the list closed. It is now opened on arrival, and the list stays open from page to page.
+- **Changed:** a landed text left no trace on the page, which was then clean, and nobody could say any more what had been edited. It keeps a small dot, until the change is cleared.

@@ -47,7 +47,7 @@ async function askForVersions(page, count) {
   await page.mouse.click(heading.x, heading.y + 10);
   await noteField(page).waitFor();
   await page.keyboard.type('Show the features in another way');
-  await click(page, ui(page, '.ask .toggle'));
+  await click(page, ui(page, '.ask .go'));
   for (let at = 3; at !== count; at += count > at ? 1 : -1) await click(page, ui(page, `.ask .stepper button[aria-label="${count > at ? 'More' : 'Fewer'}"]`));
   await page.keyboard.press('Enter');
   await noteField(page).waitFor({ state: 'detached' });

@@ -38,7 +38,7 @@ async function askForVersions(page, text, count) {
   await page.mouse.click(heading.x, heading.y + 10);
   await noteField(page).waitFor();
   await page.keyboard.type(text);
-  await click(page, ui(page, '.ask .toggle'));
+  await click(page, ui(page, '.ask .go'));
   for (let at = 3; at !== count; at += count > at ? 1 : -1) await click(page, ui(page, `.ask .stepper button[aria-label="${count > at ? 'More' : 'Fewer'}"]`));
   assert.equal(await ui(page, '.ask .stepper > span').textContent(), String(count));
   // The caret stayed in the note.
