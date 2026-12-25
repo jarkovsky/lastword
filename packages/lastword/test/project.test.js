@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { ProjectIndex } from '../dist/core/project.js';
 import { matchTemplate } from '../dist/core/templates.js';
 import { BEFORE_AFTER, folder, stampOf, writeFiles } from './support.js';
@@ -937,4 +938,20 @@ test('matchTemplate needs some written words to hold on to', () => {
     { text: 'Sam', fixed: false },
     { text: '!', fixed: true },
   ]);
+});
+
+test('the project is read ahead of the first question, and leaves room for others meanwhile', async () => {
+  const words = (page) => Array.from({ length: 200 }, (_, i) => `<p>Text ${i} of page ${page}</p>`).join('');
+  const pages = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`src/Page${i}.tsx`, `export const Page = () => <main>${words(i)}</main>;`]));
+  const index = project(pages);
+  let done = false;
+  const warming = index.warm().then(() => (done = true));
+  let turns = 0;
+  while (!done) {
+    await setImmediate();
+    turns++;
+  }
+  await warming;
+  assert.ok(Object.keys(pages).every((file) => index.knows(file)));
+  assert.ok(turns > 3, `others had ${turns} turns`);
 });

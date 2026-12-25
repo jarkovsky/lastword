@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { secretLike } from '../hub/secrets.js';
 import type { Resolution, ResolveQuery } from '../shared/protocol.js';
 import { type Alias, readAliases } from './aliases.js';
@@ -24,6 +25,8 @@ const SOURCES = { files: /(?<!\.d)\.([cm]?[jt]sx?|mdx?|markdown)$/, leaveOut: [.
 const JSON_FILES = { files: /\.json$/, leaveOut: OUTPUT };
 const MAX_FILE_SIZE = 512 * 1024;
 const REFRESH_INTERVAL_MS = 300;
+/** How long reading ahead may keep the hub from answering. */
+const WARM_SLICE_MS = 10;
 
 interface CachedFile {
   mtimeMs: number;
@@ -62,6 +65,17 @@ export class ProjectIndex implements Files {
       this.update(file);
     }
     for (const file of this.files.keys()) if (!seen.has(file)) this.files.delete(file);
+  }
+
+  /** Reads the project ahead of the first question, a little at a time. It does not keep a hub that closes from ending. */
+  async warm(): Promise<void> {
+    let since = performance.now();
+    for (const file of this.walk(SOURCES)) {
+      this.update(file);
+      if (performance.now() - since < WARM_SLICE_MS) continue;
+      await setImmediate(undefined, { ref: false });
+      since = performance.now();
+    }
   }
 
   /** The project's files of a kind, by their path from the root. */

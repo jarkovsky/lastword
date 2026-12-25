@@ -453,6 +453,7 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
   });
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : 0;
+  void store.index.warm();
 
   return {
     port,
