@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, statSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
+import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { CLIPS_DIR, type Edit, type EditResult, type Look, type ResolveQuery, TOKEN_HEADER, type VariationRequest } from '../shared/protocol.js';
 import { FILM, MAX_CLIP_BYTES, readClip } from './clips.js';
@@ -72,14 +73,23 @@ export interface HubOptions {
  * events opened with a ticket that `/api/ticket` makes, needs the token in a header.
  */
 export async function startHub(root: string, options: HubOptions = {}): Promise<Hub> {
+  // The port comes first: a hub that cannot have it leaves nothing behind that would read or change the project.
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(options.port ?? 0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+
   const store = new Store(root, { direct: options.direct });
   const runner = options.agent ? new Runner(store, root, options.agent) : null;
   const token = options.token ?? randomBytes(24).toString('hex');
   const id = projectId(root);
 
-  const server = createServer((request, response) => {
+  server.on('request', (request, response) => {
     handle(request, response).catch((error: unknown) => {
-      if (!response.headersSent) send(response, 500, { error: String(error) });
+      if (!response.headersSent) send(response, error instanceof Refused ? error.status : 500, { error: error instanceof Refused ? error.message : String(error) });
       else response.end();
     });
   });
@@ -447,13 +457,6 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
   }, 5_000);
   sweeper.unref();
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(options.port ?? 0, '127.0.0.1', resolve);
-  });
-  const address = server.address();
-  const port = typeof address === 'object' && address ? address.port : 0;
-
   return {
     port,
     token,
@@ -499,7 +502,7 @@ function serveFile(response: ServerResponse, dir: string, name: string, headers:
   const part = range === undefined ? null : /^bytes=(\d*)-(\d*)$/.exec(range);
   if (!part || (!part[1] && !part[2])) {
     response.writeHead(200, type);
-    return void createReadStream(file).pipe(response);
+    return void pipeline(createReadStream(file), response, () => undefined);
   }
   // The last so many bytes, or from one byte to another, or to the end.
   const start = part[1] ? Number(part[1]) : Math.max(0, size - Number(part[2]));
@@ -509,7 +512,17 @@ function serveFile(response: ServerResponse, dir: string, name: string, headers:
     return void response.end();
   }
   response.writeHead(206, { ...type, 'accept-ranges': 'bytes', 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': String(end - start + 1) });
-  createReadStream(file, { start, end }).pipe(response);
+  pipeline(createReadStream(file, { start, end }), response, () => undefined);
+}
+
+/** A request that is answered with why it is refused. */
+class Refused extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
 async function readJson(request: IncomingMessage, most = MAX_BODY): Promise<unknown> {
@@ -517,9 +530,14 @@ async function readJson(request: IncomingMessage, most = MAX_BODY): Promise<unkn
   let size = 0;
   for await (const chunk of request) {
     size += (chunk as Buffer).length;
-    if (size > most) throw new Error('Request body is too large.');
-    chunks.push(chunk as Buffer);
+    // What is too much is still read, and dropped: a browser that is answered while it sends hears a broken connection.
+    if (size <= most) chunks.push(chunk as Buffer);
   }
+  if (size > most) throw new Refused(413, 'The request is too large.');
   if (!chunks.length) return {};
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new Refused(400, 'The request is not JSON.');
+  }
 }

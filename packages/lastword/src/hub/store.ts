@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { foldTypography } from '../core/markdown.js';
 import { ProjectIndex, linkedPackages, normalizeText } from '../core/project.js';
@@ -208,7 +208,12 @@ export class Store extends EventEmitter {
     this.index = new ProjectIndex(root);
     const dir = join(root, '.lastword');
     mkdirSync(dir, { recursive: true });
-    // The folder holds this machine's edits and the hub's token: it ignores itself, so it never reaches git.
+    // The folder holds the hub's token and whole files of the project: nobody else reads it, and it never reaches git.
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      // Someone else's folder.
+    }
     try {
       writeFileSync(join(dir, '.gitignore'), '*\n', { flag: 'wx' });
     } catch {
@@ -371,6 +376,7 @@ export class Store extends EventEmitter {
     this.made.delete(id);
     this.answered.delete(id);
     this.countsAtSend.delete(id);
+    this.wrote.delete(id);
     this.taken.delete(id);
     return this.edits.delete(id);
   }

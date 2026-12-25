@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { type HubInfo, dependOn, findHub, hubFile, readHubFile } from './ensure.js';
 import { startHub } from './server.js';
@@ -7,6 +7,9 @@ import { startHub } from './server.js';
  * Entry point of the hub process: `node main.js --root <project> [--parent <pid>]`.
  * Prints one line of JSON describing the hub, then serves until its parents are gone.
  */
+
+/** How long a hub may take to start before another process stops waiting for it. */
+const TURN_MS = 10_000;
 
 function argument(name: string): string | undefined {
   const index = process.argv.indexOf(`--${name}`);
@@ -35,12 +38,35 @@ function alive(pid: number): boolean {
   }
 }
 
-async function main(): Promise<void> {
-  mkdirSync(dirname(hubFile(root)), { recursive: true });
+/**
+ * Waits until no other process is starting a hub for the project, and gives what ends this one's turn. Dev servers
+ * that start at the same moment each ask for a hub: the first starts it, and the others then find it.
+ */
+async function takeTurn(): Promise<() => void> {
+  const lock = resolve(root, '.lastword', 'starting');
+  for (const end = Date.now() + TURN_MS; ; await new Promise((done) => setTimeout(done, 50))) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: 'wx' });
+      return () => rmSync(lock, { force: true });
+    } catch (error) {
+      // Where nothing can be written there are no turns to take.
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return () => undefined;
+    }
+    try {
+      if (!alive(Number(readFileSync(lock, 'utf8'))) || Date.now() > end) rmSync(lock, { force: true });
+    } catch {
+      // Its turn ended just now.
+    }
+  }
+}
 
-  // Two dev processes can ask for a hub at the same moment. The second one joins the first.
+async function main(): Promise<void> {
+  mkdirSync(dirname(hubFile(root)), { recursive: true, mode: 0o700 });
+
+  const endTurn = await takeTurn();
   const running = await findHub(root);
   if (running && (!firstParent || (await dependOn(running, firstParent)))) {
+    endTurn();
     process.stdout.write(`${JSON.stringify(running)}\n`);
     return;
   }
@@ -63,6 +89,7 @@ async function main(): Promise<void> {
   const hub = await startHub(root, { ...options, port: previous.port }).catch(() => startHub(root, options));
   const info: HubInfo = { port: hub.port, token: hub.token, pid: process.pid, root };
   writeFileSync(hubFile(root), JSON.stringify(info, null, 2), { mode: 0o600 });
+  endTurn();
   log(`started on port ${hub.port}`);
 
   const stop = async (reason: string): Promise<void> => {

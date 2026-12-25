@@ -77,9 +77,11 @@ function onPath(command: string): string | null {
   return null;
 }
 
-/** The command a person named, by an option or in the environment. */
+/** The command a person named, by an option or in the environment, without its arguments. Its path may hold spaces. */
 function named(command: string): Choice | null {
-  const [first] = command.trim().split(/\s+/);
+  const words = command.trim().split(' ');
+  const paths = words.map((_, index) => words.slice(0, words.length - index).join(' '));
+  const first = paths.find((path) => statSync(path, { throwIfNoEntry: false })?.isFile()) ?? words[0];
   if (!first || TERMINAL_EDITORS.has(plainName(first))) return null;
   const known = EDITORS.find((editor) => editor.command === plainName(first));
   return { name: known?.name ?? basename(first), command: first, style: known?.style ?? 'plain' };

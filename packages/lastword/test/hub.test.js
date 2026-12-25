@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -99,6 +99,22 @@ test('the stream of events opens with a ticket that serves once, for that stream
   assert.equal(await stream(`ticket=${many[0]}`), 401);
   assert.equal(await stream(`ticket=${many[1]}`), 200);
   assert.equal(await stream(`ticket=${many.at(-1)}`), 200);
+});
+
+test('a request that is not JSON, or is too large, is told so, and is no failure of the hub', async () => {
+  const post = (body) => fetch(`${base}/api/dismiss`, { method: 'POST', headers: { 'x-lastword-token': hub.token }, body });
+  assert.equal((await post('{"ids":')).status, 400);
+  assert.equal((await post(JSON.stringify({ ids: ['x'.repeat(3 * 1024 * 1024)] }))).status, 413);
+  assert.equal((await post('{"ids":[]}')).status, 200);
+});
+
+test('nobody else on the machine can look into the folder that holds the token and what the agent wrote', async () => {
+  assert.equal(statSync(join(root, '.lastword')).mode & 0o777, 0o700);
+  // One that an earlier release made, open to everyone, is closed.
+  const older = folder('hub-older');
+  mkdirSync(join(older, '.lastword'), { mode: 0o755 });
+  await (await startHub(older)).close();
+  assert.equal(statSync(join(older, '.lastword')).mode & 0o777, 0o700);
 });
 
 test('serves the editor script', async () => {
@@ -357,6 +373,11 @@ test('edits are kept on disk', async () => {
 test('a place in the code is opened in the person\'s editor, and only inside the project', async () => {
   // A script stands in for the editor, so no real one is opened.
   const editor = fileURLToPath(new URL('./fixtures/fake-editor.mjs', import.meta.url));
+  // Should it not start, no real one is found in its place: there is only node on the path, not even `ps` to list what runs.
+  const environment = { ...process.env };
+  for (const name of ['LASTWORD_EDITOR', 'LAUNCH_EDITOR', 'VISUAL', 'EDITOR']) delete process.env[name];
+  process.env.PATH = folder('open-path');
+  symlinkSync(process.execPath, join(process.env.PATH, 'node'));
   const project = writeFiles(folder('open'), { 'src/App.tsx': 'export function App() {\n  return <h1>Old words</h1>;\n}\n' });
   const outside = join(folder('open-outside'), 'secret.txt');
   writeFileSync(outside, 'not part of the project');
@@ -386,8 +407,20 @@ test('a place in the code is opened in the person\'s editor, and only inside the
     assert.match((await open(`${outside}:1:1`)).detail, /not part of this project/);
     assert.equal(readFileSync(opened, 'utf8').trim().split('\n').length, 1);
     assert.ok(existsSync(outside));
+
+    // An editor may be in a folder with a space in its name, and be given with arguments of its own.
+    const spaced = join(folder('open-spaced'), 'My Editor.mjs');
+    cpSync(editor, spaced);
+    for (const command of [spaced, `${spaced} --wait`]) {
+      const named = await startHub(folder('open-named'), { editor: command });
+      writeFiles(named.store.root, { 'a.tsx': 'a' });
+      const { detail } = await talkTo(named)('POST', '/api/open', { place: 'a.tsx' });
+      await named.close();
+      assert.equal(detail, 'My Editor.mjs');
+    }
   } finally {
-    for (const name of ['FAKE_EDITOR_LOG', 'FAKE_EDITOR_ENV', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONFIG_DIR']) delete process.env[name];
+    for (const name of Object.keys(process.env)) if (!(name in environment)) delete process.env[name];
+    Object.assign(process.env, environment);
     await other.close();
   }
 });
