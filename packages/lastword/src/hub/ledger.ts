@@ -3,13 +3,14 @@ import { join } from 'node:path';
 import type { ProjectIndex } from '../core/project.js';
 import { type Edit, type Made, type MadeLog, type SelfWrite, inRound, lastAsked } from '../shared/protocol.js';
 import { type BackReason, type Refusal, savedRefusal } from '../shared/why.js';
-import { type Edits, asWas, listOf, pinned } from './edits.js';
+import { type Edits, asWas, holdsVersion, listOf, pinned, withAgent } from './edits.js';
 import { replaceFile } from './files.js';
 import { type Wrote, incomplete, noSecrets } from './record.js';
 import { type Plan, type Refused, type Restored, recover, writePlan } from './restore.js';
 
-/** How much is kept whole for one note. */
+/** How much is kept for one note, and for all of them together. */
 const MAX_WROTE = 8 * 1024 * 1024;
+const MAX_KEPT = 32 * 1024 * 1024;
 /** How much of what was replaced for one note is kept: so many replacements, each text so long. */
 const MAX_MADE = 60;
 const MAX_MADE_TEXT = 20_000;
@@ -45,6 +46,8 @@ const NOTHING: Kept = { turns: [], versions: [] };
 export class Ledger {
   private readonly dir: string;
   private readonly notes = new Map<string, Kept>();
+  /** How large the record of each note is. */
+  private readonly sizes = new Map<string, number>();
   /** The record that stands for each run under way, until it says what it did. */
   private readonly begun = new Map<string, Wrote>();
   /** What Last Word changed in the code itself, for agents that read the code before. */
@@ -102,6 +105,22 @@ export class Ledger {
       if (round?.turn) continue;
       this.keep(id, { turns: [...turns.filter((turn) => turn !== this.begun.get(id)), kept] });
       this.begun.delete(id);
+    }
+    this.letGo();
+  }
+
+  /** Keeps all records together within `MAX_KEPT`: the whole files of the notes touched longest ago go first. */
+  private letGo(): void {
+    let size = [...this.sizes.values()].reduce((sum, one) => sum + one, 0);
+    if (size <= MAX_KEPT) return;
+    const spare = this.edits.all().filter((edit) => this.sizes.has(edit.id) && !holdsVersion(edit) && !withAgent(edit));
+    for (const { id } of spare.sort((a, b) => a.updatedAt - b.updatedAt)) {
+      if (size <= MAX_KEPT) return;
+      const { turns, versions } = this.notes.get(id)!;
+      const gone = incomplete('let-go');
+      size -= this.sizes.get(id)!;
+      this.keep(id, { turns: turns.length ? [gone] : [], versions: versions.map((one) => one && { ...one, wrote: gone }) });
+      size += this.sizes.get(id)!;
     }
   }
 
@@ -201,13 +220,19 @@ export class Ledger {
     const kept: Kept = { turns: turns.map(noSecrets), versions: versions.map((one) => one && { ...one, wrote: noSecrets(one.wrote) }), made };
     const file = /^[\w-]{1,80}$/.test(id) ? join(this.dir, `${id}.json`) : null;
     const nothing = !turns.length && !versions.length && !made;
-    if (nothing) this.notes.delete(id);
-    else this.notes.set(id, kept);
+    const text = JSON.stringify(kept);
+    if (nothing) {
+      this.notes.delete(id);
+      this.sizes.delete(id);
+    } else {
+      this.notes.set(id, kept);
+      this.sizes.set(id, text.length);
+    }
     if (!file) return;
     try {
       if (nothing) return rmSync(file, { force: true });
       mkdirSync(this.dir, { recursive: true });
-      replaceFile(file, JSON.stringify(kept));
+      replaceFile(file, text);
     } catch {
       // The project folder may be read-only: the record lives as long as the hub.
     }

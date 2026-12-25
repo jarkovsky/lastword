@@ -34,6 +34,7 @@ const BACK = {
   'own-agent': 'an agent of your own worked on this note, and Last Word keeps only what its own Claude Code writes',
   'other-changes': 'the agent made this change in one run together with other changes',
   'too-much': 'more was changed for this note than Last Word keeps',
+  'let-go': 'Last Word keeps whole files for the latest notes only',
   'not-kept': '{file} is not a file Last Word keeps whole',
   secret: '{file} may hold secrets, so Last Word keeps no copy of it',
   'outside-project': 'the agent changed a file outside the project',
