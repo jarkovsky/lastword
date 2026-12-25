@@ -785,7 +785,7 @@ test('other wordings are kept until they are picked from or turned down, across 
 
 test('a project can keep the hub from writing, and pick the agent’s model and effort', () => {
   const saved = { ...process.env };
-  for (const name of ['LASTWORD_AGENT', 'LASTWORD_MODEL', 'LASTWORD_EFFORT', 'LASTWORD_DIRECT']) delete process.env[name];
+  for (const name of Object.keys(saved)) if (name.startsWith('LASTWORD_')) delete process.env[name];
   try {
     assert.deepEqual(hubArguments(), []);
     assert.deepEqual(hubArguments({ direct: false }), ['--direct', 'off']);
@@ -793,6 +793,12 @@ test('a project can keep the hub from writing, and pick the agent’s model and 
     process.env.LASTWORD_DIRECT = 'off';
     process.env.LASTWORD_EFFORT = 'low';
     assert.deepEqual(hubArguments(), ['--effort', 'low', '--direct', 'off']);
+    // The environment is for one run, so it wins over what the config says.
+    Object.assign(process.env, { LASTWORD_MODEL: 'haiku', LASTWORD_CLAUDE: '/one/claude', LASTWORD_EDITOR: 'zed' });
+    assert.deepEqual(
+      hubArguments({ agent: { model: 'fable', effort: 'high', command: '/other/claude' }, direct: true, editor: 'code' }),
+      ['--model', 'haiku', '--effort', 'low', '--direct', 'off', '--claude', '/one/claude', '--editor', 'zed'],
+    );
   } finally {
     process.env = saved;
   }
