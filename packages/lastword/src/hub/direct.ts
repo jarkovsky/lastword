@@ -87,6 +87,8 @@ export function writeDirect(root: string, edit: Edit, { source, guessed, fromSta
     if (!result.ok) return skip(result.why);
     // The edit is put back by the same stamps, so they must still name every element.
     if (fromStamps && result.moved) return skip('moves-elements');
+    // Someone may have saved the file while the new text was checked.
+    if (!readFileSync(real).equals(bytes)) return skip('code-changed');
     replaceFile(real, result.code);
     return { written: true, change: { file: source.file, from: code, to: result.code }, line: source.line };
   } catch {
