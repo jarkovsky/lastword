@@ -1,34 +1,8 @@
-/**
- * Words that are in the page but hidden from the eye, such as a label that only a screen reader reads, and
- * what else in a text cannot be typed into: data, such as the name in "Welcome back, Sam".
- *
- * A person cannot mean to change words they cannot see. In the copy they type into, such words are kept
- * as they are and where they are, whatever is selected around them, and the words that are seen are typed
- * over as in any other text. Data is kept the same way: it is not written in the code, so it cannot be
- * retyped, and it is never shown selected. Chrome takes it with the words beside it when those are typed
- * over or deleted, even when the selection it shows stops short of it.
- *
- * Hidden words that take no room on the page, as a screen-reader-only label does, are taken out of the copy
- * while it is typed into and put back in their place when it is done: the browser then edits what is seen
- * exactly as it edits any other text, with nothing it cannot type into beside it. Hidden words that keep
- * their room stay where they are and cannot be typed into, and a change that would reach them is made by
- * hand to the words that are seen only. Browsers handle a part that cannot be typed into poorly at the
- * edges of a text, so that way is kept for what cannot be taken out.
- */
-
 import { LOCKED_ATTR, UNSEEN_ATTR, isSkipped, normalize } from './dom.js';
 
 /**
- * Whether an element of the page is hidden from the eye. This is the one place that decides it.
- *
- * Hidden: not displayed (`display: none`); invisible (`visibility: hidden` or `collapse`), unless a part of it is
- * made visible again; squeezed to a pixel or less with what does not fit cut off, which is how the usual
- * screen-reader-only class hides a label; cut away by a clip (`clip: rect(0 0 0 0)`, `clip-path: inset(50%)`);
- * or moved above or left of the page, where nothing can be scrolled to (`left: -9999px`).
- *
- * Not hidden: words in a faint colour or small type, which can still be read, and `aria-hidden`, which hides
- * words from a screen reader, not from the eye. Nor `opacity: 0`: it is how a page fades something in and
- * out, so it does not say that the words are never meant to be seen.
+ * Whether an element is hidden from the eye: not displayed, invisible, squeezed to a pixel, cut away, or moved off the page.
+ * Not when it is faint or `opacity: 0`, which is how a page fades things in.
  */
 export function hiddenFromEye(element: Element): boolean {
   const style = getComputedStyle(element);
@@ -68,9 +42,8 @@ export interface SetAside {
 }
 
 /**
- * Keeps what is hidden from the eye in a copy out of the way of typing: takes out what takes no room, and marks
- * what keeps its room as a part that cannot be typed into. The copy has to be in the page, where it is styled as its
- * original is. Only elements that hold words are touched. Returns what was taken out, for `putBack`.
+ * Keeps hidden words out of the way of typing: what takes no room is taken out, and what keeps its room cannot be typed
+ * into. The copy has to be in the page, where it is styled.
  */
 export function setUnseenAside(copy: HTMLElement): SetAside[] {
   const aside: SetAside[] = [];
@@ -103,9 +76,8 @@ function takesNoRoom(element: Element): boolean {
 }
 
 /**
- * Puts what was taken out of a copy back where it was: after the node that was before it, or before the node that
- * was after it, whichever is still there. One that has lost both goes back at the start if it was first, and at the
- * end otherwise. One whose element was taken out by the typing goes with it.
+ * Puts what was taken out of a copy back beside the neighbour that is still there, or at the end it was at. What was in an
+ * element that the typing took out goes with it.
  */
 export function putBack(aside: SetAside[]): void {
   for (const { element, parent, before, after } of aside) {
@@ -213,9 +185,8 @@ export function oneLine(text: string): string {
 }
 
 /**
- * Types text in place of what is selected in a copy, as a key would. The browser's own command is used where it
- * can be, which keeps the step on its list of what can be undone; it does not ask the page first, so a selection
- * that holds hidden words or data is typed over here.
+ * Types text in place of what is selected in a copy. The browser's command keeps the step on its list of what can be undone,
+ * but it would take hidden words and data with the selection.
  */
 export function typeInto(copy: HTMLElement, text: string): void {
   const range = selected(copy);
@@ -224,9 +195,8 @@ export function typeInto(copy: HTMLElement, text: string): void {
 }
 
 /**
- * Cuts what is selected in a copy. The browser cuts nothing at all from some selections that hold hidden words, and
- * cuts data with the words beside it, so such a selection is cut here: the words that can be typed into go to the
- * clipboard and out of the copy, the hidden words and the data stay.
+ * Cuts the words that can be typed into out of what is selected. The browser cuts nothing from some selections that hold
+ * hidden words, and takes data with the words beside it.
  */
 export function cutFrom(copy: HTMLElement | null, event: ClipboardEvent): void {
   const range = copy && selected(copy);
@@ -237,9 +207,8 @@ export function cutFrom(copy: HTMLElement | null, event: ClipboardEvent): void {
 }
 
 /**
- * Makes way for a word that is put together from several keys, as for Japanese or Chinese. The browser does not let
- * the page stop that, takes hidden words and data with a selection that holds them, and puts nothing in place of a
- * selection beside them. So in a copy with either, what is selected is taken out before the word is begun at the caret.
+ * Takes out what is selected before a word is put together from several keys, as for Japanese: the browser lets nothing stop
+ * that, and it takes hidden words and data with the selection.
  */
 export function beforeComposing(copy: HTMLElement | null): void {
   const range = copy && selected(copy);
@@ -247,9 +216,8 @@ export function beforeComposing(copy: HTMLElement | null): void {
 }
 
 /**
- * Selects all that is seen of a copy that holds hidden words, from its first seen word to its last. The browser's own
- * command selects nothing in a copy that begins or ends with words it cannot type into, and a selection that takes
- * them in at either end cannot be deleted. Returns false for a copy without hidden words, which the browser selects.
+ * Selects all that is seen of a copy with hidden words: the browser selects nothing in one that begins or ends with them.
+ * Returns false for a copy without any.
  */
 export function selectAllOf(copy: HTMLElement): boolean {
   if (!copy.querySelector(`[${UNSEEN_ATTR}]`)) return false;

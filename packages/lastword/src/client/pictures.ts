@@ -1,11 +1,3 @@
-/**
- * The pictures of clips the hub keeps, as the editor shows them. The page gets each from the hub with the token in
- * a header, as it gets everything else, and shows it from a blob address of its own: an image's address can be
- * opened in a tab from the browser's menu, and a tab keeps its address in its history, so the token goes into
- * none. A picture on show is got once, however often the strips that show it are drawn again, and let go once
- * no image on the page shows it.
- */
-
 /** A picture asked for: its address once it is got, whether asking for it failed, and every image that shows it. */
 interface Picture {
   url: string | null;
@@ -13,6 +5,7 @@ interface Picture {
   images: Set<HTMLImageElement>;
 }
 
+/** Pictures of clips the hub keeps, shown from blob addresses: an image can be opened in a tab, and no address holds the token. */
 export class ClipPictures {
   private readonly shown = new Map<string, Picture>();
   private sweepTimer = 0;
@@ -34,9 +27,8 @@ export class ClipPictures {
   }
 
   /**
-   * Asks again for each picture that did not come, once: when a card or box opens, and when the hub is back. The
-   * images that wait for it get it then, the ones on the page included. A card that shows the same as before is
-   * not drawn again, so its images would keep waiting otherwise.
+   * Asks once more for each picture that did not come: a card that shows the same as before is not drawn again, so its
+   * images would keep waiting.
    */
   again(): void {
     for (const [file, picture] of this.shown) if (picture.failed) this.ask(file, picture);

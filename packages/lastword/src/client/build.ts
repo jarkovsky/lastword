@@ -1,4 +1,4 @@
-import { icon } from './styles.js';
+import { icon } from './icons.js';
 
 /** The pieces the editor's own interface is built from: elements, its kinds of buttons, and its text boxes. */
 

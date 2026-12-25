@@ -1,9 +1,3 @@
-/**
- * The copy a person types into, text by text: data in it made impossible to type into, and what was retyped
- * told apart from what was not. Nothing here knows about edits or the hub; `Session` decides what each
- * text is and what becomes of what was typed.
- */
-
 import type { Resolution, TextPart } from '../shared/protocol.js';
 import { LOCKED_ATTR, type Layout, normalize } from './dom.js';
 
@@ -42,9 +36,8 @@ export interface Change {
 }
 
 /**
- * The texts of a block, run by run, each with what stands for it in the copy that is typed into and in the
- * copy that is never typed into, which is made to read as the source does. `truthOf` says what the framework
- * rendered into a text. Null when the copy does not line up with the block, and is compared as a whole.
+ * The texts of a block, run by run, each with what stands for it in the copy and in a second copy that is made to read as
+ * the source does. Null when they do not line up.
  */
 export function atomsOf(block: Layout, copy: Layout, pristine: Layout, truthOf: (node: Text) => string): Atom[][] | null {
   const aligned = block.runs.length === copy.runs.length && block.runs.every((run, i) => run.length === copy.runs[i].length);
@@ -104,9 +97,8 @@ function lockWhole(atom: Atom, kind: 'data' | 'mixed'): void {
 }
 
 /**
- * Splits a text of the copy into the words that are written in the code, which
- * stay editable, and the data between them, which is locked. Returns false when
- * the parts do not add up to the text.
+ * Splits a text of the copy into words written in the code and the data between them, which is locked. Returns whether the
+ * parts add up to the text.
  */
 function lockParts(atom: Atom, parts: TextPart[]): boolean {
   if (!atom.copy) return false;
@@ -183,10 +175,8 @@ export function unlock(root: Element): void {
 type Token = { lock: HTMLElement; text: string } | { atom: Atom; piece: number; shown: string };
 
 /**
- * Compares the copy with the block it was made from, text run by text run.
- * `runs` are the block's runs as editing began, `layout` the copy as it is now.
- * Returns the texts that were retyped, or null when the change cannot be told
- * as retyped texts and has to be handed over as a changed block.
+ * The texts that were retyped in a copy, or null when the change cannot be told as retyped texts. `runs` are the block's as
+ * editing began, `layout` is the copy as it is now.
  */
 export function textChanges(runs: Atom[][] | null, layout: Layout): Change[] | null {
   const now = layout.runs.filter((_, index) => layout.visible[index]);

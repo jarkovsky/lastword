@@ -9,18 +9,23 @@ import { type Room, measureRoom, roomNow } from './room.js';
 import type { Session } from './session.js';
 import { startsClaudeCode } from './status.js';
 
-/** How many versions of a text are asked for at once: from two to eight. */
-export const wordingsToAsk = (count: number): number => Math.min(8, Math.max(2, count));
-
 /**
  * Versions of a text, which an agent writes when the person asks. They are tried on in the text itself, and kept until
  * one is used or the person keeps the original: closing their card only puts them aside.
  */
 export class Wordings {
-  /** How many the person asks for. */
-  count = 4;
+  private wanted = 4;
 
   constructor(readonly editor: Editor) {}
+
+  /** How many are asked for at once: from two to eight. */
+  get count(): number {
+    return this.wanted;
+  }
+
+  set count(count: number) {
+    this.wanted = Math.min(8, Math.max(2, count));
+  }
 
   /** Opens the card on versions that are `kept`, or asks for new ones. */
   open(node: Text, kept?: VariationRequest): void {
@@ -72,7 +77,7 @@ class WordingsCard {
   ) {
     this.original = node.data;
     this.whole = fillsLine(parent) && textNodesIn(parent).length === 1;
-    this.count = wordingsToAsk(kept?.count ?? wordings.count);
+    this.count = kept?.count ?? wordings.count;
     this.requestId = kept?.id ?? null;
     this.wish.value = kept?.instruction ?? '';
     this.use.append(h('kbd', null, '↵'));
@@ -258,7 +263,8 @@ class WordingsCard {
         title: 'Other versions, in place of these',
         count: this.count,
         change: (to) => {
-          this.count = this.wordings.count = wordingsToAsk(to);
+          this.wordings.count = to;
+          this.count = this.wordings.count;
           this.drawAgain();
         },
         ask: () => this.ask(),

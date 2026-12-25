@@ -31,9 +31,8 @@ const WORD = /[\p{L}\p{N}]/u;
 type Op = { same: string[] } | { del: string[]; ins: string[] };
 
 /**
- * Marks what changed between two wordings, word by word. Changes that only space or punctuation
- * keeps apart are marked as one, which reads better than every other word marked. A long text keeps
- * a few words on each side of each change and leaves out the rest of what stayed the same.
+ * Marks what changed between two wordings, word by word. Changes that only space or punctuation keeps apart are marked as
+ * one, which reads better, and a long text keeps only a few words around each change.
  */
 export function wordDiff(before: string, after: string): Marked {
   let ops = compare(before.match(TOKEN) ?? [], after.match(TOKEN) ?? []);

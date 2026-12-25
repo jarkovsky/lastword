@@ -1,20 +1,5 @@
 import { PIN_ATTR, PIN_TAG } from './dom.js';
 
-/**
- * Keeps pieces of the editor's interface attached to elements of the page.
- *
- * A marker placed from a script follows its element a frame late: the browser
- * scrolls the page before the script hears of it, so the marker swims behind
- * its text. Here the browser does the following itself. Each element that
- * carries a marker gets a name (CSS `anchor-name`), and the marker is positioned
- * against that name. It then moves with the element in the same frame, in the
- * page, in a scrolling panel inside the page, and under a header that sticks.
- *
- * The script still says where on the element the marker belongs, which changes
- * with the layout and not with scrolling. Where a browser cannot attach one
- * element to another, the marker is placed from the script on every frame.
- */
-
 /** Whether the browser can attach one element to another (CSS anchor positioning). */
 const NATIVE = typeof CSS !== 'undefined' && CSS.supports('anchor-name: --a') && CSS.supports('left: anchor(left)');
 /** Whether a style sheet can be built in a script and shared by several roots. */
@@ -31,6 +16,7 @@ const VISIBLE = typeof CSS !== 'undefined' && CSS.supports('position-visibility'
 
 const anchorName = (number: number): string => `--lw-pin-${number}`;
 
+/** A piece of the interface that is attached to an element of the page. */
 export class Pin {
   /** The element the browser moves this pin with, when it does. */
   private anchor: Element | null = null;
@@ -124,6 +110,7 @@ export class Pin {
   }
 }
 
+/** Keeps pins on their elements. The browser moves them itself where it can (CSS anchors): a script is always a frame behind. */
 export class Pins {
   /** The number each named element carries in its `data-lw-pin`, which its anchor name is made from. */
   private names = new Map<Element, number>();
@@ -140,17 +127,14 @@ export class Pins {
   /** The editor's styles, shared by every shadow root. */
   private readonly sheet: CSSStyleSheet | null = null;
   /**
-   * When something last scrolled. Never, to start with: `performance.now()` counts from the page's start, so a 0 here
-   * would hold everything still for the first moment of a page that loads fast, and the tools would stay where they
-   * start until something else drew the editor again.
+   * When something last scrolled. Not 0 to start with: a page that loads fast is younger than the time a scroll takes to
+   * settle.
    */
   private scrolledAt = -Infinity;
 
   /**
-   * @param host The editor's own element. Pins are its children, so the page's styles and scripts leave them alone.
-   * @param css The editor's styles, shared by every pin.
-   * @param mayName Whether an element of the page may be given a name yet.
-   * @param made Told of the shadow root of each pin that is made, for what has to be heard in it.
+   * `mayName` says whether an element of the page may be given a name yet, and `made` hears of the shadow root of each new
+   * pin.
    */
   constructor(
     private readonly host: HTMLElement,

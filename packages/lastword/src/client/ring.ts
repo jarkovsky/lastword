@@ -1,14 +1,3 @@
-/**
- * The keyboard goes round the editor's interface. Tab from the last thing in it that takes the keyboard goes
- * to the first, and Shift+Tab from the first to the last. The editor's element is last in the page, so the
- * browser would otherwise hand the keyboard to the page: Shift+Tab from the first card to the page's last
- * button, which the page scrolls to.
- *
- * The browser keeps its own order everywhere else: this only says where the keyboard goes past either end.
- * It reads that order as the browser does, through the editor's shadow root: the pins first, in the slot
- * at its start, each with its own shadow root, then the rest of the root.
- */
-
 const TAKES_KEYBOARD = 'button, input, textarea, select, a[href], [tabindex], [contenteditable]';
 
 /** Where Tab, or Shift+Tab when `back`, goes from `from` past the end of the editor's order. Null when it does not pass an end. */

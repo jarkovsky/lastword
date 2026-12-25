@@ -13,9 +13,8 @@ interface Point {
 }
 
 /**
- * Where a marker `wide` pixels wide goes, so that it hides none of the words it marks (`nodes`, in `element`): past the
- * end of their last line, or over the end of the first one where there is no room; on the top edge of a box of blocks.
- * It follows from the layout alone, never from where the pointer is.
+ * Where a marker `wide` pixels wide hides none of the words it marks: past the end of their last line, or over the end of
+ * the first where there is no room; on the top edge of a box of blocks.
  */
 export function markerSpot(element: Element, nodes: Node[], wide: number): Point | null {
   const width = window.innerWidth;

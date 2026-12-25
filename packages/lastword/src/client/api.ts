@@ -91,9 +91,8 @@ export class HubClient {
   }
 
   /**
-   * An address that opens a film in a tab, good for that film alone and for a few minutes. The page asks for it
-   * with the token, as for everything else; the address holds none, since a tab shows its address, keeps it in
-   * its history and hands it on when it is copied.
+   * An address that opens a film in a tab, good for that film alone and for a few minutes. It holds no token: a tab keeps
+   * its address in its history.
    */
   async watchFilm(film: string): Promise<string> {
     return this.config.hub + (await this.call<{ url: string }>('POST', '/api/watch', { film })).url;
@@ -166,15 +165,8 @@ export class HubClient {
   }
 
   /**
-   * Calls `onState` now and on every change of the hub's state; `onDown` fires while the hub cannot be reached.
-   * `tab` names the tab the page is in, which a reload keeps, and `page` gives its path, which an app may change
-   * without a load: the hub knows from them when the page that tries a version is gone.
-   *
-   * A browser cannot give an event stream a header, and the token never goes into an address, so the stream is
-   * opened with a ticket, which serves once. The browser would open a stream that dropped again by itself, at the
-   * same address and so with a ticket that is spent: here it is closed instead, and opened anew with a new ticket,
-   * a little later each time the hub is still away. Only one stream is open at a time, and only one ticket is asked
-   * for at a time.
+   * Tells of the hub's state now and on every change. A header cannot go with a stream, so it is opened with a ticket.
+   * Tickets serve once: EventSource's own retry would fail, so each stream that drops is closed and a new one opened.
    */
   subscribe(onState: (state: HubState) => void, onDown: () => void, tab: string, page: () => string): void {
     let wait = FIRST_RETRY_MS;

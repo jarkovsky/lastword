@@ -1,17 +1,6 @@
 import { type ElementAt, MOTION_LIMITS, type Motion, type Movement, cutText } from '../shared/protocol.js';
 import { STAMP_ATTR } from './dom.js';
 
-/**
- * What moved on the element a note is about, and inside it, while a clip of the page was recorded, as numbers.
- * A person judges how something moves and says what they want; the agent changes it, and for that it needs the
- * durations, delays, easings and keyframes the browser ran, not a guess from pictures. So while the recording
- * runs, the element's box, opacity and transform are read after every frame the page draws, and every transition
- * and animation the browser reports there is noted: those it lists at each frame (`getAnimations`), and those it
- * announces with an event, which catches one too short to be running when a frame is drawn.
- *
- * The functions at the top take plain values, so that they can be tried without a browser.
- */
-
 const { movements: MOST_MOVEMENTS, keyframes: MOST_KEYFRAMES, values: MOST_VALUES } = MOTION_LIMITS;
 
 /** Where the element stood after one frame the page drew, at `t` on the page's clock, in milliseconds. */
@@ -101,7 +90,7 @@ function nameOf(noted: Element, element: Element): string {
   return `:scope > ${steps.join(' > ')}`;
 }
 
-/** Watches one element while a clip is recorded. `stop` ends it and gives what was seen. */
+/** Notes how one element moves while a clip is recorded: where it stood after every frame, and what the browser ran on it. */
 export class MotionWatch {
   private readonly rows: Row[] = [];
   /** By the animation the browser reports, or, for one over before it could be found, by what announced it. */

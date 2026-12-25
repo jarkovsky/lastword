@@ -7,9 +7,8 @@ interface Spot {
 }
 
 /**
- * Where the editor puts what it draws beside a part of the page: a label over or under it, a card next to it.
- * Each is decided when it first shows for its subject and again whenever the page is at rest, never in the
- * middle of a scroll: until then it keeps its side and moves with its element.
+ * Where a label or a card goes beside a part of the page. It is decided when it first shows and whenever the page is at
+ * rest: in the middle of a scroll it keeps its side.
  */
 export class Spots {
   private decided = new Map<string, { subject: unknown; value: unknown }>();
@@ -33,15 +32,8 @@ export class Spots {
   }
 
   /**
-   * Where a card that belongs to a part of the page goes: beside it when that part fills its line and
-   * there is room, so that what stands above and below it can still be read; else under it or over it;
-   * else next to it, on either side; and on it only when there is no room around it at all.
-   * Of those places, the first that keeps clear of the agent's card on the bottom edge is taken, and a card
-   * next to its part moves up for it. When none does, the card lies over the agent's card rather than over
-   * what it is about.
-   * `around` is the box a card next to its part keeps clear of: the element, when `rect` is only what it holds.
-   * `keep` is what the card is to leave in sight before all else, such as versions of an element being compared:
-   * the places under it, over it and next to it come first, and the others only when none of those is free.
+   * The first place around `rect` that fits and is clear of the agent's card, or else one over that card, never over `rect`.
+   * What is in `keep` stays in sight first. `around` is the whole element, when `rect` is only what it holds.
    */
   beside(
     part: string,

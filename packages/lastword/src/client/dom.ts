@@ -302,9 +302,7 @@ const BLOCK_TAGS = new Set(
 );
 
 /**
- * The words of a block, with a space wherever one block-level element ends and
- * the next begins, so a heading does not run into the paragraph after it.
- * `read` says what each text node holds; `skip` leaves elements out.
+ * The words of a block, with a space at each end of a block inside it: a heading does not run into the paragraph after it.
  */
 export function wordsOf(
   root: Node,

@@ -1,13 +1,6 @@
 import type { Clip } from '../shared/protocol.js';
 import { type Child, button, glyph, h } from './build.js';
 
-/**
- * The pictures of a clip in a row, in order, each with its time: exactly what the agent is handed, and nothing
- * it is not. The same strip is shown in the box where the clip was recorded, before it is sent, and on the card
- * of the note it went with. There, a button opens the film itself in a tab of its own, for the person: the
- * browser plays it, and no agent is pointed at it.
- */
-
 interface StripPicture {
   /** Its address, or what puts the picture into the image once it is got. */
   src: string | ((image: HTMLImageElement) => void);
@@ -56,9 +49,7 @@ export function strip(pictures: StripPicture[], seconds: number, motion: unknown
 }
 
 /**
- * The strip of a clip the hub keeps, as a note's card shows it. `show` puts a picture the hub keeps into an image.
- * `watch` opens the film in a tab of its own, from the hub, which serves it as a video and nothing that
- * could run.
+ * The strip of a clip the hub keeps. `show` puts a picture into an image, and `watch` opens the film in a tab of its own.
  */
 export function keptStrip(clip: Clip, show: (image: HTMLImageElement, file: string) => void, watch: (film: string) => void): HTMLElement {
   const { film: recorded } = clip;

@@ -1,28 +1,10 @@
-/**
- * Explanations of the editor's own buttons, drawn in its own interface rather than left to the
- * browser's `title`, which says one line, late, and never to the keyboard. One is shown after a
- * moment of pointing at a button, and at once when the keyboard brings the button into focus.
- *
- * A button asks for one with `data-explain`, naming what is to be said. What is said is asked for
- * each time it is shown, so it is true at that moment. The editor draws its buttons anew whenever
- * what they show changes: the name is looked up again then (`update`), so a button that is replaced
- * under the pointer, or under the keyboard, keeps its explanation. Nothing in an explanation takes
- * a click or the focus, so pointing at a button never takes the keyboard from text being typed.
- *
- * The editor's buttons are in its shadow root and in the shadow roots of its pins, the children of
- * its element that hold cards on the page. A pointer that goes from one element of such a root to
- * another is heard in that root and nowhere else: seen from outside, it comes from and goes to the
- * same element. So the pointer is heard in each root (`watch`), and on the window for a pointer that
- * comes from the page or leaves for it.
- */
-
-
 export const EXPLAIN_ATTR = 'data-explain';
 /** How long the pointer rests on a button before it is explained. */
 const WAIT_MS = 350;
 /** Room kept between the explanation, the button and the edges of the window. */
 const GAP = 8;
 
+/** Explains the editor's buttons that ask for it by name. Each shadow root is watched: movement inside one is not heard outside. */
 export class Tips {
   /** The explanation itself. It is drawn in the root of the button it explains, with the card that button is on. */
   readonly el: HTMLElement;

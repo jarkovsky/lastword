@@ -9,7 +9,6 @@ import type { ActiveEdit } from './typing.js';
 import { arriveFrom } from './spots.js';
 import type { Part } from './stage.js';
 import { type Target, isText } from './target.js';
-import { wordingsToAsk } from './wordings.js';
 
 /** Retyping a text in its place: starting on it, going on to the next, and the card beside it. */
 export class TextTool implements Part {
@@ -113,7 +112,7 @@ export class TextTool implements Part {
     const ask = askLine({
       count: wordings.count,
       change: (to) => {
-        wordings.count = wordingsToAsk(to);
+        wordings.count = to;
         stage.render();
       },
       ask: () => {
