@@ -33,6 +33,8 @@ export interface Pop {
   key?: (event: KeyboardEvent) => boolean;
   /** Whether what it is about fills its line, so that the popover can go beside it. */
   wide?: boolean;
+  /** What the popover is held to, when that is not the element: one that stays put while the element changes its size. */
+  anchor?: () => Element | null;
   /** The room that versions being compared take on the page, around their element's box, which the card keeps clear of. */
   compared?: (element: DOMRect) => DOMRect | null;
   /** For other wordings: the request whose answers it shows. */
@@ -129,9 +131,12 @@ export class Items {
     if (edit.result && !failed && !round) item.append(h('div', { class: 'reply' }, h('span', { class: 'cap' }, by), edit.result));
     if (round && edit.status !== 'pending') {
       item.append(
-        versionsPart(round, this.flip.of(edit.id), (number, held) => {
-          this.versionsCard.flipTo(edit.id, number);
-          if (held && this.versionsCard.covers()) this.versionsCard.makeWay('mouse');
+        versionsPart(round, this.flip.seen(edit.id), {
+          show: (number, held) => {
+            this.versionsCard.flipTo(edit.id, number);
+            if (held && this.versionsCard.covers()) this.versionsCard.makeWay('mouse');
+          },
+          look: (released) => this.versionsCard.look(edit.id, 'mouse', released),
         }),
       );
       // Each picture is made ready now, so that flipping to it shows it at once.

@@ -1,8 +1,10 @@
 import { type Edit, USUAL_VERSIONS, type Versions, inRound, notOffered, versionsToAsk } from '../shared/protocol.js';
 import { tryWhy } from '../shared/why.js';
-import { button, counter, glyph, h, keepCaret, solid, titled } from './build.js';
+import { button, glyph, h, titled } from './build.js';
 import type { Pop } from './card.js';
+import { ORIGINAL_TITLE, type TabActions, askLine, originalKey, showsOriginal, stepOf, versionTab } from './choices.js';
 import { remember } from './dom.js';
+import { whenReleased } from './held.js';
 import type { Peek } from './peek.js';
 import type { Mode } from './rail.js';
 import type { Session } from './session.js';
@@ -50,30 +52,23 @@ const tryable = (edit: Edit & { versions: Versions }, number: number): boolean =
  * under them what the one on show is, in the agent's one line. While they are made, the tabs of those to come are
  * there already. The card keeps its size whichever is on show, so that flipping moves nothing: the line is cut where
  * it is too long. And it is short, so that the card finds room beside what is compared.
- * `show` puts one on show, 0 being the element as it was; `held` when a tab is pressed and not yet let go.
  */
-export function versionsPart(edit: Edit & { versions: Versions }, on: number, show: (number: number, held: boolean) => void): HTMLElement {
+export function versionsPart(edit: Edit & { versions: Versions }, on: number, actions: TabActions): HTMLElement {
   const { versions } = edit;
   const ready = pictured(edit);
   const tab = (number: number, state: string, busy: boolean): HTMLElement => {
     const version = number ? versions.list[number - 1] : undefined;
-    const can = number ? version?.seen === 'shown' : ready.length > 0;
-    return h(
-      'button',
-      {
-        class: `tab${on === number && can ? ' on' : ''}${busy ? ' busy' : ''}${version?.seen && version.seen !== 'shown' ? ' not' : ''}${number && versions.live === number ? ' live' : ''}`,
-        type: 'button',
-        disabled: !can,
-        'aria-pressed': String(on === number && can),
-        title: number ? `Version ${number}${version ? `: ${version.says}` : ''}${state ? ` (${state})` : versions.live === number ? ' (in the code now)' : ''}` : 'As it was',
-        // Flipped as it is pressed, which may make the card step back until it is let go; the click is for the keyboard.
-        onmousedown: (event: MouseEvent) => {
-          if (event.button === 0 && can) show(number, true);
-        },
-        onclick: () => show(number, false),
-      },
-      number ? String(number) : 'Original',
-    );
+    const live = !!number && versions.live === number;
+    const told = [`Version ${number}`, version && `: ${version.says}`, state ? ` (${state})` : live && ' (in the code now)'];
+    const look = {
+      on: on === number,
+      disabled: number ? version?.seen !== 'shown' : !ready.length,
+      busy,
+      dropped: !!version?.seen && version.seen !== 'shown',
+      live,
+      title: number ? told.filter(Boolean).join('') : ORIGINAL_TITLE,
+    };
+    return versionTab(number, look, actions);
   };
   const tabs = [tab(0, '', false)];
   const last = making(edit) ? versions.count : versions.list.length;
@@ -83,7 +78,7 @@ export function versionsPart(edit: Edit & { versions: Versions }, on: number, sh
     const state = version ? (version.seen ? (notOffered(version) ?? '') : 'being pictured') : building ? 'being built' : 'to come';
     tabs.push(tab(number, state, building || (!!version && !version.seen)));
   }
-  if (ready.length) tabs.push(h('span', { class: 'hint' }, '← → to flip'));
+  if (ready.length) tabs.push(h('span', { class: 'hint' }, h('kbd', null, '← →'), originalKey()));
   const shown = on && ready.includes(on) ? versions.list[on - 1].says : null;
   const line =
     shown ??
@@ -97,37 +92,35 @@ export function versionsPart(edit: Edit & { versions: Versions }, on: number, sh
   return h('div', { class: 'versions' }, h('div', { class: 'tabs' }, ...tabs), h('div', { class: 'says', title: line }, line));
 }
 
-/** The control in a note's box that asks for versions to compare. It is off unless it is used. */
-export function askVersions(initial: number | undefined): { element: HTMLElement; count: () => number | undefined } {
-  let count = initial;
-  const element = h('div', { class: 'ask' });
-  const draw = (): void => {
-    const toggle = h(
-      'button',
-      {
-        class: `toggle${count ? ' on' : ''}`,
-        type: 'button',
-        'aria-pressed': String(!!count),
-        title: 'The agent builds several versions, one after another, for you to compare here. Then it puts the code back as it was',
-        onmousedown: keepCaret,
-        onclick: () => {
-          count = count ? undefined : USUAL_VERSIONS;
-          draw();
-        },
-      },
-      glyph('layers'),
-      count ? 'Versions to compare' : 'Ask for versions',
-    );
-    const change = (to: number): void => {
-      count = versionsToAsk(to);
-      draw();
-    };
-    const many = count ? counter(count, change, true) : null;
-    if (many) many.title = 'How many versions';
-    element.replaceChildren(...solid([toggle, many]));
+/** What a note asks for when the person asked for versions and said nothing else. */
+export const ANY_VERSIONS = 'Show me different versions of this.';
+
+/**
+ * The line in a note's box that asks for versions to compare. It is off unless it is used: pressed, or its count
+ * changed. `changed` hears when it is switched.
+ */
+export function askVersions(initial: number | undefined, changed: () => void): { element: HTMLElement; count: () => number | undefined } {
+  let on = !!initial;
+  let count = initial ?? USUAL_VERSIONS;
+  const element = h('div');
+  const set = (next: boolean, to = count): void => {
+    on = next;
+    count = versionsToAsk(to);
+    draw();
+    changed();
   };
+  const draw = (): void =>
+    element.replaceChildren(
+      askLine({
+        on,
+        count,
+        title: 'The agent builds several versions, one after another, for you to compare here. Then it puts the code back as it was',
+        ask: () => set(!on),
+        change: (to) => set(true, to),
+      }),
+    );
   draw();
-  return { element, count: () => count };
+  return { element, count: () => (on ? count : undefined) };
 }
 
 /**
@@ -138,6 +131,8 @@ export function askVersions(initial: number | undefined): { element: HTMLElement
  */
 export class Flip {
   private on: { id: string; number: number } | null = null;
+  /** Whether the original is on show for a moment, in place of that version. */
+  private looking = false;
 
   constructor(
     private readonly session: Session,
@@ -149,9 +144,20 @@ export class Flip {
     return this.on?.id === id ? this.on.number : 0;
   }
 
+  /** What the page shows of a note now: the version on show, or 0 while the original is looked at for a moment. */
+  seen(id: string): number {
+    return this.looking ? 0 : this.of(id);
+  }
+
   show(edit: Edit, number: number): void {
     this.on = { id: edit.id, number };
     this.draw(edit);
+  }
+
+  /** Shows the original in place of the version on show, or that version again. */
+  look(original: boolean): void {
+    this.looking = original && !!this.on;
+    this.update();
   }
 
   /** The next or the previous version there is to look at, if there is one that way. */
@@ -178,6 +184,7 @@ export class Flip {
 
   /** Takes what is on show away: the page shows the element as it is. */
   clear(): void {
+    this.looking = false;
     if (!this.on) return;
     this.on = null;
     this.peek.showBefore(null);
@@ -192,7 +199,7 @@ export class Flip {
   }
 
   private draw(edit: Edit): void {
-    const number = this.on?.number ?? 0;
+    const number = this.seen(edit.id);
     const live = edit.versions?.live;
     // The version in the code is the element itself, to try. While versions are made, or one is in the code, the
     // element as it was is its picture.
@@ -361,14 +368,39 @@ export class VersionsCard {
    * one version. Where the card has to lie over what is compared, it makes way for the page while the key is held.
    */
   flipKey(edit: Edit | undefined, event: KeyboardEvent): boolean {
-    const by = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
-    if (!by || !edit || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
+    const by = stepOf(event);
+    if (!edit) return false;
+    if (showsOriginal(event)) {
+      if (!event.repeat) this.look(edit.id, event.key);
+      return true;
+    }
+    if (!by) return false;
     // At either end, and while the card makes way, the key is still taken: the page would scroll sideways under the picture.
     if (event.repeat || this.peek.held) return true;
     const next = this.flip.next(edit, by);
     if (next !== undefined) this.flipTo(edit.id, next);
     if (this.covers()) this.makeWay(event.key);
     return true;
+  }
+
+  /**
+   * Shows the original for as long as `by`, the mouse or a key, is held, then the version that was on show again. One
+   * that is tried stays in the code meanwhile. `released` hears how long that was.
+   */
+  look(id: string, by: string, released: (ms: number) => void = () => undefined): void {
+    if (this.peek.held || this.flip.seen(id) === 0) return;
+    const since = performance.now();
+    this.flip.look(true);
+    this.pop?.update?.();
+    const back = (): void => {
+      // A card that closed meanwhile has taken what it showed with it.
+      if (!this.pop?.ids?.includes(id)) return;
+      this.flip.look(false);
+      released(performance.now() - since);
+      this.pop.update?.();
+    };
+    if (this.covers()) this.makeWay(by, back);
+    else whenReleased(by, back);
   }
 
   /** Whether the card of a note's versions lies over what they are, as it must where the window has no room around it. */
@@ -379,8 +411,8 @@ export class VersionsCard {
   }
 
   /** The card of a note's versions steps back but for its tabs, for as long as `by`, the mouse or a key, is held. */
-  makeWay(by: string): void {
+  makeWay(by: string, back?: () => void): void {
     const tabs = this.popover.querySelector<HTMLElement>('.versions .tabs');
-    if (tabs) this.peek.hold(tabs, by);
+    if (tabs) this.peek.hold(tabs, by, back);
   }
 }

@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDown, keepsData, markerOn, markers, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until, wentRound } from './support.js';
+import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDown, keepsData, markerOn, markers, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until, viteDev, wentRound } from './support.js';
 
 /**
  * Drives the Vite demo in a real browser, with a real mouse and keyboard.
@@ -23,7 +23,7 @@ const LONG = 'Effortlessly create stunning invoices that elevate your brand and 
 const SHORT = 'Invoices that look good.';
 
 /**
- * Presses "Hold to see before" with the real mouse and keeps it down for a while, looking at the page
+ * Presses "Hold to see original" with the real mouse and keeps it down for a while, looking at the page
  * every so often. Each look says where the card and the button are, whether the button is still the
  * thing under the pointer, what the picture or the text shows, and whether the card hides the page.
  */
@@ -91,7 +91,7 @@ const apart = (one, other) => one.bottom <= other.top || one.top >= other.bottom
 const placeCard = (page, spot) => page.evaluate((at) => (at === 'right' ? localStorage.removeItem('lastword:card') : localStorage.setItem('lastword:card', at)), spot);
 
 // Every change here is for the agent, which a stand-in plays. `everyday.test.js` covers what the hub writes by itself.
-before(() => demo.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort'], '', { LASTWORD_DIRECT: 'off' }));
+before(() => demo.start(viteDev, '', { LASTWORD_DIRECT: 'off' }));
 after(() => demo.stop());
 
 test('a click starts an edit, and what is typed replaces the words', { skip, timeout: TIMEOUT }, async () => {
@@ -131,7 +131,7 @@ test('only the words can be changed: no formatting, no new line, and a text cann
   // The card beside the text has nothing to format with, or to delete and duplicate with.
   assert.deepEqual(
     await ui(page, '.sheet.edit :is(.field, .do .label)').evaluateAll((items) => items.map((item) => item.textContent)),
-    ['What should change about this text?', 'See variations', 'Open in code editor', 'Done'],
+    ['What should change about this text?', 'Ask for versions', 'Open in code editor', 'Done'],
   );
   await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.press('ControlOrMeta+B');
@@ -628,56 +628,58 @@ test('the message box grows with what is typed, then stops and scrolls, and Send
   }
 });
 
-test('the keyboard stays on a button of the wordings card while the editor draws again', { skip, timeout: TIMEOUT }, async () => {
+/** The version of a text that is on show, by its tab. */
+const onShow = (page) => ui(page, '.wordings .tab.on').textContent({ timeout: 1000 }).catch(() => null);
+const showing = (page, tab) => until(async () => (await onShow(page)) === tab, `the tab "${tab}" to be on show`);
+
+test('the keyboard stays on a tab of the versions of a text while the editor draws again', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply' });
   const page = await open();
-  const lead = page.locator('main .lead');
-  await click(page, lead);
+  await click(page, page.locator('main .lead'));
   await typed(page).waitFor();
-  await click(page, tool(page, 'See variations'));
-  const where = ui(page, '.wordings .where');
-  await until(async () => (await where.textContent().catch(() => '')) === '1 / 4', 'the wordings');
-  /** The label of what has the keyboard in a card of the editor. */
-  const focused = () => page.evaluate(() => [...document.querySelectorAll('last-word-pin')].map((pin) => pin.shadowRoot.activeElement).find(Boolean)?.getAttribute('aria-label') ?? null);
-  // From the field above them, the keyboard goes on to the buttons that step through them.
+  await click(page, tool(page, 'Ask for versions'));
+  await showing(page, '1');
+  /** The words of what has the keyboard in a card of the editor. */
+  const focused = () => page.evaluate(() => [...document.querySelectorAll('last-word-pin')].map((pin) => pin.shadowRoot.activeElement).find(Boolean)?.textContent ?? null);
   await click(page, ui(page, '.wordings input'));
-  for (let i = 0; i < 4 && (await focused()) !== 'Next (→)'; i++) await page.keyboard.press('Tab');
-  assert.equal(await focused(), 'Next (→)');
+  for (let i = 0; i < 8 && (await focused()) !== '2'; i++) await page.keyboard.press('Shift+Tab');
+  assert.equal(await focused(), '2');
 
   // A change made on another page reaches this one, and the editor draws everything again.
   const dock = ui(page, '.dock');
   const before = await dock.textContent();
   await api('/api/edits', { method: 'POST', body: JSON.stringify({ id: 'elsewhere', kind: 'text', page: '/elsewhere', target: { parent: 'src/App.tsx:1:1', callers: [], tag: 'p' }, before: 'Some words', after: 'Other words', reach: 0, status: 'pending', createdAt: 0, updatedAt: 0 }) });
   await until(async () => (await dock.textContent()) !== before, 'the editor to draw the change');
-  assert.equal(await focused(), 'Next (→)');
-  // The arrows step through the wordings, and the keyboard stays where it was.
-  await page.keyboard.press('ArrowRight');
-  await until(async () => (await where.textContent()) === '2 / 4', 'the second wording');
-  assert.equal(await focused(), 'Next (→)');
+  assert.equal(await focused(), '2');
+  // The arrows flip through the versions, and the keyboard stays where it was. Enter presses the tab it is on.
+  await page.keyboard.press('ArrowLeft');
+  await showing(page, 'Original');
+  assert.equal(await focused(), '2');
+  await page.keyboard.press('Enter');
+  await showing(page, '2');
   await page.keyboard.press('Escape');
   await tidy(page);
 });
 
-test('other wordings are tried on in the text itself and stepped through with the arrow keys', { skip, timeout: TIMEOUT }, async () => {
+test('versions of a text are tried on in the text itself, flipped through with the arrow keys, and asked for again', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply' });
   const page = await open();
   const lead = page.locator('main .lead');
   const first = (await lead.textContent()).trim();
   await click(page, lead);
   await typed(page).waitFor();
-  await click(page, tool(page, 'See variations'));
-  const where = ui(page, '.wordings .where');
-  await where.waitFor();
+  await click(page, tool(page, 'Ask for versions'));
+  await showing(page, '1');
   const shown = () => page.locator('main .lead:visible').textContent();
-  assert.equal(await where.textContent(), '1 / 4');
+  assert.deepEqual(await ui(page, '.wordings .tab').allTextContents(), ['Original', '1', '2', '3', '4']);
   assert.equal(await shown(), `${first}, take 1`);
 
   await page.keyboard.press('ArrowRight');
-  await until(async () => (await where.textContent()) === '2 / 4', 'the second wording');
+  await showing(page, '2');
   assert.equal(await shown(), `${first}, take 2`);
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('ArrowLeft');
-  await until(async () => (await where.textContent()) === 'Original', 'the text as it was');
+  await showing(page, 'Original');
   assert.equal(await shown(), first);
   // Nothing is recorded by looking.
   assert.equal((await edits()).length, 0);
@@ -687,11 +689,10 @@ test('other wordings are tried on in the text itself and stepped through with th
   await page.keyboard.type('shorter');
   await click(page, ui(page, '.wordings .stepper button[aria-label="Fewer"]'));
   await click(page, ui(page, '.wordings .go:has-text("Ask again")'));
-  await until(async () => (await where.textContent().catch(() => '')) === '1 / 3', 'three more wordings');
-  assert.equal(await shown(), `shorter: ${first}, take 1`);
+  await until(async () => (await ui(page, '.wordings .tab').count()) === 4 && (await shown()) === `shorter: ${first}, take 1`, 'three more versions');
   await page.keyboard.press('ArrowRight');
-  await until(async () => (await where.textContent()) === '2 / 3', 'the second of them');
-  await click(page, ui(page, '.wordings .tool.primary'));
+  await showing(page, '2');
+  await click(page, ui(page, '.wordings .btn.primary'));
 
   const [edit] = await recorded();
   assert.equal(edit.kind, 'text');
@@ -700,6 +701,112 @@ test('other wordings are tried on in the text itself and stepped through with th
   assert.equal(edit.status, 'pending');
   assert.equal(await shown(), `shorter: ${first}, take 2`);
   await tidy(page);
+});
+
+test('the card of a text\'s versions holds still while they are flipped through, however long each is', { skip, timeout: TIMEOUT }, async () => {
+  const long = 'A much longer way to say it, which goes on for several lines and pushes what is under it down the page, as a version that an agent writes well may do. '.repeat(3).trim();
+  plan({ mode: 'apply', options: ['Short', long, 'Of a middling length, about a line'] });
+  const page = await open();
+  // A paragraph, which grows downwards, and a label that is as wide as its words.
+  for (const text of [page.locator('main .lead'), page.locator('.eyebrow').first()]) {
+    await click(page, text);
+    await typed(page).waitFor();
+    await click(page, tool(page, 'Ask for versions'));
+    await showing(page, '1');
+    const place = async () => {
+      // Two frames: what the editor places is placed again on each.
+      await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+      const box = await ui(page, '.wordings').boundingBox();
+      return [box.x, box.y, box.width, box.height].map(Math.round);
+    };
+    // The card comes in with a movement of its own.
+    await until(async () => JSON.stringify(await place()) === JSON.stringify(await place()), 'the card to be in its place');
+    const first = await place();
+    const text_ = () => text.evaluate((element) => element.getBoundingClientRect().toJSON());
+    const widths = new Set();
+    for (const tab of ['2', '3', 'Original', '1']) {
+      await page.keyboard.press('ArrowRight');
+      await showing(page, tab);
+      assert.deepEqual(await place(), first, `the card with "${tab}" on show`);
+      const box = await text_();
+      widths.add(`${Math.round(box.width)}x${Math.round(box.height)}`);
+      // It keeps clear of the text, whichever it reads.
+      assert.ok(box.right <= first[0] || box.left >= first[0] + first[2] || box.bottom <= first[1] || box.top >= first[1] + first[3], `the card lies over "${tab}"`);
+    }
+    assert.ok(widths.size > 1, 'the text changed its size');
+    await click(page, ui(page, '.wordings .btn:has-text("Keep the original")'));
+    await ui(page, '.wordings').waitFor({ state: 'hidden' });
+  }
+  await tidy(page);
+});
+
+test('the original of a text is on show for as long as O, or its tab, is held, and the version is back after', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  const page = await open();
+  const lead = page.locator('main .lead');
+  const first = (await lead.textContent()).trim();
+  const shown = () => page.locator('main .lead:visible').textContent();
+  await click(page, lead);
+  await typed(page).waitFor();
+  await click(page, tool(page, 'Ask for versions'));
+  await showing(page, '1');
+  await page.keyboard.press('ArrowRight');
+  await showing(page, '2');
+
+  await page.keyboard.down('o');
+  await showing(page, 'Original');
+  assert.equal(await shown(), first);
+  await page.keyboard.up('o');
+  await showing(page, '2');
+  assert.equal(await shown(), `${first}, take 2`);
+
+  const original = ui(page, '.wordings .tab:text-is("Original")');
+  await holdDown(page, original);
+  await showing(page, 'Original');
+  assert.equal(await shown(), first);
+  await page.waitForTimeout(400);
+  await page.mouse.up();
+  await showing(page, '2');
+  assert.equal(await shown(), `${first}, take 2`);
+
+  // A click on the tab stays there, and typed into the field an O is a letter.
+  await click(page, original);
+  await showing(page, 'Original');
+  await page.waitForTimeout(400);
+  assert.equal(await onShow(page), 'Original');
+  await page.keyboard.press('ArrowRight');
+  await click(page, ui(page, '.wordings input'));
+  await page.keyboard.type('bolder');
+  assert.equal(await ui(page, '.wordings input').inputValue(), 'bolder');
+  assert.equal(await onShow(page), '1');
+  await page.keyboard.press('Escape');
+  await tidy(page);
+});
+
+test('a note that asks for versions and says nothing else is sent, and one that asks for nothing cannot be', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'hold' });
+  const page = await open();
+  try {
+    await switchOn(page, 'note');
+    await click(page, page.locator('.card').first(), 0.5, 0.04);
+    await noteField(page).waitFor();
+    const sendNow = ui(page, '.sheet.note .btn:has-text("Send now")');
+    assert.equal(await sendNow.isDisabled(), true);
+    // The count is there from the start, and changing it asks for versions.
+    await click(page, ui(page, '.sheet.note .ask .stepper button[aria-label="More"]'));
+    assert.equal(await ui(page, '.sheet.note .ask .go').getAttribute('aria-pressed'), 'true');
+    assert.equal(await sendNow.isDisabled(), false);
+    await click(page, sendNow);
+    await noteField(page).waitFor({ state: 'detached' });
+    const [note] = await until(async () => {
+      const all = await edits();
+      return all.length && all[0].status !== 'pending' ? all : null;
+    }, 'the note to be sent');
+    assert.equal(note.versions.count, 4);
+    assert.equal(note.note, 'Show me different versions of this.');
+  } finally {
+    await tidy(page);
+  }
 });
 
 test('a note is pinned to anything, and one marker shows a text change and a note together', { skip, timeout: TIMEOUT }, async () => {
@@ -856,7 +963,7 @@ test('what the agent made of a note is seen against how it was: while a button i
     // The marker of a note waits for the person: only they can say whether this is what they meant.
     await page.waitForTimeout(3200);
     await clickMarker(page, hero, 'A note');
-    const hold = cardButton(page, 'Hold to see before');
+    const hold = cardButton(page, 'Hold to see original');
     await hold.waitFor();
     assert.equal(await cardButton(page, 'Reload the page').count(), 0);
 
@@ -1065,8 +1172,8 @@ test('Tab and Shift+Tab go round the editor from every card and box that takes t
     // The card of other wordings, from its field.
     await click(page, page.locator('main .lead'));
     await typed(page).waitFor();
-    await click(page, tool(page, 'See variations'));
-    await until(async () => (await ui(page, '.wordings .where').textContent().catch(() => '')) === '1 / 4', 'the wordings');
+    await click(page, tool(page, 'Ask for versions'));
+    await showing(page, '1');
     await click(page, ui(page, '.wordings input'));
     await round('wordings', 'dock', 'rail');
     await page.keyboard.press('Escape');
@@ -1113,12 +1220,12 @@ test('a picture taller than its element is held in sight for as long as the butt
     assert.ok(was.height > now.height * 2, 'the words took more lines before');
 
     await clickMarker(page, body, 'A note');
-    const hold = cardButton(page, 'Hold to see before');
+    const hold = cardButton(page, 'Hold to see original');
     await hold.waitFor();
     // Longer than the editor waits for a press that it never hears the end of.
     const { at, looks } = await holdAndLook(page, hold);
     for (const seen of looks) {
-      assert.equal(seen.held, 'Hold to see before', 'the button stays under the pointer');
+      assert.equal(seen.held, 'Hold to see originalO', 'the button stays under the pointer');
       assert.deepEqual(seen.card, looks[0].card, 'the card does not move');
       assert.equal(seen.veiled, 1);
       // Over the element, at its full height from before.
@@ -1208,12 +1315,12 @@ test('the words a text had are shown in place while a button is held, before it 
     const [edit] = await recorded();
     const shown = () => body.textContent();
     const peek = async (state) => {
-      const hold = cardButton(page, 'Hold to see before');
+      const hold = cardButton(page, 'Hold to see original');
       await hold.waitFor();
       const { looks } = await holdAndLook(page, hold);
       for (const seen of looks) {
         assert.equal(seen.text, LONG, `the old words, ${state}`);
-        assert.equal(seen.held, 'Hold to see before', `the button stays under the pointer, ${state}`);
+        assert.equal(seen.held, 'Hold to see originalO', `the button stays under the pointer, ${state}`);
         assert.deepEqual(seen.card, looks[0].card, `the card does not move, ${state}`);
         assert.equal(seen.hides, false, `the card makes way for the words, ${state}`);
       }
@@ -1351,7 +1458,7 @@ test('a note that is done while its element looks as it did says so, and offers 
     await again.waitFor({ timeout: 12_000 });
     assert.match(await ui(page, '.popover .meta').textContent(), /looks the same as when the note was sent/);
     // There is nothing to compare, so no picture is offered.
-    assert.equal(await cardButton(page, 'Hold to see before').count(), 0);
+    assert.equal(await cardButton(page, 'Hold to see original').count(), 0);
 
     await page.evaluate(() => (window.__kept = true));
     await click(page, again);
@@ -1383,7 +1490,7 @@ test('a note whose change does not show at rest says that it may be in how the e
     assert.match(await meta(), /This looks the same at rest\. What changed may be in how it moves\./);
     // Loading the page again would show nothing new, and there is nothing at rest to compare.
     assert.equal(await cardButton(page, 'Reload the page').count(), 0);
-    assert.equal(await cardButton(page, 'Hold to see before').count(), 0);
+    assert.equal(await cardButton(page, 'Hold to see original').count(), 0);
   } finally {
     await tidy(page);
   }
@@ -1415,8 +1522,8 @@ test('a note is a conversation: the person answers what the agent made in its ca
     assert.equal(await ui(page, '.dock .head .btn.clear').count(), 0);
     await clickMarker(page, hero, 'A note');
     await field.waitFor();
-    await cardButton(page, 'Hold to see before').waitFor();
-    assert.deepEqual(await buttons(), ['Hold to see before', 'Reject', 'Resolve']);
+    await cardButton(page, 'Hold to see original').waitFor();
+    assert.deepEqual(await buttons(), ['Hold to see original\nO', 'Reject', 'Resolve']);
     assert.match(await cardButton(page, 'Reject').getAttribute('title'), /Put the code back as it was before this note/);
     assert.match(await cardButton(page, 'Resolve').getAttribute('title'), /Keep the change/);
 
@@ -1474,7 +1581,7 @@ test('a note is a conversation: the person answers what the agent made in its ca
     assert.equal(await field.inputValue(), '');
 
     // "Before" is what was there before the first answer: where a rejection goes back to.
-    const hold = cardButton(page, 'Hold to see before');
+    const hold = cardButton(page, 'Hold to see original');
     await hold.waitFor();
     await holdDown(page, hold);
     const picture = page.locator('last-word-pin [data-lw-look] header');
@@ -1800,7 +1907,7 @@ test('a card goes beside a text that fills its line, under one that does not, an
   // A heading with room next to it: what stands under it can still be read.
   await click(page, page.locator('main h1'));
   await typed(page).waitFor();
-  await tool(page, 'See variations').waitFor();
+  await tool(page, 'Ask for versions').waitFor();
   let text = await rect(typed(page));
   let card = await until(async () => {
     const now = await rect(sheet);
@@ -1812,7 +1919,7 @@ test('a card goes beside a text that fills its line, under one that does not, an
   // A link in the middle of a sentence: beside it is the rest of the sentence.
   await click(page, page.locator('a[href="#docs"]'));
   await typed(page).waitFor();
-  await tool(page, 'See variations').waitFor();
+  await tool(page, 'Ask for versions').waitFor();
   text = await rect(typed(page));
   card = await until(async () => {
     const now = await rect(sheet);

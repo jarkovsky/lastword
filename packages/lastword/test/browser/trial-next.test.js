@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, markerDot, noteField, switchOn, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, markerDot, nextDev, noteField, switchOn, ui, until } from './support.js';
 
 /**
  * A version of a card that a server component renders, tried in the code on the Next.js demo, with a real mouse and
@@ -21,7 +21,7 @@ const VERSIONS = [
   { says: 'Says it can be cancelled', changes: [{ file: card, from: '<p className="fine">No credit card required.</p>', to: '<p className="fine">Cancel whenever you like.</p>' }] },
 ];
 
-before(() => demo.start((port) => ['node_modules/next/dist/bin/next', 'dev', '--port', String(port)]), { timeout: 150_000 });
+before(() => demo.start(nextDev), { timeout: 150_000 });
 after(() => demo.stop());
 
 const growthCard = (page) => page.locator('.card').nth(1);
@@ -36,7 +36,7 @@ async function askForVersions(page) {
   await click(page, growth, 0.5, 0.03);
   await noteField(page).waitFor();
   await page.keyboard.type('Make this one stand out');
-  await click(page, ui(page, '.ask .toggle'));
+  await click(page, ui(page, '.ask .go'));
   await click(page, ui(page, '.ask .stepper button[aria-label="Fewer"]'));
   await page.keyboard.press('Enter');
   await recorded();

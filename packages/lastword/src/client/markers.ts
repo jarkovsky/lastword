@@ -30,8 +30,15 @@ export interface Wording {
   node: Text;
 }
 
-/** How long a change that has landed says so on the page before its marker goes. */
+/** How long a change that has landed says so on the page before its marker goes, or is only a dot. */
 export const LANDED_MARK_MS = 2600;
+
+/**
+ * Whether the page still reads the way an edit that landed made it: the edit itself put nothing back, and nothing put it
+ * back since. The text it changed keeps its mark for as long.
+ */
+export const stillChanged = (edit: Edit, all: Edit[]): boolean =>
+  edit.kind !== 'note' && !edit.reverts && !all.some((other) => other.reverts === edit.id && other.status === 'landed');
 
 /** The state that says most about a group of edits: what went wrong first, then what is on its way. */
 export function toneOf(edits: Edit[]): Edit['status'] {

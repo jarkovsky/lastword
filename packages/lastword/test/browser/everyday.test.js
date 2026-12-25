@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, markers, noteField, pinNote, point, problemsOf, retype, switchOn, tool, typed, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, markers, nextDev, noteField, pinNote, point, problemsOf, retype, switchOn, tool, typed, ui, until, viteDev } from './support.js';
 
 /**
  * The editor as a person meets it in their own app, in a real browser with a real
@@ -24,8 +24,8 @@ const HEADING = 'Unlock the power of seamless invoicing';
 const home = 'app/page.tsx';
 const next = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/next-demo/', import.meta.url))), [home]);
 
-before(() => vite.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort']));
-before(() => next.start((port) => ['node_modules/next/dist/bin/next', 'dev', '--port', String(port)]), { timeout: 150_000 });
+before(() => vite.start(viteDev));
+before(() => next.start(nextDev), { timeout: 150_000 });
 after(() => vite.stop());
 after(() => next.stop());
 
@@ -414,7 +414,7 @@ test('on a page that loads fast, the tools take their place half way above the a
   }
 });
 
-test('a retyped text is written into the code at once, with no agent, and its marker goes by itself', { skip, timeout: TIMEOUT }, async () => {
+test('a retyped text is written into the code at once, with no agent, and a dot tells that it was edited until it is cleared', { skip, timeout: TIMEOUT }, async () => {
   const page = await open();
   const runsBefore = lines('claude.jsonl').length;
   await retype(page, page.locator('main h1'), 'Invoices that send themselves');
@@ -431,9 +431,23 @@ test('a retyped text is written into the code at once, with no agent, and its ma
   assert.equal(lines('claude.jsonl').length, runsBefore, 'Claude Code was not started');
   assert.equal(await page.locator('main h1').textContent(), 'Invoices that send themselves');
 
-  // The card says what became of it, and the page is left without a mark on it.
+  // The card says what became of it, and the marker shows a tick, then only a dot in the same place.
   await until(async () => (await status(page)) === '1 landed', 'the card to say it landed');
-  await until(async () => (await markers(page)).length === 0, 'the marker to go by itself', 8000);
+  const dot = ui(page, '.marker.quiet');
+  await dot.waitFor({ timeout: 8000 });
+  assert.equal((await markers(page)).length, 1);
+  // It is there on a page that is loaded again, takes the pointer without a movement, and opens the change.
+  await page.reload();
+  await dot.waitFor();
+  const { x, y } = await point(dot);
+  const at = await dot.boundingBox();
+  await page.mouse.move(x, y);
+  await page.waitForTimeout(250);
+  assert.deepEqual(await dot.boundingBox(), at);
+  await page.mouse.click(x, y);
+  await ui(page, '.popover .item').waitFor();
+  assert.match(await ui(page, '.popover .item .state').textContent(), /Written straight into the code/);
+  await page.keyboard.press('Escape');
   assert.equal(await ui(page, '.dock .send').count(), 0);
 
   // It is still on the list, where it can be looked at again and reverted.
@@ -446,6 +460,10 @@ test('a retyped text is written into the code at once, with no agent, and its ma
   await until(async () => (await page.locator('main h1').textContent()) === HEADING, 'the page to show the old heading');
   assert.equal(read(app), vite.original[app]);
   assert.equal(lines('claude.jsonl').length, runsBefore);
+
+  // What was put back is not marked as edited.
+  await page.keyboard.press('Escape');
+  await until(async () => (await markers(page)).length === 0, 'the dot to go', 8000);
 
   // One press clears what has landed.
   await until(async () => (await edits()).every((edit) => edit.status === 'landed' && edit.confirmedBy === 'page'), 'the revert to land');
@@ -598,17 +616,17 @@ test('with Live on, a text is in the code a moment after it is typed', { skip, t
   }
 });
 
-test('other wordings stay until one is picked: through Escape, a click elsewhere and a reload', { skip, timeout: TIMEOUT }, async () => {
+test('versions of a text stay until one is used: through Escape, a click elsewhere and a reload', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply' });
   const page = await open();
   const lead = page.locator('main .lead');
   const first = (await lead.textContent()).trim();
   await click(page, lead);
   await typed(page).waitFor();
-  await click(page, tool(page, 'See variations'));
-  const where = ui(page, '.wordings .where');
-  await where.waitFor();
-  assert.equal(await where.textContent(), '1 / 4');
+  await click(page, tool(page, 'Ask for versions'));
+  const on = ui(page, '.wordings .tab.on');
+  const showing = (tab) => until(async () => (await on.textContent({ timeout: 1000 }).catch(() => null)) === tab, `the tab "${tab}" to be on show`);
+  await showing('1');
 
   // Escape puts them aside, and the text reads as it did.
   await page.keyboard.press('Escape');
@@ -617,14 +635,13 @@ test('other wordings stay until one is picked: through Escape, a click elsewhere
   assert.equal((await shown(page, 'main .lead')).trim(), first);
   assert.equal((await state()).variations.length, 1);
   assert.equal((await edits()).length, 0);
-  const marker = () => markers(page).then((all) => all.find((one) => one.title.startsWith('Other wordings')));
+  const marker = () => markers(page).then((all) => all.find((one) => one.title.startsWith('Versions of a text')));
   await until(marker, 'a marker for the wordings that wait');
   assert.equal(await status(page), '1 to pick');
 
   // Opened from the marker, then left by clicking somewhere else.
-  await clickMarker(page, lead, 'Other wordings');
-  await where.waitFor();
-  assert.equal(await where.textContent(), '1 / 4');
+  await clickMarker(page, lead, 'Versions of a text');
+  await showing('1');
   assert.equal((await shown(page, 'main .lead')).trim(), `${first}, take 1`);
   await click(page, page.locator('.footer'));
   await ui(page, '.wordings').waitFor({ state: 'hidden' });
@@ -636,9 +653,9 @@ test('other wordings stay until one is picked: through Escape, a click elsewhere
   await until(marker, 'the marker after a reload');
   await click(page, ui(page, '.dock .changes'));
   await click(page, ui(page, '.dock .row:has-text("to pick from")'));
-  await where.waitFor();
+  await showing('1');
   await page.keyboard.press('ArrowRight');
-  await until(async () => (await where.textContent()) === '2 / 4', 'the second wording');
+  await showing('2');
   await page.keyboard.press('Enter');
 
   // Picked: it is a change like any other, and the rest is gone.
@@ -650,14 +667,14 @@ test('other wordings stay until one is picked: through Escape, a click elsewhere
   await tidy(page);
 });
 
-test('"Keep the original" turns the other wordings down for good', { skip, timeout: TIMEOUT }, async () => {
+test('"Keep the original" turns the versions of a text down for good', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply' });
   const page = await open();
   await click(page, page.locator('main .lead'));
   await typed(page).waitFor();
-  await click(page, tool(page, 'See variations'));
-  await ui(page, '.wordings .where').waitFor();
-  await click(page, ui(page, '.wordings .do:has-text("Keep the original")'));
+  await click(page, tool(page, 'Ask for versions'));
+  await ui(page, '.wordings .tab.on:text-is("1")').waitFor();
+  await click(page, ui(page, '.wordings .btn:has-text("Keep the original")'));
   await ui(page, '.wordings').waitFor({ state: 'hidden' });
   await until(async () => (await state()).variations.length === 0, 'the wordings to be gone');
   await page.keyboard.press('Escape');
@@ -1115,7 +1132,7 @@ test("a text of a server component is written into its file, and the page shows 
     assert.equal(await page.locator('main h1').textContent(), 'Get paid sooner');
     assert.equal(await page.evaluate(() => window.__kept === true), true, 'the page was not loaded again');
     assert.equal(next.lines('claude.jsonl').length, runsBefore, 'Claude Code was not started');
-    await until(async () => (await markers(page)).length === 0, 'the marker to go by itself', 8000);
+    await ui(page, '.marker.quiet').waitFor({ timeout: 8000 });
   } finally {
     await next.tidy(page);
   }

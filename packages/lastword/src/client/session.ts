@@ -979,6 +979,22 @@ export class Session {
   }
 
   /**
+   * Reads something off the page with a text saying each of `texts` in turn. None of them is drawn: the text says what
+   * it did again before the browser paints.
+   */
+  measure<T>(node: Text, texts: string[], read: () => T): T[] {
+    return this.writing(() => {
+      const shown = node.data;
+      const found = texts.map((text) => {
+        node.data = text;
+        return read();
+      });
+      node.data = shown;
+      return found;
+    });
+  }
+
+  /**
    * Shows the words a text edit replaced, in every place on this page that shows its new words, the way
    * the editor shows any change: by writing them into those text nodes. Nothing is recorded. Null puts
    * the new words back; a node the framework wrote to meanwhile is left as the framework wrote it.

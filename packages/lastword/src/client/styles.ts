@@ -137,6 +137,10 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 .marker::after { content: ""; position: absolute; inset: -3px; border-radius: 14px; }
 .marker:hover { background: color-mix(in srgb, var(--tone) 14%, var(--ink-text)); }
 .marker.open { background: var(--tone); color: var(--ink-text); }
+/* An edited text that has landed: a dot where its marker was, in the same room, so that it can still be told which were edited. */
+.marker.quiet, .marker.quiet.open { width: 22px; padding: 0; background: none; box-shadow: none; }
+.marker.quiet::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); box-shadow: 0 0 0 2px var(--ink-text); }
+.marker.quiet:hover, .marker.quiet.open { background: color-mix(in srgb, var(--tone) 24%, transparent); }
 .marker[data-covered] { visibility: hidden; }
 .marker svg { width: 13px; height: 13px; stroke-width: 1.7; }
 .marker[data-tone="sent"] { animation: pulse 1.4s ease-in-out infinite; }
@@ -174,6 +178,7 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 .tool.primary:hover { background: var(--ink-hover); }
 /* A key stands back from the word it goes with by its colour, which keeps 4.5:1; on a filled button it is the button's own colour, a little lighter. */
 kbd { font: 11px ui-sans-serif, system-ui, sans-serif; color: var(--muted); }
+.key { display: inline-block; min-width: 16px; padding: 0 3px; border: 1px solid var(--line-strong); border-radius: 4px; font-size: 10px; line-height: 14px; text-align: center; }
 .primary kbd, .send kbd { color: inherit; opacity: .72; }
 .dock.writing .send kbd { color: var(--soft); opacity: 1; }
 
@@ -240,10 +245,10 @@ button.field:hover { border-color: var(--edge-on); }
 .card .quote { margin: 10px 12px 0; }
 .sheet.note { width: 324px; }
 
-.wordings .row1 { display: flex; align-items: center; gap: 2px; min-height: 34px; padding: 0 3px; }
-.wordings .where { min-width: 64px; text-align: center; font-size: 12.5px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; padding: 0 4px; }
-.wordings .state { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; padding: 0 7px; white-space: normal; min-height: 34px; }
-.wordings .state.error { color: var(--bad); }
+.wordings .versions { margin: 4px 4px 8px; }
+.wordings .versions .says { display: flex; align-items: center; gap: 6px; height: 24px; color: var(--muted); }
+.wordings .versions .says.error { height: 40px; color: var(--bad); }
+.wordings .versions .actions { display: flex; align-items: center; margin-top: 6px; }
 
 /* Everything changed or noted on one element. */
 .popover { width: 324px; padding: 12px; border-radius: 16px; animation: arrive .18s var(--ease) both; }
@@ -329,7 +334,7 @@ button.field:hover { border-color: var(--edge-on); }
 .recording .mark { width: 9px; height: 9px; border-radius: 2px; background: var(--ink); flex: none; }
 .recording .time { font-variant-numeric: tabular-nums; color: var(--soft); }
 
-/* "Hold to see before" has a line of its own under what changed, the same in the card of a note and of a text: it changes nothing. */
+/* "Hold to see original" has a line of its own under what changed, the same in the card of a note and of a text: it changes nothing. */
 .item .peek { display: flex; margin-top: 8px; }
 .item .btn.held, .item .btn.held:hover { background: var(--ink); color: var(--ink-text); transform: none; }
 /* The versions of a note: a tab for the element as it was, then one for each version, and the agent's line for the one
@@ -361,11 +366,8 @@ button.field:hover { border-color: var(--edge-on); }
 .popover.peeking .tabs.held {
   background: var(--glass); -webkit-backdrop-filter: var(--blur-thin); backdrop-filter: var(--blur-thin); box-shadow: var(--rim), var(--shadow-small);
 }
-.card .ask { display: flex; align-items: center; gap: 6px; padding: 0 6px; }
-.ask .toggle { height: 26px; padding: 0 8px; border-radius: 7px; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
-.ask .toggle:hover { background: var(--fill-hover); color: var(--text); }
-.ask .toggle.on { color: var(--text); }
-.ask .toggle svg { width: 14px; height: 14px; }
+.card .ask { width: auto; margin: 0 4px; }
+.ask.on .go svg { color: var(--ink); }
 /* While it is held, the card stays where it is and makes way for the page under it: only the button that is held is left. */
 .popover.peeking { background: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .popover.peeking * { visibility: hidden; }

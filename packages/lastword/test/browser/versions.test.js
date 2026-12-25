@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Demo, cardButton, click, clickMarker, holdDown, noteField, point, switchOn, ui, until } from './support.js';
+import { Demo, cardButton, click, clickMarker, holdDown, noteField, point, switchOn, ui, until, viteDev } from './support.js';
 
 /**
  * Versions of an element, asked for in a note and compared in place, on the Vite demo with a real mouse and
@@ -25,7 +25,7 @@ const VERSIONS = [
   { says: 'A heading that says more', changes: [{ file: source, from: `<h2>${HEADING}</h2>`, to: '<h2>Everything you need to get paid on time</h2>' }] },
 ];
 
-before(() => demo.start((port) => ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort'], '', { LASTWORD_DIRECT: 'off' }));
+before(() => demo.start(viteDev, '', { LASTWORD_DIRECT: 'off' }));
 after(() => demo.stop());
 
 /**
@@ -38,7 +38,7 @@ async function askForVersions(page, text, count) {
   await page.mouse.click(heading.x, heading.y + 10);
   await noteField(page).waitFor();
   await page.keyboard.type(text);
-  await click(page, ui(page, '.ask .toggle'));
+  await click(page, ui(page, '.ask .go'));
   for (let at = 3; at !== count; at += count > at ? 1 : -1) await click(page, ui(page, `.ask .stepper button[aria-label="${count > at ? 'More' : 'Fewer'}"]`));
   assert.equal(await ui(page, '.ask .stepper > span').textContent(), String(count));
   // The caret stayed in the note.
