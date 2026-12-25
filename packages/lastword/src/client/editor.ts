@@ -479,8 +479,6 @@ class Editor {
     if (!open) {
       // Hidden, the editor shows no version: one tried in the code comes out.
       this.session.endTrials();
-      // A note that was being written is kept, as when the person clicks on.
-      this.pop?.leave?.();
       this.putAway();
     }
     this.render();
@@ -582,7 +580,6 @@ class Editor {
       // A popover left open from a marker closes when the person goes back to the page, but for the card of a
       // version being tried: the page is there to be used then.
       if (this.pop && !this.versionsCard.trying()) {
-        this.pop.leave?.();
         this.closePopover();
         this.render();
       }
@@ -598,7 +595,6 @@ class Editor {
     event.stopPropagation();
     event.preventDefault();
     if (event.button !== 0) return;
-    this.pop?.leave?.();
     this.closePopover();
     this.showPanel(null);
     const target = targetAt(event.clientX, event.clientY);
@@ -715,7 +711,7 @@ class Editor {
       event.preventDefault();
       event.stopPropagation();
       if (this.pickerOpen) this.pickerOpen = false;
-      else if (this.pop) this.closePopover();
+      else if (this.pop) this.closePopover(false);
       else if (active) this.session.cancel();
       else if (this.selected) this.selected = null;
       else if (this.panelOpen) this.showPanel(null);
@@ -802,7 +798,7 @@ class Editor {
       return;
     }
     if (this.pop) {
-      this.closePopover();
+      this.closePopover(false);
     } else {
       this.showPanel(null);
       // The box for writing to the agent stays on screen. Left with Escape, it lets go of the keyboard.
@@ -1050,7 +1046,8 @@ class Editor {
     this.loop();
   }
 
-  private closePopover(): void {
+  /** Closes the card that is open. What was being written in it is kept, unless the person turned it away with Escape. */
+  private closePopover(keep = true): void {
     const pop = this.pop;
     if (!pop) return;
     this.pop = null;
@@ -1059,6 +1056,7 @@ class Editor {
     this.popover.replaceChildren();
     this.popPin.show(false);
     if (pop.kind === 'items') this.revealed.clear();
+    if (keep) pop.leave?.();
     pop.close?.();
   }
 
@@ -1381,11 +1379,11 @@ class Editor {
       {
         kind: 'note',
         element: block,
-        // What was recorded is not lost when the element went meanwhile: the box waits over the agent's card.
-        rect: () => (block.isConnected ? rectOf(block) : resumed ? this.dock.getBoundingClientRect() : null),
+        // What was written is not lost when the element goes meanwhile: the box waits over the agent's card.
+        rect: () => (block.isConnected ? rectOf(block) : this.dock.getBoundingClientRect()),
         wide: fillsLine(block),
-        // A note that was written is kept when the person clicks on.
-        leave: () => save(false, true),
+        // A note that was written is kept when the person goes on to something else, but for recording a clip for it.
+        leave: () => this.recorder.on || save(false, true),
         // What was recorded goes with the box, unless the box was put aside for a recording.
         close: () => this.recorder.on || recorded.clear(),
       },

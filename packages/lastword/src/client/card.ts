@@ -27,7 +27,7 @@ export interface Pop {
   /** Called when edits or agent state change while the popover is open. */
   update?: () => void;
   close?: () => void;
-  /** Called when the person clicks somewhere else, before it closes. */
+  /** Called as it closes, before `close`, unless the person turned it away with Escape. */
   leave?: () => void;
   /** Keys pressed while the caret is nowhere in the editor. Returns whether the key was used. */
   key?: (event: KeyboardEvent) => boolean;
