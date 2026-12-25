@@ -4,7 +4,8 @@ import { request } from 'node:http';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { TICKETS_KEPT, TICKET_MS, startHub } from '../dist/hub/server.js';
+import { TICKETS_KEPT, TICKET_MS } from '../dist/hub/routes.js';
+import { startHub } from '../dist/hub/server.js';
 import { folder, talkTo, writeFiles } from './support.js';
 
 let hub;
@@ -131,8 +132,7 @@ test('an edit goes from the page to the agent and is confirmed in source', async
   await call('POST', '/api/edits', edit('a1', 'Old words', 'New words'));
   assert.equal((await call('POST', '/api/send', {})).body.sent, 1);
 
-  await call('POST', '/agent/hello?agent=t');
-  const work = (await call('GET', '/agent/work?agent=t&wait=0')).body;
+  const work = (await call('GET', '/agent/work?agent=t')).body;
   assert.equal(work.edits.length, 1);
   assert.equal(work.edits[0].before, 'Old words');
   assert.equal((await hubState()).edits[0].status, 'working');
@@ -149,7 +149,7 @@ test('an edit goes from the page to the agent and is confirmed in source', async
 
   // Sent again, and this time the file really changes.
   await call('POST', '/api/send', { ids: ['a1'] });
-  await call('GET', '/agent/work?agent=t&wait=0');
+  await call('GET', '/agent/work?agent=t');
   writeFileSync(join(root, 'src/App.tsx'), 'export function App() {\n  return <h1>New words</h1>;\n}\n');
   results = (await call('POST', '/agent/results?agent=t', { results: [{ id: 'a1', status: 'applied' }] })).body.results;
   assert.equal(results[0].status, 'landed');
@@ -160,7 +160,7 @@ test('an edit goes from the page to the agent and is confirmed in source', async
 test('the page can confirm an edit before the agent reports, and the report does not undo that', async () => {
   await call('POST', '/api/edits', edit('b1', 'New words', 'Newer words'));
   await call('POST', '/api/send', { ids: ['b1'] });
-  await call('GET', '/agent/work?agent=t&wait=0');
+  await call('GET', '/agent/work?agent=t');
   await call('POST', '/api/observe', { id: 'b1', shows: 'Newer words' });
   let state = (await hubState());
   assert.equal(state.edits.find((e) => e.id === 'b1').status, 'landed');
@@ -181,7 +181,7 @@ test('a change of formatting is not confirmed by words that read the same', asyn
   const applied = async () => {
     await call('POST', '/api/edits', bold);
     await call('POST', '/api/send', { ids: ['f1'] });
-    await call('GET', '/agent/work?agent=t&wait=0');
+    await call('GET', '/agent/work?agent=t');
     await call('POST', '/agent/results?agent=t', { results: [{ id: 'f1', status: 'applied' }] });
   };
   const now = async () => (await hubState()).edits.find((e) => e.id === 'f1');
@@ -202,7 +202,7 @@ test('a change of formatting is not confirmed by words that read the same', asyn
 test('a failed edit keeps the reason, and a revert goes back through the agent', async () => {
   await call('POST', '/api/edits', edit('c1', 'Missing words', 'Other words'));
   await call('POST', '/api/send', { ids: ['c1'] });
-  await call('GET', '/agent/work?agent=t&wait=0');
+  await call('GET', '/agent/work?agent=t');
   await call('POST', '/agent/results?agent=t', { results: [{ id: 'c1', status: 'failed', note: 'Could not find it.' }] });
   let state = (await hubState());
   const failed = state.edits.find((e) => e.id === 'c1');
@@ -219,7 +219,7 @@ test('a failed edit keeps the reason, and a revert goes back through the agent',
 });
 
 test('an edit the agent has in hand cannot be replaced from the page', async () => {
-  await call('GET', '/agent/work?agent=t&wait=0');
+  await call('GET', '/agent/work?agent=t');
   const kept = (await call('POST', '/api/edits', { ...edit('a2', 'x', 'y') })).body;
   assert.equal(kept.status, 'working');
   assert.equal(kept.before, 'New words');
@@ -227,31 +227,37 @@ test('an edit the agent has in hand cannot be replaced from the page', async () 
 
 test('an agent that asks again gets back what it took and never reported; another agent does not', async () => {
   // "a2" is still in the hands of agent "t": the person turned its change down, or stopped it.
-  const other = (await call('GET', '/agent/work?agent=other&wait=0')).body;
+  const other = (await call('GET', '/agent/work?agent=other')).body;
   assert.deepEqual(other.edits, []);
   await call('POST', '/agent/bye?agent=other');
 
-  const work = (await call('GET', '/agent/work?agent=t&wait=0')).body;
+  const work = (await call('GET', '/agent/work?agent=t')).body;
   assert.deepEqual(work.edits.map((e) => e.id), ['a2']);
   assert.deepEqual(work.again, ['a2']);
   assert.equal((await hubState()).edits.find((e) => e.id === 'a2').status, 'working');
 
   await call('POST', '/agent/results?agent=t', { results: [{ id: 'a2', status: 'failed', note: 'The person turned the change down.' }] });
-  const empty = (await call('GET', '/agent/work?agent=t&wait=0')).body;
+  const empty = (await call('GET', '/agent/work?agent=t')).body;
   assert.deepEqual(empty.edits, []);
   assert.equal(empty.again, undefined);
 });
 
 test('a waiting agent is woken by a send', async () => {
-  const waiting = call('GET', '/agent/work?agent=t&wait=5');
-  // The agent waits once its request has reached the hub.
-  for (let tries = 0; tries < 100 && !(await hubState()).agent.waiting; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  // Its bridge keeps a stream open, and says on it whether there is work.
+  const stream = new AbortController();
+  const opened = await fetch(`${base}/agent/events?agent=t`, { headers: { 'x-lastword-token': hub.token }, signal: stream.signal });
+  const told = opened.body.pipeThrough(new TextDecoderStream()).getReader();
+  assert.match((await told.read()).value, /"work":false/);
+  assert.equal((await call('POST', '/agent/waiting?agent=t', { waiting: true })).body.work, false);
   assert.equal((await hubState()).agent.waiting, true);
   await call('POST', '/api/edits', edit('d1', 'Old words', 'Fresh words'));
   const started = Date.now();
   await call('POST', '/api/send', { ids: ['d1'] });
-  const work = (await waiting).body;
+  assert.match((await told.read()).value, /"work":true/);
   assert.ok(Date.now() - started < 1000);
+  stream.abort();
+  await call('POST', '/agent/waiting?agent=t', { waiting: false });
+  const work = (await call('GET', '/agent/work?agent=t')).body;
   assert.deepEqual(work.edits.map((e) => e.id), ['d1']);
 });
 
@@ -269,7 +275,7 @@ test('variations go to the agent and come back to the page', async () => {
     createdAt: 0,
   };
   await call('POST', '/api/variations', request);
-  const work = (await call('GET', '/agent/work?agent=t&wait=0')).body;
+  const work = (await call('GET', '/agent/work?agent=t')).body;
   assert.equal(work.variations[0].instruction, 'shorter');
   await call('POST', '/agent/variations?agent=t', { id: 'v1', options: ['Old', 'Words'] });
   const state = (await hubState());
@@ -289,7 +295,7 @@ test('an edit sent before the dev server was restarted is still confirmed in the
   const second = await startHub(project);
   try {
     const ask = talkTo(second);
-    const work = await ask('GET', '/agent/work?agent=t&wait=0');
+    const work = await ask('GET', '/agent/work?agent=t');
     assert.deepEqual(work.edits.map((e) => e.id), ['r1']);
     writeFileSync(join(project, 'src/App.tsx'), 'export function App() {\n  return <h1>New words</h1>;\n}\n');
     const { results } = await ask('POST', '/agent/results?agent=t', { results: [{ id: 'r1', status: 'applied' }] });
@@ -337,7 +343,7 @@ test('a note that is reverted takes its picture with it', async () => {
     await ask('POST', '/api/edits', { ...edit('gone-note', '', ''), kind: 'note', note: 'Make this stand out' });
     await ask('PUT', '/api/edits/gone-note/look', { html: '<h1>Old words</h1>', width: 320, height: 48, mark: 'm' });
     await ask('POST', '/api/send', { ids: ['gone-note'] });
-    await ask('GET', '/agent/work?agent=t&wait=0');
+    await ask('GET', '/agent/work?agent=t');
     await ask('POST', '/agent/results?agent=t', { results: [{ id: 'gone-note', status: 'applied' }] });
     assert.equal(existsSync(file), true);
 
@@ -413,7 +419,7 @@ test('a place in the code is opened in the person\'s editor, and only inside the
     cpSync(editor, spaced);
     for (const command of [spaced, `${spaced} --wait`]) {
       const named = await startHub(folder('open-named'), { editor: command });
-      writeFiles(named.store.root, { 'a.tsx': 'a' });
+      writeFiles(named.root, { 'a.tsx': 'a' });
       const { detail } = await talkTo(named)('POST', '/api/open', { place: 'a.tsx' });
       await named.close();
       assert.equal(detail, 'My Editor.mjs');

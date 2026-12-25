@@ -3,7 +3,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { FILM_ADDRESS_MS, startHub } from '../dist/hub/server.js';
+import { FILM_ADDRESS_MS } from '../dist/hub/routes.js';
+import { startHub } from '../dist/hub/server.js';
 import { CLIP_FILM_BYTES } from '../dist/shared/protocol.js';
 import { FILM, FRAME as picture, PICTURE, clipOf, filmOf, folder, writeFiles } from './support.js';
 

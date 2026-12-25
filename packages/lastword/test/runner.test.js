@@ -250,7 +250,6 @@ test('other wordings are written without tools and shown to the person, by one r
 test('an agent of the person\'s own that is listening is given the work instead', async () => {
   plan({ mode: 'apply' });
   const before = runs().length;
-  await call('POST', '/agent/hello?agent=mine');
   await call('POST', '/agent/waiting?agent=mine', { waiting: true });
   await call('POST', '/api/edits', edit('r7', 'Newer words', 'Their words'));
   await call('POST', '/api/send', {});
@@ -347,11 +346,13 @@ test('a note is a conversation: an answer goes on from what was said, and a note
   assert.match(cardFile(), /card cool"/);
 
   // Resolved, the note is gone, and with it what the hub kept about it.
+  const kept = join(root, '.lastword/wrote/t1.json');
+  assert.match(readFileSync(kept, 'utf8'), /card cool/);
   await call('POST', '/api/dismiss', { ids: ['t1'] });
-  hub.store.save();
+  hub.edits.save();
   const saved = JSON.parse(readFileSync(join(root, '.lastword/state.json'), 'utf8'));
   assert.equal(saved.edits.some((item) => item.id === 't1'), false);
-  assert.deepEqual(saved.made, {});
+  assert.equal(existsSync(kept), false);
 });
 
 test('a note whose run is stopped after the agent changed the code stands answered, says so, and is rejected or resolved; one stopped before any change waits unsent', async () => {
@@ -443,9 +444,9 @@ test('only a note the agent has answered is answered back, and an answer that is
   await until(async () => cardFile().includes('card lighter') && !(await state()).agent.own.running, 'the run to end');
   const late = await editOf('t2');
   assert.deepEqual([late.status, late.note, late.result, late.thread], ['landed', 'Make the card lighter', 'Looked at: Make the card lighter', undefined]);
-  assert.deepEqual(hub.store.madeFor('t2').list.map((one) => one.to), ['card light', 'card lighter']);
+  assert.deepEqual(hub.ledger.madeFor('t2').list.map((one) => one.to), ['card light', 'card lighter']);
   // The hub watched its own agent: nothing is missing from that.
-  assert.equal(hub.store.madeFor('t2').partial, undefined);
+  assert.equal(hub.ledger.madeFor('t2').partial, undefined);
 
   plan({ mode: 'hang' });
   await call('POST', '/api/follow', { id: 't2', note: 'Lighter still' });

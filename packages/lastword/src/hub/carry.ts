@@ -1,12 +1,10 @@
-/**
- * Where an element is written after its file changed, from the whole text of the file before and after the change.
- * A note holds the places of its element and of what rendered it (`file:line:column`, as the stamps write them); a
- * change that adds lines above the element, or changes the element itself, moves those places. The hub knows a
- * change whole when its own agent made it (the records of `restore.ts`) or when it wrote the change itself, and then
- * carries each place across, but only when the two texts leave no doubt about where the element went.
- */
-
 import { parseStamp } from '../core/stamp.js';
+import type { Edit } from '../shared/protocol.js';
+
+/**
+ * Follows an element through a change of its file, from the whole text before and after. Edits hold the places of
+ * their elements (`file:line:column`), which a change above an element moves.
+ */
 
 /** A file as it was and as it is: null for no file. */
 export interface FileChange {
@@ -27,7 +25,7 @@ interface Sides {
   anchors: { from: number; to: number }[];
 }
 
-/** The sides of each change, kept while the change is: a write moves every stamp of every note in its files at once. */
+/** Read once for each change: a write moves every place of every note in its files. */
 const sidesKept = new WeakMap<FileChange, Sides>();
 
 function sidesOf(change: FileChange, from: string, to: string): Sides {
@@ -41,10 +39,25 @@ function sidesOf(change: FileChange, from: string, to: string): Sides {
   return sides;
 }
 
+/** Moves the places of each note along with the changes, and says whether one moved. A note not certain in full keeps its places. */
+export function carryPlaces(notes: Edit[], changes: FileChange[]): boolean {
+  const changed = new Map(changes.filter((change) => change.from !== change.to).map((change) => [change.file, change]));
+  if (!changed.size) return false;
+  let moved = false;
+  for (const note of notes) {
+    const { parent, callers } = note.target;
+    const was = parent ? [parent, ...callers] : callers;
+    const carried = carryStamps(was, changed);
+    if (!carried || carried.every((stamp, index) => stamp === was[index])) continue;
+    note.target = { ...note.target, ...(parent ? { parent: carried[0], callers: carried.slice(1) } : { callers: carried }) };
+    moved = true;
+  }
+  return moved;
+}
+
 /**
- * The places of a chain of stamps after the changes, in the same order, or null when one of them in a changed file
- * cannot be carried with certainty: then none is, since a chain that is carried in part could name another element.
- * Stamps of files that did not change come back as they were.
+ * Where a chain of stamps is after the changes, or null when one of them is not certain: a chain that is carried in
+ * part could name another element.
  */
 export function carryStamps(stamps: string[], changes: Map<string, FileChange>): string[] | null {
   const carried: string[] = [];
@@ -67,22 +80,20 @@ export function carryStamps(stamps: string[], changes: Map<string, FileChange>):
 }
 
 /**
- * Where the element that opens at `at` in `from` opens in `to`, or null when that is not certain. Lines that are
- * found once in each text, in the same order, are fixed points. The element's own line, when it is one of them, is
- * still there. Otherwise the stretch between the fixed points around it changed, and the element is carried only
- * when its opening lies in what that stretch begins or ends with in both texts, no matter which end it is read
- * from, and the stretch opens as many elements of that name as before. So an element whose words changed, or
- * that got a new line above it, is followed; one that got a twin beside it is not.
+ * Where the element that opens at `at` in `from` opens in `to`, or null when that is not certain. One whose words
+ * changed, or that got a new line above it, is followed; one that got a twin beside it is not.
  */
 function carryOffset(from: string, to: string, { fromStarts, toStarts, anchors }: Sides, at: number): number | null {
   const opening = NAME.exec(from.slice(at, at + 200))?.[0];
   if (!opening || !opensAt(from, at, opening)) return null;
   const line = lineAt(fromStarts, at);
   const own = anchors.find((anchor) => anchor.from === line);
+  // Its whole line is found once in each text.
   if (own) {
     const moved = toStarts[own.to] + (at - fromStarts[line]);
     return opensAt(to, moved, opening) ? moved : null;
   }
+  // Otherwise it lies in the stretch between the fixed points around it, in what did not change at either end.
   const before = anchors.filter((anchor) => anchor.from < line).at(-1);
   const after = anchors.find((anchor) => anchor.from > line);
   const fromStart = before ? fromStarts[before.from + 1] : 0;
@@ -119,10 +130,7 @@ function count(text: string, opening: string): number {
   return found;
 }
 
-/**
- * The lines found once in each text, paired, and in the same order in both: of those found once in each, the
- * longest run whose order the change kept.
- */
+/** The lines found once in each text, paired: the longest run of them whose order the change kept. */
 function fixedPoints(fromLines: string[], toLines: string[]): { from: number; to: number }[] {
   const seen = new Map<string, { from: number; to: number; inFrom: number; inTo: number }>();
   const entry = (line: string) => {

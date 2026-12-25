@@ -370,12 +370,10 @@ test('versions an agent of the person own built stay pictures: it puts each back
   const bridge = (method, path, body) => call(method, `${path}${path.includes('?') ? '&' : '?'}agent=bridge`, body);
   /** Waits for work as an agent of the person's own does, so that the hub's own agent leaves it alone. */
   const work = async () => {
-    const asked = bridge('GET', '/agent/work?wait=5');
-    const got = await asked;
-    return got.edits[0];
+    await until(async () => (await bridge('POST', '/agent/waiting', { waiting: true })).work, 'work for the agent');
+    return (await bridge('GET', '/agent/work')).edits[0];
   };
   const report = (result) => bridge('POST', '/agent/results', { results: [result] });
-  await bridge('POST', '/agent/hello');
   const first = work();
   await pause(200);
   await call('POST', '/api/edits', note('n11', 2));
@@ -437,6 +435,7 @@ test('two tabs that press "Try it" on two versions of one note close together: t
 
   // One a moment after the other: the later wins, and the code holds its version alone.
   const lost = tryIt('n12', 1, 'tab-c');
+  await until(() => holding() === 1, 'the first version to be in');
   const won = tryIt('n12', 2, 'tab-d');
   const [answered, winning] = await Promise.all([lost, won]);
   assert.deepEqual([answered.versions.live, answered.versions.liveIn], [1, 'tab-c'], 'the first is told what it got, then');
@@ -568,12 +567,12 @@ test('a turn of a note with a clip that puts a version back is handed neither th
   const bridge = (method, path, body) => call(method, `${path}${path.includes('?') ? '&' : '?'}agent=bridge`, body);
   /** What an agent of the person's own reads for its next work: the bridge's own message. */
   const work = async () => {
-    const got = await bridge('GET', '/agent/work?wait=5');
+    await until(async () => (await bridge('POST', '/agent/waiting', { waiting: true })).work, 'work for the agent');
+    const got = await bridge('GET', '/agent/work');
     const edits = got.edits.map((edit) => describeEdit(edit, root, root, got.made?.[edit.id]));
     return { edit: edits[0], told: workMessage({ edits, variations: [] }, 0).split('\n{')[0] };
   };
   const report = (result) => bridge('POST', '/agent/results', { results: [result] });
-  await bridge('POST', '/agent/hello');
   const first = work();
   await pause(200);
   await call('POST', '/api/edits', note('n14', 2));
@@ -641,7 +640,7 @@ test('a message about the page with a clip, sent while a version is tried, waits
   await pause(1200);
   assert.equal(runs().length, from);
   assert.equal((await editOf('m17')).status, 'sent');
-  assert.deepEqual((await call('GET', '/agent/work?agent=bridge&wait=0')).edits, []);
+  assert.deepEqual((await call('GET', '/agent/work?agent=bridge')).edits, []);
   assert.match(source(), /cards grid/);
   // Taken out, the trial is over, and the message goes with its clip.
   await tryIt('n17', 0);

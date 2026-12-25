@@ -54,9 +54,9 @@ export const aboutPage = (edit: Pick<Edit, 'target'>): boolean => edit.target.ta
 export const lastAsked = (edit: Edit): string => edit.thread?.findLast((turn) => turn.by === 'person' && turn.text)?.text ?? edit.note ?? '';
 
 /**
- * Where an edit stands. The hub moves it from one to the next: `Store` in `hub/store.ts` says how.
- * - `pending`: made on the page, not sent.
- * - `sent`: waiting for an agent to pick it up.
+ * Where an edit stands. The hub moves it from one to the next (`hub/work.ts`).
+ * - `pending`: made on the page, not sent, or taken back from the agent.
+ * - `sent`: waiting for an agent to pick it up; again so when that agent leaves without a word.
  * - `working`: an agent has it.
  * - `applied`: the agent says it changed the code; not yet confirmed.
  * - `landed`: confirmed, in source or on the page; for a note, which nothing can check, by the agent's word.

@@ -1,0 +1,271 @@
+import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import type { ProjectIndex } from '../core/project.js';
+import { type Edit, type Made, type MadeLog, type SelfWrite, inRound, lastAsked } from '../shared/protocol.js';
+import { type BackReason, type Refusal, savedRefusal } from '../shared/why.js';
+import { type Edits, asWas, listOf, pinned } from './edits.js';
+import { replaceFile } from './files.js';
+import { type Wrote, incomplete, noSecrets } from './record.js';
+import { type Plan, type Refused, type Restored, recover, writePlan } from './restore.js';
+
+/** How much is kept whole for one note. */
+const MAX_WROTE = 8 * 1024 * 1024;
+/** How much of what was replaced for one note is kept: so many replacements, each text so long. */
+const MAX_MADE = 60;
+const MAX_MADE_TEXT = 20_000;
+/** How many of Last Word's own writes the agents are told of, and how much of what the note of each asked. */
+const MAX_SELF_WRITES = 40;
+const MAX_SELF_NOTE = 160;
+
+/** What was replaced, when the hub did not see it. */
+const NOT_SEEN: MadeLog = { list: [], partial: true };
+
+/** One version of a note that the hub's own agent built: what it wrote, whole, and what it replaced. */
+export interface VersionKept {
+  wrote: Wrote;
+  made?: MadeLog;
+}
+
+/** What is kept for one note. */
+interface Kept {
+  /** What each run on it wrote, whole. */
+  turns: Wrote[];
+  /** By the version's number less one. */
+  versions: (VersionKept | null)[];
+  /** What was replaced, for an agent that puts the code back when the hub cannot. */
+  made?: MadeLog;
+}
+
+const NOTHING: Kept = { turns: [], versions: [] };
+
+/**
+ * What the hub's own agent wrote for each note, and the one way the hub writes it back. Saved at once, a file for
+ * each note in `.lastword/wrote`, so that a hub that is killed still has it.
+ */
+export class Ledger {
+  private readonly dir: string;
+  private readonly notes = new Map<string, Kept>();
+  /** The record that stands for each run under way, until it says what it did. */
+  private readonly begun = new Map<string, Wrote>();
+  /** What Last Word changed in the code itself, for agents that read the code before. */
+  private selfWrites: (SelfWrite & { number: number })[] = [];
+  private written = 0;
+  /** How many of those there had been when each agent last took work. */
+  private readonly told = new Map<string, number>();
+
+  constructor(
+    private readonly edits: Edits,
+    private readonly index: ProjectIndex,
+    /** Whether the hub may write into source files by itself. */
+    readonly direct: boolean,
+  ) {
+    this.dir = join(edits.root, '.lastword', 'wrote');
+    edits.on('drop', (edit) => this.forget(edit.id));
+    const undone = recover(edits.root);
+    if (undone.length) edits.log('done', `A write into the code was cut short when the dev server stopped: ${listOf(undone)} went back as ${asWas(undone)}.`);
+    this.load();
+    for (const edit of edits.cutOff) this.markPartial(edit.id);
+  }
+
+  // ---- What the agent wrote ----
+
+  /**
+   * The hub's own agent begins on these notes. Until `ended` their records say it was cut off, so that a hub killed
+   * meanwhile never takes what it finds in the code for how it was.
+   */
+  began(ids: string[]): void {
+    for (const id of ids) {
+      const edit = this.edits.get(id);
+      // What the build of a version wrote is not on record until it ends: nothing says it is known.
+      if (!pinned(edit) || (inRound(edit) && edit.versions.turn)) continue;
+      const cut = incomplete('killed');
+      this.begun.set(id, cut);
+      this.keep(id, { turns: [...this.of(id), cut] });
+    }
+  }
+
+  /** Keeps what a run wrote while it had these notes, whole, and what it replaced. */
+  ended(ids: string[], wrote: Wrote, made: Made[] = []): void {
+    if (!wrote.incomplete) this.edits.carry(wrote.files.map(({ file, before, after }) => ({ file, from: before, to: after })));
+    // A run that had several edits does not say which of them a file was changed for.
+    const shared = ids.length > 1;
+    const own = shared && (wrote.files.length || wrote.incomplete) ? incomplete('other-changes') : wrote;
+    for (const id of ids) {
+      const edit = this.edits.get(id);
+      if (!pinned(edit)) continue;
+      const { turns, versions, made: before } = this.notes.get(id) ?? NOTHING;
+      if (made.length) this.keep(id, { made: longer(before, made, shared) });
+      const kept = JSON.stringify([turns, versions, own]).length <= MAX_WROTE ? own : incomplete('too-much');
+      const round = inRound(edit) ? edit.versions : undefined;
+      if (round?.turn === 'build') this.setVersion(id, round.list.length + 1, { wrote: kept });
+      // A turn that put a version back left the code as it was before the note, which the versions' records hold.
+      if (round?.turn) continue;
+      this.keep(id, { turns: [...turns.filter((turn) => turn !== this.begun.get(id)), kept] });
+      this.begun.delete(id);
+    }
+  }
+
+  /** An agent of the person's own has the note. What it changes is not seen, so the hub cannot put it back. */
+  unseen(id: string): void {
+    this.ended([id], incomplete('own-agent'));
+  }
+
+  /** What was written for a note, run by run. */
+  of(id: string): Wrote[] {
+    return this.notes.get(id)?.turns ?? [];
+  }
+
+  /** What was replaced in the code for a note so far. */
+  madeFor(id: string): MadeLog | undefined {
+    return this.notes.get(id)?.made;
+  }
+
+  /** Says that more may have been replaced for a note than is kept. */
+  markPartial(id: string): void {
+    if (pinned(this.edits.get(id))) this.keep(id, { made: { ...(this.madeFor(id) ?? NOT_SEEN), partial: true } });
+  }
+
+  /** The code is as it was before the note: nothing is left to put back. */
+  forget(id: string): void {
+    this.begun.delete(id);
+    this.keep(id, { turns: [], versions: [], made: undefined });
+  }
+
+  // ---- Versions ----
+
+  version(id: string, number: number): VersionKept | null {
+    return this.notes.get(id)?.versions[number - 1] ?? null;
+  }
+
+  /** The record of a version, when the hub may write from it; otherwise why not. */
+  usable(id: string, number: number): VersionKept | { why: Refusal<BackReason> } {
+    const kept = this.version(id, number);
+    if (!this.direct) return { why: { code: 'writes-nothing' } };
+    if (!kept) return { why: { code: 'no-record' } };
+    return kept.wrote.incomplete ? { why: kept.wrote.incomplete } : kept;
+  }
+
+  setVersion(id: string, number: number, kept: VersionKept | null): void {
+    const versions = [...(this.notes.get(id)?.versions ?? [])];
+    while (versions.length < number - 1) versions.push(null);
+    versions[number - 1] = kept;
+    this.keep(id, { versions });
+  }
+
+  /** Version `number` was built and described: what was replaced since the note's code was as before is that version's. */
+  built(id: string, number: number): void {
+    const kept = this.version(id, number);
+    if (kept) this.setVersion(id, number, { ...kept, made: this.madeFor(id) ?? NOT_SEEN });
+  }
+
+  /** The code of a version is in: what leads back from it is the note's, for an agent that is to put it back. */
+  versionIn(id: string, kept: VersionKept): void {
+    this.keep(id, { made: kept.made ?? NOT_SEEN });
+  }
+
+  /** The code of a version is out. */
+  versionOut(id: string): void {
+    this.keep(id, { made: undefined });
+  }
+
+  /** The round is over. `chosen`, the version the person uses, is what was written for the note from now on. */
+  endVersions(id: string, chosen?: VersionKept): void {
+    this.keep(id, { versions: [], ...(chosen ? { turns: [chosen.wrote], made: chosen.made ?? NOT_SEEN } : {}) });
+  }
+
+  // ---- What the hub writes ----
+
+  /** Writes a plan into the code for a note. `did` says what the write is, for agents that read the code before it. */
+  write(plan: Plan | Refused, edit: Edit, did: string): Restored {
+    const done = writePlan(this.edits.root, plan);
+    if (!done.ok || 'why' in plan) return done;
+    this.index.refresh(true);
+    this.edits.carry(plan.changes);
+    const note = lastAsked(edit).slice(0, MAX_SELF_NOTE);
+    this.selfWrites.push(...done.files.map((file) => ({ number: ++this.written, file, did, note })));
+    this.selfWrites = this.selfWrites.slice(-MAX_SELF_WRITES);
+    return done;
+  }
+
+  /** What Last Word changed itself since this agent last asked. One this hub does not know is told all that is kept. */
+  since(agent: string): SelfWrite[] {
+    const seen = this.told.get(agent) ?? 0;
+    this.told.set(agent, this.written);
+    return this.selfWrites.filter((one) => one.number > seen).map(({ file, did, note }) => ({ file, did, note }));
+  }
+
+  // ---- On disk ----
+
+  private keep(id: string, change: Partial<Kept>): void {
+    const { turns, versions, made } = { ...(this.notes.get(id) ?? NOTHING), ...change };
+    const kept: Kept = { turns: turns.map(noSecrets), versions: versions.map((one) => one && { ...one, wrote: noSecrets(one.wrote) }), made };
+    const file = /^[\w-]{1,80}$/.test(id) ? join(this.dir, `${id}.json`) : null;
+    const nothing = !turns.length && !versions.length && !made;
+    if (nothing) this.notes.delete(id);
+    else this.notes.set(id, kept);
+    if (!file) return;
+    try {
+      if (nothing) return rmSync(file, { force: true });
+      mkdirSync(this.dir, { recursive: true });
+      replaceFile(file, JSON.stringify(kept));
+    } catch {
+      // The project folder may be read-only: the record lives as long as the hub.
+    }
+  }
+
+  private load(): void {
+    let names: string[] = [];
+    try {
+      names = readdirSync(this.dir);
+    } catch {
+      // Nothing kept yet.
+    }
+    for (const name of names) {
+      const id = name.replace(/\.json$/, '');
+      const kept = this.edits.get(id) ? readKept(join(this.dir, name)) : null;
+      if (kept) this.keep(id, kept);
+      else rmSync(join(this.dir, name), { force: true });
+    }
+    for (const [id, made] of Object.entries(madeBefore(this.edits.root))) if (this.edits.get(id) && Array.isArray(made?.list)) this.keep(id, { made });
+  }
+}
+
+/** A note's log with what one more run replaced. One that lost its start no longer leads all the way back, and says so. */
+function longer(log: MadeLog | undefined, made: Made[], shared: boolean): MadeLog {
+  const short = (text: string | undefined): boolean => text !== undefined && text.length <= MAX_MADE_TEXT;
+  const added = made.map(({ file, from, to, all }): Made => ({
+    file,
+    // Half of a replacement says nothing about what to put back.
+    ...(short(from) && short(to) ? { from, to } : {}),
+    ...(all ? { all } : {}),
+    ...(shared ? { shared } : {}),
+  }));
+  const list = [...(log?.list ?? []), ...added];
+  return { list: list.slice(-MAX_MADE), ...(log?.partial || list.length > MAX_MADE ? { partial: true } : {}) };
+}
+
+/** What a file of `.lastword/wrote` holds, or null when it does not read as such. */
+function readKept(file: string): Kept | null {
+  try {
+    const { turns, versions = [], made } = JSON.parse(readFileSync(file, 'utf8')) as Kept;
+    const state = (text: unknown): boolean => text === null || typeof text === 'string';
+    const wrote = [...turns, ...versions.flatMap((one) => one?.wrote ?? [])];
+    for (const { files, dirs = [] } of wrote) {
+      if (!files.every((one) => typeof one.file === 'string' && state(one.before) && state(one.after)) || !dirs.every((dir) => typeof dir === 'string')) return null;
+    }
+    if (![made, ...versions.map((one) => one?.made)].every((log) => log === undefined || Array.isArray(log.list))) return null;
+    for (const one of wrote) one.incomplete = savedRefusal(one.incomplete);
+    return { turns, versions, made };
+  } catch {
+    return null;
+  }
+}
+
+/** What an earlier version kept of replacements, by note: with the state, which is saved without it from now on. */
+function madeBefore(root: string): Record<string, MadeLog> {
+  try {
+    return (JSON.parse(readFileSync(join(root, '.lastword', 'state.json'), 'utf8')) as { made?: Record<string, MadeLog> }).made ?? {};
+  } catch {
+    return {};
+  }
+}

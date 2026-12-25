@@ -741,11 +741,11 @@ test('the next turn of each agent is told, as data, what Last Word put back in t
   const mine = (path, body) => talk.call(path.startsWith('work') ? 'GET' : 'POST', `/agent/${path}${path.includes('?') ? '&' : '?'}agent=mine`, body);
   try {
     // An agent of the person's own has a turn first. Waiting, it comes before the hub's own agent.
-    await mine('hello');
+    await mine('waiting', { waiting: false });
     await mine('waiting', { waiting: true });
     await talk.call('POST', '/api/edits', note('q0', 'Say hello'));
     await talk.call('POST', '/api/send', { ids: ['q0'] });
-    const first = await mine('work?wait=0');
+    const first = await mine('work');
     assert.deepEqual([first.edits.map((edit) => edit.id), first.lastWord], [['q0'], undefined]);
     await mine('results', { results: [{ id: 'q0', status: 'applied' }] });
     await mine('waiting', { waiting: false });
@@ -774,7 +774,7 @@ test('the next turn of each agent is told, as data, what Last Word put back in t
     await mine('waiting', { waiting: true });
     await talk.call('POST', '/api/edits', note('q4', 'Say goodbye'));
     await talk.call('POST', '/api/send', { ids: ['q4'] });
-    const next = await mine('work?wait=0');
+    const next = await mine('work');
     assert.deepEqual(next.lastWord.map(({ file, did, note: asked }) => ({ file, lastWord: did, note: asked })), back);
     await mine('results', { results: [{ id: 'q4', status: 'applied' }] });
     await talk.call('POST', '/api/dismiss', { ids: ['q0', 'q1', 'q2', 'q3', 'q4'] });
@@ -811,7 +811,7 @@ test('what an agent of the person\'s own changed is not put back by the hub', as
     await talk.call('POST', '/api/edits', note('p4', 'Make the card lighter'));
     await talk.call('POST', '/api/send', { ids: ['p4'] });
     // The person's own agent takes it through the bridge, changes the file, and reports.
-    const work = await talk.call('GET', '/agent/work?agent=mine&wait=0');
+    const work = await talk.call('GET', '/agent/work?agent=mine');
     assert.deepEqual(work.edits.map((item) => item.id), ['p4']);
     writeFileSync(join(root, 'src/Card.tsx'), CARD.replace('card warm', 'card light'));
     await talk.call('POST', '/agent/results?agent=mine', { results: [{ id: 'p4', status: 'applied' }] });
