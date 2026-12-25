@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -92,6 +92,41 @@ test('setup wires a project in one command, and running it twice changes nothing
     },
   });
   assert.match(execFileSync(process.execPath, [cli, 'setup', '--mcp'], { cwd: app, encoding: 'utf8' }), /already connects your agent\./);
+});
+
+test('setup connects an agent in an .mcp.json that lists no server yet, and leaves one it cannot read alone', () => {
+  const app = realpathSync(mkdtempSync(join(tmpdir(), 'lw-setup-mcp-')));
+  mkdirSync(join(app, 'node_modules/lastword/dist'), { recursive: true });
+  writeFileSync(join(app, 'node_modules/lastword/dist/cli.js'), '');
+  writeFileSync(join(app, 'vite.config.js'), 'export default { plugins: [] };\n');
+  const file = join(app, '.mcp.json');
+  const setup = () => execFileSync(process.execPath, [cli, 'setup', '--mcp'], { cwd: app, encoding: 'utf8' });
+  const server = { command: 'node', args: ['./node_modules/lastword/dist/cli.js', 'mcp'] };
+
+  writeFileSync(file, '{ "note": "mine" }');
+  assert.match(setup(), /Wrote \.mcp\.json/);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { note: 'mine', mcpServers: { lastword: server } });
+
+  for (const broken of ['{ "mcpServers": {', '[]', '{ "mcpServers": [] }']) {
+    writeFileSync(file, broken);
+    assert.match(setup(), /could not be read as a list of servers, so it was left alone/, broken);
+    assert.equal(readFileSync(file, 'utf8'), broken);
+  }
+});
+
+test('setup adds Last Word to a Next.js app that has a Vite config for its tests', () => {
+  const app = realpathSync(mkdtempSync(join(tmpdir(), 'lw-setup-both-')));
+  const setup = () => execFileSync(process.execPath, [cli, 'setup'], { cwd: app, encoding: 'utf8' });
+  const vite = 'export default { plugins: [] };\n';
+  writeFileSync(join(app, 'package.json'), '{"dependencies":{"next":"^16.0.0"},"devDependencies":{"vitest":"^4.0.0"}}');
+  writeFileSync(join(app, 'vite.config.js'), vite);
+  assert.match(setup(), /Created next\.config\.mjs/);
+
+  // A CommonJS config is the person's to change, with lines that work in one.
+  rmSync(join(app, 'next.config.mjs'));
+  writeFileSync(join(app, 'next.config.js'), 'module.exports = {};\n');
+  assert.match(setup(), /Could not add Last Word to next\.config\.js safely[^]*const \{ withLastWord \} = require\('lastword\/next'\);[^]*module\.exports = withLastWord\(nextConfig\);/);
+  assert.equal(readFileSync(join(app, 'vite.config.js'), 'utf8'), vite);
 });
 
 test('setup installs nothing by itself, and connects no agent to a package that is not there', () => {

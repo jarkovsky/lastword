@@ -82,6 +82,19 @@ function installed(project: string): boolean {
   }
 }
 
+/** What an `.mcp.json` holds, with an empty list of servers when it has none. Null when it is not something to add a server to. */
+function readServers(file: string): { mcpServers: Record<string, unknown> } | null {
+  const plain = (value: unknown): boolean => typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (!existsSync(file)) return { mcpServers: {} };
+  try {
+    const config = JSON.parse(readFileSync(file, 'utf8')) as { mcpServers?: Record<string, unknown> };
+    const { mcpServers = {} } = config;
+    return plain(config) && plain(mcpServers) ? { ...config, mcpServers } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The first thing to do once Last Word is in the config, with or without an agent of one's own. */
 const START_STEP =
   'Start your dev server and open the app. The round button in its bottom right corner, or Alt+L (Option+L on a Mac), shows the editor and hides it again. "Edit text" (Alt+E) retypes any text; "Note" (Alt+N) pins a request to anything.';
@@ -105,13 +118,15 @@ async function setup(): Promise<void> {
 
   // 1. The dev server's config.
   const configs: [string, 'vite' | 'next'][] = [
-    ...['ts', 'mts', 'js', 'mjs'].map((ext): [string, 'vite'] => [`vite.config.${ext}`, 'vite']),
     ...['ts', 'mts', 'js', 'mjs'].map((ext): [string, 'next'] => [`next.config.${ext}`, 'next']),
+    // A Next.js app may have a Vite config as well, for its tests.
+    ...(usesNext(project) ? [] : ['ts', 'mts', 'js', 'mjs'].map((ext): [string, 'vite'] => [`vite.config.${ext}`, 'vite'])),
   ];
   const found = configs.find(([name]) => existsSync(join(project, name)));
-  const byHand = {
-    vite: "  import lastWord from 'lastword/vite';\n  // and in defineConfig:\n  plugins: [lastWord(), react()],",
-    next: "  import { withLastWord } from 'lastword/next';\n  // and at the end:\n  export default withLastWord(nextConfig);",
+  const byHand = (kind: 'vite' | 'next', code: string): string => {
+    if (kind === 'vite') return "  import lastWord from 'lastword/vite';\n  // and in defineConfig:\n  plugins: [lastWord(), react()],";
+    if (code.includes('module.exports')) return "  const { withLastWord } = require('lastword/next');\n  // and at the end:\n  module.exports = withLastWord(nextConfig);";
+    return "  import { withLastWord } from 'lastword/next';\n  // and at the end:\n  export default withLastWord(nextConfig);";
   };
   if (!found && usesNext(project) && !flag('no-config')) {
     // A Next.js app runs fine without a config file, so there may be none to add to.
@@ -127,14 +142,15 @@ async function setup(): Promise<void> {
     const [name, kind] = found;
     const file = join(project, name);
     const { addToNextConfig, addToViteConfig } = await import('./setup/config.js');
-    const change = (kind === 'vite' ? addToViteConfig : addToNextConfig)(readFileSync(file, 'utf8'), name);
+    const code = readFileSync(file, 'utf8');
+    const change = (kind === 'vite' ? addToViteConfig : addToNextConfig)(code, name);
     if (change.status === 'changed') {
       writeFileSync(file, change.code);
       say(`Added Last Word to ${name}.`);
     } else if (change.status === 'present') {
       say(`${name} already has Last Word.`);
     } else {
-      say(`Could not add Last Word to ${name} safely. Add these lines yourself:\n${byHand[kind]}`);
+      say(`Could not add Last Word to ${name} safely. Add these lines yourself:\n${byHand(kind, code)}`);
       steps.push(`Add the plugin to ${name} (the lines above).`);
     }
   }
@@ -150,27 +166,19 @@ async function setup(): Promise<void> {
     return;
   }
   const entry = bridgeCommand(project, agentDir, flag('channel'));
-  let config: { mcpServers?: Record<string, unknown> } = {};
-  if (existsSync(mcpFile)) {
-    try {
-      config = JSON.parse(readFileSync(mcpFile, 'utf8')) as typeof config;
-    } catch {
-      say(`${shown(project, mcpFile)} is not valid JSON, so it was left alone. Add this server to it yourself:`);
-      say(JSON.stringify({ mcpServers: { 'lastword': entry ?? '(install Last Word first)' } }, null, 2));
-      config = { mcpServers: undefined };
-    }
-  }
+  const name = shown(project, mcpFile);
+  const config = readServers(mcpFile);
   if (!entry) {
-    say(`${shown(project, mcpFile)} was left alone: the bridge is started from the installed package, and it is not installed yet.`);
-  } else if (config.mcpServers !== undefined || !existsSync(mcpFile)) {
-    const before = JSON.stringify(config.mcpServers?.['lastword']);
-    config.mcpServers = { ...config.mcpServers, 'lastword': entry };
-    if (before === JSON.stringify(entry)) {
-      say(`${shown(project, mcpFile)} already connects your agent.`);
-    } else {
-      writeFileSync(mcpFile, `${JSON.stringify(config, null, 2)}\n`);
-      say(`${before ? 'Updated' : 'Wrote'} ${shown(project, mcpFile)}: it connects Claude Code, and any agent that reads .mcp.json.`);
-    }
+    say(`${name} was left alone: the bridge is started from the installed package, and it is not installed yet.`);
+  } else if (!config) {
+    say(`${name} could not be read as a list of servers, so it was left alone. Add this server to it yourself:`);
+    say(JSON.stringify({ mcpServers: { lastword: entry } }, null, 2));
+  } else if (JSON.stringify(config.mcpServers.lastword) === JSON.stringify(entry)) {
+    say(`${name} already connects your agent.`);
+  } else {
+    say(`${config.mcpServers.lastword ? 'Updated' : 'Wrote'} ${name}: it connects Claude Code, and any agent that reads .mcp.json.`);
+    config.mcpServers.lastword = entry;
+    writeFileSync(mcpFile, `${JSON.stringify(config, null, 2)}\n`);
   }
 
   steps.push(START_STEP);
