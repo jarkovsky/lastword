@@ -569,7 +569,8 @@ test('does not follow a prop when the text may be in another of the component, m
   const page = (extra) =>
     ["import { Card } from './card';", "const OUTER = 'Details';", "const INNER = 'Details';", 'export function Page() {', `  return <main><Card title={OUTER} ${extra} /></main>;`, '}', ''].join('\n');
   const check = (cardBody, extra, why, more = {}) => {
-    const source = { 'src/card.tsx': card(cardBody), 'src/page.tsx': page(extra), ...more };
+    const source = { 'src/card.tsx': card(cardBody), 'src/page.tsx': (more.imports ?? '') + page(extra), ...more };
+    delete source.imports;
     // The inner card's heading. The page drops a stamp it has already named, so the inner card's own
     // elements and the outer one's read as one, and an inner card made without a stamp leaves none.
     const between = more.between ? [stampIn(source, 'src/card.tsx', more.between)] : [];
@@ -583,6 +584,9 @@ test('does not follow a prop when the text may be in another of the component, m
   check(slot, 'extra={createElement(Card, { title: INNER })}', 'a slot holding a card made by a call');
   check(slot, 'extra={Card({ title: INNER })}', 'a slot holding a card called as a function');
   check(slot, 'extra={<Card title={INNER} as={Fragment} />}', 'a slot holding a card that is not stamped');
+  check(slot, 'extra={<Card title={INNER} as={F} />}', 'a slot holding a card that is not stamped, under another name', {
+    imports: "import { Fragment as F } from 'react';\n",
+  });
   check('<div><h2>{title}</h2>{Inner ? <Inner title={NESTED} /> : null}</div>', 'Inner={Card}', 'the card handed itself under another name', { between: '<Inner' });
   check(
     '<div><h2>{title}</h2>{Inner ? null : <Wrap as={Fragment} />}</div>',

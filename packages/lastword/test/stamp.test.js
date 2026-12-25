@@ -47,6 +47,13 @@ test('leaves a component alone that is told to render a fragment: it would hand 
   assert.match(result.code, /<Row data-lw="src\/Answer\.tsx:12:\d+" \/> \?\? <Cell data-lw="src\/Answer\.tsx:12:\d+" \/>/);
 });
 
+test('knows the fragment under the name a file imports it by', () => {
+  const code = "import { Fragment as F, Suspense as Wait } from 'react';\nexport const a = <F><p>one</p></F>;\nexport const b = <Menu as={F}><Row /></Menu>;";
+  const { code: stamped } = stampSource(code, { file });
+  assert.match(stamped, /<F><p data-lw="[^"]+">one<\/p><\/F>/);
+  assert.match(stamped, /<Menu as=\{F\}><Row data-lw=/);
+});
+
 test('stamps a generic component after its type arguments', () => {
   const result = stampSource('const a = <Select<Option> value={v} />;', { file });
   assert.match(result.code, /<Select<Option> data-lw="[^"]+" value=\{v\} \/>/);

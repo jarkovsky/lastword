@@ -1,5 +1,6 @@
 import MagicString from 'magic-string';
 import { type Node, parseSource, someNode, walk } from './ast.js';
+import { moduleName } from './tree.js';
 
 /** The attribute that carries an element's source location: `file:line:column`. */
 export const STAMP_ATTR = 'data-lw';
@@ -81,6 +82,7 @@ export function stampSource(code: string, options: StampOptions): StampResult | 
   const viaFragment = new Set<string>();
   if (namesFragment) {
     walk(program, (node) => {
+      if (node.type === 'ImportSpecifier' && moduleName(node.imported as Node) === 'Fragment') viaFragment.add((node.local as Node).name as string);
       if (node.type !== 'VariableDeclarator' || !node.init) return;
       const id = node.id as Node;
       const init = node.init as Node;

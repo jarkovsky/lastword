@@ -22,7 +22,7 @@ export interface Tree {
   /** Names a type is made from (`typeof name`): what they hold is a type that other code is checked against. */
   types: Set<string>;
   /**
-   * Whether the file uses React's fragment as a value (`as={Fragment}`, `const Tag = bare ? Fragment : 'div'`):
+   * Whether the file uses React's fragment as a value (`as={Fragment}`, `const Tag = bare ? Fragment : 'div'`) or renames it:
    * a component element of it may then be left without a stamp (see `core/stamp.ts`).
    */
   fragment: boolean;
@@ -195,7 +195,7 @@ export function treeOf(program: Node, file: string): Tree {
       if (name.type === 'Identifier') tree.types.add(name.name as string);
     } else if (node.type === 'TSModuleBlock') {
       tree.namespaces = true;
-    } else if (node.type === 'Identifier' && node.name === 'Fragment' && parent?.type !== 'ImportSpecifier') {
+    } else if (node.type === 'Identifier' && node.name === 'Fragment' && !(parent?.type === 'ImportSpecifier' && (parent.local as Node).name === 'Fragment')) {
       tree.fragment = true;
     } else if (node.type === 'Identifier' && (node.name === 'Children' || node.name === 'cloneElement' || (node.name === 'props' && key === 'property'))) {
       tree.readsElements = true;
