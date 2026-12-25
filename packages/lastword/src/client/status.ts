@@ -22,6 +22,9 @@ export function shorten(text: string, length = 60): string {
  */
 export const toDecide = (edit: Edit): boolean => edit.kind === 'note' && !aboutPage(edit) && edit.status === 'landed' && !edit.undo;
 
+/** Whether there is nothing left to do about a change. */
+export const isDone = (edit: Edit): boolean => edit.status === 'landed' && !toDecide(edit);
+
 /** Whether the dev server starts Claude Code for what is sent: it is switched on, and not known to be missing. */
 export const startsClaudeCode = (agent: HubState['agent']): boolean => !!(agent.own?.enabled && agent.own.available !== false);
 

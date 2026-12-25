@@ -1,43 +1,44 @@
 import type { VariationRequest } from '../shared/protocol.js';
-import { type Child, button, h, solid } from './build.js';
-import type { Pop } from './card.js';
+import { button, h, solid } from './build.js';
 import { ORIGINAL_TITLE, askLine, drawTab, flipHint, showsOriginal, stepOf, versionTab } from './choices.js';
 import { fillsLine, normalize, randomId, rectOf, textNodesIn } from './dom.js';
+import type { Editor } from './editor.js';
 import { whenReleased } from './held.js';
-import type { Pin } from './pins.js';
 import { type Room, measureRoom, roomNow } from './room.js';
 import { type Session, UNREACHABLE } from './session.js';
 import { startsClaudeCode } from './status.js';
 
-/**
- * Versions of a text, which an agent writes when the person asks. They are tried on in the text itself, one at a time,
- * and kept until one is used or the person keeps the original: closing their card only puts them aside.
- */
-
 /** How many versions of a text are asked for at once: from two to eight. */
 export const wordingsToAsk = (count: number): number => Math.min(8, Math.max(2, count));
 
-/** What the card needs of the editor. */
-export interface WordingsHost {
-  openPopover(pop: Pop, extra: string, ...content: Child[]): void;
-  closePopover(): void;
-  render(): void;
-  toast(message: string): void;
-}
-
-/** Opens the card of a text's versions, and remembers how many the person asks for. */
+/**
+ * Versions of a text, which an agent writes when the person asks. They are tried on in the text itself, and kept until
+ * one is used or the person keeps the original: closing their card only puts them aside.
+ */
 export class Wordings {
+  /** How many the person asks for. */
   count = 4;
 
-  constructor(
-    readonly session: Session,
-    readonly popPin: Pin,
-    readonly editor: WordingsHost,
-  ) {}
+  constructor(readonly editor: Editor) {}
 
   /** Opens the card on versions that are `kept`, or asks for new ones. */
   open(node: Text, kept?: VariationRequest): void {
     if (node.parentElement) new WordingsCard(this, node, node.parentElement, kept).open();
+  }
+
+  /** Shows the versions that wait for a text, on the page that has it. */
+  reveal(request: VariationRequest): void {
+    const { elsewhere, session, stage, toast } = this.editor;
+    if (request.page !== session.page) return elsewhere.goTo(request.page, request.id);
+    const node = session.textFor(request);
+    if (node) {
+      node.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      this.open(node, request);
+    } else {
+      session.cancelVariations(request.id);
+      toast.show('That text is no longer on this page, so its versions were cleared.');
+    }
+    stage.render();
   }
 }
 
@@ -77,7 +78,7 @@ class WordingsCard {
   }
 
   private get session(): Session {
-    return this.wordings.session;
+    return this.wordings.editor.session;
   }
 
   private get request(): VariationRequest | undefined {
@@ -96,7 +97,7 @@ class WordingsCard {
       event.preventDefault();
       this.ask();
     });
-    this.wordings.editor.openPopover(
+    this.wordings.editor.popover.open(
       {
         kind: 'wordings',
         element: this.parent,
@@ -183,7 +184,7 @@ class WordingsCard {
 
   private show(number: number): void {
     // Pressed with the mouse, a tab takes the keyboard from the field, so that the arrow keys and Enter are the card's.
-    const focused = this.wordings.popPin.root.activeElement;
+    const focused = this.wordings.editor.popover.pin.root.activeElement;
     if (focused === this.wish) this.wish.blur();
     this.index = number;
     this.update();
@@ -221,8 +222,8 @@ class WordingsCard {
   /** The versions are done with: they are dropped, and so is their card. */
   private done(): void {
     if (this.requestId) this.session.cancelVariations(this.requestId);
-    this.wordings.editor.closePopover();
-    this.wordings.editor.render();
+    this.wordings.editor.popover.close();
+    this.wordings.editor.stage.render();
   }
 
   private ask(): void {
@@ -246,7 +247,7 @@ class WordingsCard {
       createdAt: Date.now(),
     };
     this.update();
-    void this.session.requestVariations(request).catch(() => this.wordings.editor.toast(UNREACHABLE));
+    void this.session.requestVariations(request).catch(() => this.wordings.editor.toast.show(UNREACHABLE));
   }
 
   private drawAgain(): void {

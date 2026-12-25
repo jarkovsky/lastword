@@ -106,3 +106,14 @@ export class Spots {
 
 /** Whether two boxes have no part in common. */
 export const apart = (one: DOMRect, other: DOMRect): boolean => one.right <= other.left || one.left >= other.right || one.bottom <= other.top || one.top >= other.bottom;
+
+/**
+ * Makes a card grow, as it comes in, from its own point nearest the middle of what it belongs to. `box` is its pin,
+ * measured before it was placed: reading the card now would make the browser lay out the page again on every frame.
+ */
+export function arriveFrom(card: HTMLElement, at: { left: number; top: number }, from: DOMRect, box: DOMRect): void {
+  const x = Math.round(Math.min(Math.max(from.left + from.width / 2 - at.left, 0), Math.round(box.width)));
+  const y = Math.round(Math.min(Math.max(from.top + from.height / 2 - at.top, 0), Math.round(box.height)));
+  const origin = `${x}px ${y}px`;
+  if (card.style.transformOrigin !== origin) card.style.transformOrigin = origin;
+}

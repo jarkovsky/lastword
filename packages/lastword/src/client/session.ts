@@ -44,7 +44,7 @@ interface Override {
 }
 
 /** A block being edited right now. The person types into `clone`; `block` is hidden and untouched. */
-interface ActiveEdit {
+export interface ActiveEdit {
   block: HTMLElement;
   clone: HTMLElement;
   /** A second copy that is never shown or typed into: the block as it is in source. */
@@ -308,8 +308,6 @@ export class Session {
     this.reconcile();
     this.shots.update(this.pageEdits());
     this.forgetVersions();
-    // A page that moved on to another page of the app has left the version it tried.
-    for (const edit of this.state.edits) if (this.triesHere(edit) && edit.page !== this.page) void this.tryVersion(edit.id, 0);
     this.hooks.changed();
   }
 
@@ -1078,7 +1076,7 @@ export class Session {
   }
 
   /** Asks the hub for something, and tells the person when it could not be asked. */
-  private async ask<T>(asked: Promise<T>, failed: string): Promise<T | undefined> {
+  async ask<T>(asked: Promise<T>, failed: string): Promise<T | undefined> {
     try {
       return await asked;
     } catch {
@@ -1334,35 +1332,6 @@ export class Session {
   /** Keeps the version the person chose: the hub leaves it in the code or puts it in, or else the agent builds it again. */
   async useVersion(id: string, number: number): Promise<void> {
     await this.ask(this.api.useVersion(id, number), 'Could not send.');
-  }
-
-  /**
-   * The tab this page is in, by a name that a page loaded again in it has as well. The hub ends a trial when the tab
-   * that tries a version is gone, or has gone to another page.
-   */
-  readonly tab = tabName();
-
-  /** Whether this page tries a version of a note in the code now. */
-  triesHere(edit: Edit): boolean {
-    return !!edit.versions?.live && !edit.versions.chosen && edit.status === 'landed' && edit.versions.liveIn === this.tab;
-  }
-
-  /** Puts a version of a note in the code for this page to try; 0 takes it out. */
-  async tryVersion(id: string, number: number): Promise<void> {
-    // Asked once to take it out: the page draws again many times before the hub's answer comes.
-    const now = Date.now();
-    if (!number && now - (this.ending.get(id) ?? 0) < 2000) return;
-    if (number) this.ending.delete(id);
-    else this.ending.set(id, now);
-    await this.ask(this.api.tryVersion(id, number, this.tab, this.page), number ? 'Could not put it in the code.' : 'Could not take it out of the code.');
-  }
-
-  /** When this page last asked for the version of each note to come out of the code. */
-  private ending = new Map<string, number>();
-
-  /** Takes out of the code every version this page tries. */
-  endTrials(): void {
-    for (const edit of this.state.edits) if (this.triesHere(edit)) void this.tryVersion(edit.id, 0);
   }
 
   /** Keeps the original of a note's versions: one in the code comes out, and the note goes. */
@@ -1781,18 +1750,6 @@ export class Session {
     }
   }
 
-}
-
-/**
- * The name of this tab. It is in the tab's storage only from one page to the next: a tab that is duplicated, or
- * opened by the page, starts with a copy of that storage, and is not to take itself for this one.
- */
-function tabName(): string {
-  const name = thisTab.take('tab') ?? randomId();
-  window.addEventListener('pagehide', () => thisTab.remember('tab', name));
-  // Back from the browser's cache of pages it left, the page is alive again.
-  window.addEventListener('pageshow', (event) => event.persisted && thisTab.take('tab'));
-  return name;
 }
 
 /** The name a picture of a note is kept under here: the note's own, and for one of its versions the number as well. */

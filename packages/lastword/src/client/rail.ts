@@ -1,9 +1,8 @@
 import { ALT, glyph, h, keepCaret } from './build.js';
 import { Drag, glide } from './drag.js';
+import type { Editor, Mode } from './editor.js';
+import type { Part } from './stage.js';
 import { thisBrowser } from './storage.js';
-
-/** What the editor does with a click: nothing, retype the text, or pin a note. */
-export type Mode = 'off' | 'edit' | 'note';
 
 /** Where the person put the tools: at which side edge, and how far down the window their middle is, from 0 to 1. */
 interface RailSpot {
@@ -17,13 +16,8 @@ function keptSpot(): RailSpot | null {
   return (side === 'left' || side === 'right') && Number(at) >= 0 && Number(at) <= 1 ? { side, at: Number(at) } : null;
 }
 
-/**
- * The tools, down a side edge of the window: a button for each mode, one of which is always on. They start on
- * the right edge, over the agent's card. A press on them that moves is a drag: they follow the pointer, and when
- * they are let go they settle at the nearer side edge, as far down as they were dropped. A press that stays put
- * is a press on a tool, as before.
- */
-export class Rail {
+/** The tools, one for each mode, down a side edge of the window: the right one, over the agent's card, until they are dragged. */
+export class Rail implements Part {
   readonly el = h('div', { class: 'rail', role: 'toolbar', 'aria-label': 'Last Word' });
   /** The mode the buttons were last drawn for. */
   private drawn: Mode | null = null;
@@ -31,27 +25,18 @@ export class Rail {
   private top = NaN;
   /** Where the person dragged the tools to. Null leaves them where they start. */
   private spot = keptSpot();
-  /** What the tools last kept clear of. */
-  private parts: (DOMRect | null)[] = [];
   private readonly drag = new Drag(this.el);
 
-  /**
-   * @param pick Switches the editor to a mode.
-   * @param cardTop Where the top of the agent's card is when the card is in the bottom corner of a side, else null.
-   */
-  constructor(
-    private readonly pick: (mode: Mode) => void,
-    private readonly cardTop: (side: 'left' | 'right') => number | null,
-  ) {
-    this.el.addEventListener('pointerdown', (event) => this.onRailDown(event));
+  constructor(private readonly editor: Editor) {
+    this.el.addEventListener('pointerdown', (event) => this.onDown(event));
   }
 
-  /** Draws the tools for the mode that is on. While the editor is hidden they are not there. */
-  render(mode: Mode, open: boolean): void {
+  update(): void {
+    const { mode, open } = this.editor;
     this.el.classList.toggle('off', !open);
     if (mode === this.drawn) return;
     this.drawn = mode;
-    const modeButton = (to: Mode, name: string, label: string, keys: string): HTMLButtonElement =>
+    const tool = (to: Mode, name: string, label: string, keys: string): HTMLButtonElement =>
       h(
         'button',
         {
@@ -63,7 +48,7 @@ export class Rail {
           'aria-label': `${label} (${keys})`,
           'aria-pressed': String(mode === to),
           onmousedown: keepCaret,
-          onclick: () => this.pick(to),
+          onclick: () => this.editor.setMode(to),
         },
         glyph(name),
       );
@@ -72,61 +57,62 @@ export class Rail {
         class: 'grip',
         title: 'Drag to move the tools. Double-click to put them back',
         onmousedown: keepCaret,
-        ondblclick: () => this.moveRail(null),
+        ondblclick: () => this.move(null),
       }),
-      modeButton('off', 'pointer', 'Use the page', 'Esc'),
-      modeButton('edit', 'type', 'Edit text', `${ALT}E`),
-      modeButton('note', 'note', 'Note', `${ALT}N`),
+      tool('off', 'pointer', 'Use the page', 'Esc'),
+      tool('edit', 'type', 'Edit text', `${ALT}E`),
+      tool('note', 'note', 'Note', `${ALT}N`),
     );
   }
 
-  private onRailDown(event: PointerEvent): void {
+  private onDown(event: PointerEvent): void {
     this.drag.follow(
       event,
       (x, y) => (this.el.style.transform = `translate(${x}px, ${y}px)`),
       () => {
         const dropped = this.el.getBoundingClientRect();
         const side = dropped.left + dropped.width / 2 < document.documentElement.clientWidth / 2 ? 'left' : 'right';
-        this.moveRail({ side, at: (dropped.top + dropped.height / 2) / window.innerHeight });
+        this.move({ side, at: (dropped.top + dropped.height / 2) / window.innerHeight });
       },
     );
   }
 
-  /** Puts the tools where the person wants them, or back where they start, and remembers it in this browser. */
-  private moveRail(spot: RailSpot | null): void {
+  /** Puts the tools where the person wants them, or back where they start. They glide there from where they are seen. */
+  private move(spot: RailSpot | null): void {
     this.spot = spot && { side: spot.side, at: Math.min(Math.max(spot.at, 0), 1) };
     thisBrowser.remember('tools', this.spot && `${this.spot.side} ${this.spot.at}`);
-    // They glide to their place from where they are seen now, whichever edge that place is at.
     const from = this.el.getBoundingClientRect();
     this.el.classList.add('dragging');
     this.el.style.transform = '';
-    this.place(this.parts);
+    this.settle();
     const to = this.el.getBoundingClientRect();
     this.el.classList.remove('dragging');
     if (from.left !== to.left || from.top !== to.top) glide(this.el, `translate(${from.left - to.left}px, ${from.top - to.top}px)`);
   }
 
-  /**
-   * Keeps the tools at their side edge: where the person dragged them, or on the right, half way between
-   * the top of the window and the agent's card. There they stay out of the way of `parts`, the text that is
-   * being worked on and the cards that belong to it, when those reach under them, as in a narrow window.
-   */
-  place(parts: (DOMRect | null)[]): void {
-    this.parts = parts;
-    if (this.drag.moving) return;
+  place(): void {
+    // Not in the middle of a scroll: the tools would chase the text up and down the window.
+    if (this.editor.stage.pins.settled && !this.drag.moving) this.settle();
+  }
+
+  /** Puts the tools at their side edge, out of the way of the text that is worked on and its cards, as in a narrow window. */
+  private settle(): void {
+    const { agentCard, popover, textTool } = this.editor;
+    // Measured on the pins: a card is scaled as it comes in, and the tools would move with it.
+    const cards = [textTool.sheetPin, popover.pin].filter((pin) => pin.shown).map((pin) => pin.el.getBoundingClientRect());
+    const parts = [...cards, ...(textTool.subject ? [textTool.subject] : [])];
     const size = this.el.offsetHeight;
     if (!size) return;
     const spot = this.spot;
     const left = spot?.side === 'left';
     this.el.classList.toggle('left', left);
-    // The agent's card is on the bottom edge, and grows upwards when it is opened. In the corner of the tools'
-    // side they stay above it; anywhere else it leaves them the whole edge.
-    const floor = (this.cardTop(left ? 'left' : 'right') ?? window.innerHeight) - 8;
+    // They stay above the agent's card when it is in the corner of their side. Anywhere else it leaves them the whole edge.
+    const floor = (agentCard.spot.topIn(left ? 'left' : 'right') ?? window.innerHeight) - 8;
     const lowest = Math.max(8, floor - size);
     const home = spot ? Math.min(lowest, Math.max(8, Math.round(spot.at * window.innerHeight - size / 2))) : Math.max(8, Math.round((floor - size) / 2));
     const from = this.el.offsetLeft - 8;
     const to = this.el.offsetLeft + this.el.offsetWidth + 8;
-    const near = parts.filter((part): part is DOMRect => !!part && part.width > 0 && part.height > 0 && part.right > from && part.left < to);
+    const near = parts.filter((part) => part.width > 0 && part.height > 0 && part.right > from && part.left < to);
     const covers = (top: number): boolean => near.some((part) => part.bottom > top - 8 && part.top < top + size + 8);
     let top = home;
     if (covers(home)) {
