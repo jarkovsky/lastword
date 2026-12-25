@@ -48,8 +48,8 @@ export interface Pop {
 function triesWhy(edit: Edit & { versions: NonNullable<Edit['versions']> }): string | null {
   const shown = edit.versions.list.filter((version) => version.seen === 'shown');
   if (!shown.length || shown.some((version) => version.kept)) return null;
-  const why = shown.find((version) => version.notKept)?.notKept ?? '';
-  if (/an agent of the person's own/.test(why)) return 'These can be looked at, not tried: your own agent built them, and Last Word keeps only what its own Claude Code writes.';
+  const why = shown.find((version) => version.notKept)?.notKept ?? { code: 'unknown' };
+  if (why.code === 'own-agent') return 'These can be looked at, not tried: your own agent built them, and Last Word keeps only what its own Claude Code writes.';
   return `These can be looked at, not tried: ${plainBack(why)}.`;
 }
 

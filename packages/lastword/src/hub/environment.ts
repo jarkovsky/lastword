@@ -1,10 +1,6 @@
 /**
- * What a program the dev server starts for the person gets of the dev server's environment: all of it but what makes
- * it part of a Claude Code session. A dev server started from a Claude Code terminal has the variables that session
- * sets for what it runs, and a Claude Code started with them runs as a child of that session, at the effort the session
- * was given (`CLAUDE_EFFORT`) when the person chose none in the page. The hub's agent is a session of its own. What
- * sets Claude Code up for the person, such as `ANTHROPIC_*`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_USE_BEDROCK` or
- * `CLAUDE_CODE_USE_VERTEX`, stays.
+ * What makes a process part of a Claude Code session. A dev server started in such a session has these, and a Claude
+ * Code that inherits them runs as a child of it, at its effort. What sets Claude Code up for the person stays.
  */
 const SESSION_VARIABLES: readonly string[] = [
   'CLAUDECODE',
@@ -20,7 +16,7 @@ const SESSION_VARIABLES: readonly string[] = [
   'CLAUDE_EFFORT',
 ];
 
-/** The environment of a program the dev server starts: its own, without the variables of a session it was started in. */
+/** The environment for a program the dev server starts. */
 export function ownEnvironment(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const name of SESSION_VARIABLES) delete env[name];

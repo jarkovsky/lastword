@@ -3,6 +3,8 @@
  * This file must stay free of Node and DOM imports: all three sides load it.
  */
 
+import type { Refusal } from './why.js';
+
 export interface SourceRange {
   file: string;
   start: number;
@@ -52,9 +54,9 @@ export const aboutPage = (edit: Pick<Edit, 'target'>): boolean => edit.target.ta
 export const lastAsked = (edit: Edit): string => edit.thread?.findLast((turn) => turn.by === 'person' && turn.text)?.text ?? edit.note ?? '';
 
 /**
- * Where an edit stands. The hub moves it from one to the next: `Store` in `hub/store.ts` says how.
- * - `pending`: made on the page, not sent.
- * - `sent`: waiting for an agent to pick it up.
+ * Where an edit stands. The hub moves it from one to the next (`hub/work.ts`).
+ * - `pending`: made on the page, not sent, or taken back from the agent.
+ * - `sent`: waiting for an agent to pick it up; again so when that agent leaves without a word.
  * - `working`: an agent has it.
  * - `applied`: the agent says it changed the code; not yet confirmed.
  * - `landed`: confirmed, in source or on the page; for a note, which nothing can check, by the agent's word.
@@ -229,12 +231,12 @@ export interface Version {
   /** When the page looked. A picture with the same number from another round has another time. */
   at?: number;
   /**
-   * The dev server keeps what was written for it whole (`hub/restore.ts`), so it can put it in the code for the
+   * The dev server keeps what was written for it whole (`hub/ledger.ts`), so it can put it in the code for the
    * person to try and take it out again by itself. Only a version the hub's own agent built can be.
    */
   kept?: boolean;
-  /** Why it is not kept, in the dev server's words: a person is told it in plain words (`shared/why.ts`). */
-  notKept?: string;
+  /** Why it is not kept. */
+  notKept?: Refusal;
 }
 
 /**
@@ -265,8 +267,8 @@ export interface Versions {
   live?: number;
   /** The page that tries it, by the tab it is in, so that only that page ends the trial when it goes. */
   liveIn?: string;
-  /** Why the hub did not put a version in or take one out when it was to, in the dev server's words. */
-  refused?: string;
+  /** Why the hub did not put a version in or take one out when it was to. */
+  refused?: Refusal;
 }
 
 /** How many versions a person can ask for, and how many they are offered to begin with. */
@@ -332,9 +334,8 @@ export interface Edit {
   /**
    * For a retyped text that went to the agent: why the dev server did not write it into the code itself.
    * For a note that went to the agent: why the dev server did not put its code back, or a chosen version in, itself.
-   * In the dev server's own words: a person is told it only in plain words (`shared/why.ts`).
    */
-  notWritten?: string;
+  notWritten?: Refusal;
   /** For a revert, the edit it undoes. */
   reverts?: string;
   /**

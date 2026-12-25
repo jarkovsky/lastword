@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { FILM_ADDRESS_MS, startHub } from '../dist/hub/server.js';
+import { FILM_ADDRESS_MS } from '../dist/hub/routes.js';
+import { startHub } from '../dist/hub/server.js';
 import { CLIP_FILM_BYTES } from '../dist/shared/protocol.js';
 import { FILM, FRAME as picture, PICTURE, clipOf, filmOf, folder, writeFiles } from './support.js';
 
@@ -310,4 +311,14 @@ test('what moved is kept as numbers within the limits of a clip, and each pictur
   assert.deepEqual(first.keyframes[1], { offset: 0.125, values: { opacity: '0.125' } });
   assert.deepEqual(clip.motion.movements[1], movement(1));
   await call('DELETE', '/api/edits/c8');
+});
+
+test('a film that cannot be read ends its own request and not the hub', async () => {
+  await call('POST', '/api/edits', note('c20'));
+  const clip = (await call('PUT', '/api/edits/c20/clip', { ...clipOf(1), film: FILM })).body.clip;
+  const { url } = (await call('POST', '/api/watch', { film: clip.film })).body;
+  chmodSync(at(clip.film), 0o000);
+  await assert.rejects(fetch(`http://127.0.0.1:${hub.port}${url}`).then((response) => response.arrayBuffer()));
+  assert.equal((await call('GET', '/health')).status, 200);
+  await call('DELETE', '/api/edits/c20');
 });

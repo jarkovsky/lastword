@@ -1,11 +1,7 @@
 /**
- * Files that may hold secrets, by their names. Last Word keeps no whole copy of one: the census before a run of
- * its own agent does not read it, no record of a run or of a version holds it, and the hub never writes it
- * (`restore.ts`). What an agent replaced in one is kept like any other replacement (`Made`), for the agent that puts
- * it back: a run that changed one is put back by an agent, which can read the file where it is, and a version whose
- * build changed one cannot be tried. This is the one list; a name is matched without regard to case.
+ * Files that may hold secrets, by their names in lower case: the one list. No census reads such a file, no record of
+ * whole files holds it, and the hub never writes it.
  */
-
 const SECRET_LIKE: RegExp[] = [
   // The values of the environment: keys, tokens and database passwords. `.env`, `.env.local`, `.env.production` and
   // the like, and the same under another name, as Docker Compose's `env_file` often has it.

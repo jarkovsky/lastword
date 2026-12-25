@@ -105,8 +105,8 @@ test('a string found by its words alone is changed only where copy is kept', () 
   assert.equal(changed(object, 'a.ts', 'Welcome back', 'Hello again', true), "export const copy = { title: 'Hello again' };");
 
   // The same words in a comparison, in a call, or as a key are part of the program.
-  assert.match(refused("if (state === 'active') run();", 'a.ts', 'active', 'Active now', true), /code, not copy/);
-  assert.match(refused("track('Signed up');", 'a.ts', 'Signed up', 'Joined', true), /code, not copy/);
+  assert.equal(refused("if (state === 'active') run();", 'a.ts', 'active', 'Active now', true), 'maybe-code');
+  assert.equal(refused("track('Signed up');", 'a.ts', 'Signed up', 'Joined', true), 'maybe-code');
   // Reached through the element that shows it, a string is copy wherever it stands.
   assert.equal(changed("label(cond ? 'Yes' : 'No');", 'a.ts', 'Yes', 'Sure'), "label(cond ? 'Sure' : 'No');");
 });
@@ -127,7 +127,7 @@ test('a string in a list of objects, where the element that shows it was followe
   // The file moved on since: the words at that place are not the ones the page showed.
   const range = place(code, 'home-page.tsx', 'Numbers you can trust.');
   const moved = code.replace('Numbers you can trust.', 'Figures you can trust.');
-  assert.match(rewriteText(moved, 'home-page.tsx', range, 'Numbers you can trust.', 'Figures').why, /no longer/);
+  assert.equal(rewriteText(moved, 'home-page.tsx', range, 'Numbers you can trust.', 'Figures').why, 'code-changed');
 });
 
 // ---- When it says no ----
@@ -147,7 +147,7 @@ test('nothing is written when the code is not what the page showed', () => {
 test('a file that does not parse is left alone', () => {
   const code = 'const a = <h1>Old words</h1>;\nconst b = ;';
   const start = code.indexOf('Old words');
-  assert.match(rewriteText(code, 'a.tsx', { start, end: start + 9 }, 'Old words', 'New').why, /does not parse/);
+  assert.equal(rewriteText(code, 'a.tsx', { start, end: start + 9 }, 'Old words', 'New').why, 'unsafe-file');
 });
 
 // ---- Markdown ----
@@ -176,20 +176,20 @@ test('Markdown that would change shape is left to an agent', () => {
   const code = '---\ntitle: Old title\n---\n\nA paragraph.\n\n| Cell one | Cell two |\n| --- | --- |\n';
   assert.equal(changed(code, 'a.md', 'Old title', 'New title'), code.replace('Old title', 'New title'));
   // A colon would end the value in front matter.
-  assert.match(refused(code, 'a.md', 'Old title', 'New: title'), /front matter/);
+  assert.equal(refused(code, 'a.md', 'Old title', 'New: title'), 'needs-care');
   // Words that would open a list or a quote where they stand.
-  assert.match(refused(code, 'a.md', 'A paragraph.', '- a list now'), /block of another kind/);
-  assert.match(refused(code, 'a.md', 'A paragraph.', '> quoted'), /block of another kind/);
+  assert.equal(refused(code, 'a.md', 'A paragraph.', '- a list now'), 'needs-care');
+  assert.equal(refused(code, 'a.md', 'A paragraph.', '> quoted'), 'needs-care');
   // A table cell takes new words, but not a bar: that could make two cells of it.
   assert.ok(changed(code, 'a.md', 'Cell one', 'The first').includes('| The first | Cell two |'));
-  assert.match(refused(code, 'a.md', 'Cell one', 'One | 1'), /more than the text/);
+  assert.equal(refused(code, 'a.md', 'Cell one', 'One | 1'), 'changes-more');
 });
 
 test('a text the page shows with other typography than the file is left to an agent', () => {
   const code = 'It\'s "quoted" here.\n';
   const range = literals(code, 'a.md')[0].range;
   // The renderer curled the quotes. Written back as shown, the file would change its style.
-  assert.match(rewriteText(code, 'a.md', range, 'It’s “quoted” here.', 'It’s “quoted” there.').why, /differently/);
+  assert.equal(rewriteText(code, 'a.md', range, 'It’s “quoted” here.', 'It’s “quoted” there.').why, 'reads-differently');
 });
 
 test('code in Markdown keeps its own characters', () => {

@@ -7,7 +7,7 @@ import { startHub } from '../dist/hub/server.js';
 import { TRIAL_GONE_MS } from '../dist/hub/trial.js';
 import { CLIP_FRAMES } from '../dist/shared/protocol.js';
 import { describeEdit, workMessage } from '../dist/mcp/describe.js';
-import { tryWhy } from '../dist/shared/why.js';
+import { agentWhy, tryWhy } from '../dist/shared/why.js';
 import { FILM, clipOf, folder, openStream, talkTo, writeFiles } from './support.js';
 
 // Versions of a note that the hub takes out of the code itself, and puts in again for the person to try, from what
@@ -185,6 +185,26 @@ test('trying a version puts its code in, trying another swaps it, and 0 takes it
   assert.ok((await tryIt('n1', 7)).error);
 });
 
+test('a text in a file that holds the version being tried waits for the agent, so that the version can still be taken out; one in another file is written', async () => {
+  const text = (id, tag, was, is) => ({ ...note(id), kind: 'text', target: { callers: [], tag }, before: was, after: is, note: undefined, versions: undefined });
+  writeFiles(root, { 'src/Other.tsx': 'export const Other = () => <p>Elsewhere</p>;\n' });
+  plan({ mode: 'apply' });
+  await tryIt('n1', 1);
+  await call('POST', '/api/edits', text('t1', 'h2', 'Plans', 'Prices'));
+  await call('POST', '/api/edits', text('t2', 'p', 'Elsewhere', 'Somewhere else'));
+  await call('POST', '/api/send', { ids: ['t1', 't2'] });
+  const waits = await editOf('t1');
+  assert.deepEqual([waits.status, waits.direct], ['sent', undefined]);
+  assert.match(agentWhy(waits), /a file that holds a version of a note just now/);
+  assert.equal((await editOf('t2')).direct, true);
+  assert.equal((await tryIt('n1', 0)).versions.live, undefined);
+  asOriginal();
+  await settled('t1');
+  assert.equal(workOf(runs().at(-1)).edits[0].id, 't1');
+  await call('POST', '/api/dismiss', { ids: ['t1', 't2'] });
+  rmSync(join(root, 'src/Other.tsx'));
+});
+
 test('keeping the original takes a version being tried out of the code, and the note goes', async () => {
   await tryIt('n1', 3);
   assert.match(source(), /Our plans/);
@@ -233,7 +253,7 @@ test('a file changed underneath a version being tried is left alone: the note sa
   assert.equal(source(), changed);
   assert.deepEqual([refused.status, refused.versions.live, refused.versions.dirty], ['failed', 1, true]);
   assert.equal(refused.result, 'Version 1 is still in the code.');
-  assert.equal(refused.versions.refused, 'a file changed since the agent wrote it: src/App.tsx');
+  assert.deepEqual(refused.versions.refused, { code: 'changed-since', file: 'src/App.tsx' });
   // Nothing else is tried, kept or handed out meanwhile.
   assert.ok((await tryIt('n4', 3)).error);
   assert.deepEqual(await call('POST', '/api/versions/keep', { id: 'n4' }), { gone: false });
@@ -257,7 +277,7 @@ test('trying is refused while an agent is at work in the code', async () => {
   await call('POST', '/api/send', { ids: ['n6'] });
   await until(async () => (await editOf('n6'))?.status === 'working', 'the agent to be at work');
   const refused = await tryIt('n5', 1);
-  assert.deepEqual([refused.versions.live, refused.versions.refused], [undefined, 'an agent is at work in the code']);
+  assert.deepEqual([refused.versions.live, refused.versions.refused], [undefined, { code: 'agent-at-work' }]);
   asOriginal();
   await call('POST', '/api/agent/stop', {});
   await settled('n6', (edit) => edit.status !== 'working');
@@ -337,7 +357,7 @@ test('a hub started again finds a file of the version changed since: it writes n
   assert.equal(styles(), css);
   const edit = await editOf('n10');
   assert.deepEqual([edit.status, edit.result, edit.versions.live], ['failed', 'Version 2 is still in the code.', 2]);
-  assert.equal(edit.versions.refused, 'a file changed since the agent wrote it: src/styles.css');
+  assert.deepEqual(edit.versions.refused, { code: 'changed-since', file: 'src/styles.css' });
   // "Use this one" keeps the code as it is now.
   const used = await call('POST', '/api/versions/use', { id: 'n10', version: 2 });
   assert.deepEqual([used.status, used.result], ['landed', 'Last Word left the code as it is now, with version 2 in it.']);
@@ -350,12 +370,10 @@ test('versions an agent of the person own built stay pictures: it puts each back
   const bridge = (method, path, body) => call(method, `${path}${path.includes('?') ? '&' : '?'}agent=bridge`, body);
   /** Waits for work as an agent of the person's own does, so that the hub's own agent leaves it alone. */
   const work = async () => {
-    const asked = bridge('GET', '/agent/work?wait=5');
-    const got = await asked;
-    return got.edits[0];
+    await until(async () => (await bridge('POST', '/agent/waiting', { waiting: true })).work, 'work for the agent');
+    return (await bridge('GET', '/agent/work')).edits[0];
   };
   const report = (result) => bridge('POST', '/agent/results', { results: [result] });
-  await bridge('POST', '/agent/hello');
   const first = work();
   await pause(200);
   await call('POST', '/api/edits', note('n11', 2));
@@ -376,13 +394,13 @@ test('versions an agent of the person own built stay pictures: it puts each back
   }
   const ready = await settled('n11');
   assert.equal(ready.status, 'landed');
-  assert.deepEqual([ready.versions.list[0].kept, ready.versions.list[0].notKept], [undefined, "the record is not complete: an agent of the person's own worked on the note"]);
+  assert.deepEqual([ready.versions.list[0].kept, ready.versions.list[0].notKept], [undefined, { code: 'own-agent' }]);
   const refused = await tryIt('n11', 1);
-  assert.deepEqual([refused.versions.live, refused.versions.refused], [undefined, "the record is not complete: an agent of the person's own worked on the note"]);
+  assert.deepEqual([refused.versions.live, refused.versions.refused], [undefined, { code: 'own-agent' }]);
   asOriginal();
   // Used, it goes back to that agent, which builds it again.
   const used = await call('POST', '/api/versions/use', { id: 'n11', version: 1 });
-  assert.deepEqual([used.status, used.versions.chosen, used.versions.turn, used.notWritten], ['sent', 1, 'use', "the record is not complete: an agent of the person's own worked on the note"]);
+  assert.deepEqual([used.status, used.versions.chosen, used.versions.turn, used.notWritten], ['sent', 1, 'use', { code: 'own-agent' }]);
   const again = await work();
   assert.deepEqual([again.versions.turn, again.versions.chosen], ['use', 1]);
   await report({ id: 'n11', status: 'applied', note: 'Built version 1 for good.' });
@@ -417,6 +435,7 @@ test('two tabs that press "Try it" on two versions of one note close together: t
 
   // One a moment after the other: the later wins, and the code holds its version alone.
   const lost = tryIt('n12', 1, 'tab-c');
+  await until(() => holding() === 1, 'the first version to be in');
   const won = tryIt('n12', 2, 'tab-d');
   const [answered, winning] = await Promise.all([lost, won]);
   assert.deepEqual([answered.versions.live, answered.versions.liveIn], [1, 'tab-c'], 'the first is told what it got, then');
@@ -548,12 +567,12 @@ test('a turn of a note with a clip that puts a version back is handed neither th
   const bridge = (method, path, body) => call(method, `${path}${path.includes('?') ? '&' : '?'}agent=bridge`, body);
   /** What an agent of the person's own reads for its next work: the bridge's own message. */
   const work = async () => {
-    const got = await bridge('GET', '/agent/work?wait=5');
+    await until(async () => (await bridge('POST', '/agent/waiting', { waiting: true })).work, 'work for the agent');
+    const got = await bridge('GET', '/agent/work');
     const edits = got.edits.map((edit) => describeEdit(edit, root, root, got.made?.[edit.id]));
     return { edit: edits[0], told: workMessage({ edits, variations: [] }, 0).split('\n{')[0] };
   };
   const report = (result) => bridge('POST', '/agent/results', { results: [result] });
-  await bridge('POST', '/agent/hello');
   const first = work();
   await pause(200);
   await call('POST', '/api/edits', note('n14', 2));
@@ -621,7 +640,7 @@ test('a message about the page with a clip, sent while a version is tried, waits
   await pause(1200);
   assert.equal(runs().length, from);
   assert.equal((await editOf('m17')).status, 'sent');
-  assert.deepEqual((await call('GET', '/agent/work?agent=bridge&wait=0')).edits, []);
+  assert.deepEqual((await call('GET', '/agent/work?agent=bridge')).edits, []);
   assert.match(source(), /cards grid/);
   // Taken out, the trial is over, and the message goes with its clip.
   await tryIt('n17', 0);
@@ -644,12 +663,12 @@ test('a version that is not put in leaves the code as it is, and why it was not 
   const changed = source();
   const refused = await tryIt('n18', 2);
   assert.deepEqual([refused.status, refused.versions.live, refused.versions.dirty], ['landed', undefined, undefined]);
-  assert.equal(refused.versions.refused, 'a file changed since the agent wrote it: src/App.tsx');
+  assert.deepEqual(refused.versions.refused, { code: 'changed-since', file: 'src/App.tsx' });
   assert.equal(source(), changed);
   assert.equal(styles(), STYLES);
   // Another version looked at: the page says so with 0, and the reason goes.
   assert.equal((await tryIt('n18', 0)).versions.refused, undefined);
-  assert.equal((await tryIt('n18', 2)).versions.refused, 'a file changed since the agent wrote it: src/App.tsx');
+  assert.deepEqual((await tryIt('n18', 2)).versions.refused, { code: 'changed-since', file: 'src/App.tsx' });
   // Tried again once the file is as it was, the version goes in, and the reason goes with that too.
   writeFileSync(join(root, 'src/App.tsx'), ORIGINAL);
   const tried = await tryIt('n18', 2);
@@ -669,7 +688,7 @@ test('a version whose build changed a file that may hold secrets is not put in, 
     await shoot('n19', 1, 'grid', /cards grid/);
     await shoot('n19', 2, 'row', /cards row[^]*display: flex/);
     const ready = await settled('n19');
-    const why = 'the record is not complete: a file that may hold secrets is not kept: .env';
+    const why = { code: 'secret', file: '.env' };
     assert.deepEqual([ready.versions.list[0].notKept, ready.versions.list[1].notKept], [why, undefined]);
     // Its build was put back, by the agent from what it replaced, since the hub keeps no copy of that file.
     asOriginal();

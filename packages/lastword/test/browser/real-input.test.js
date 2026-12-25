@@ -1420,7 +1420,6 @@ test("a note stays on its element when an agent of the person's own, which leave
   await keptOnHeading(
     async (page) => {
       // Waiting for work, it comes first: the hub's own agent takes nothing.
-      await mine('hello', { method: 'POST' });
       await mine('waiting', { method: 'POST', body: JSON.stringify({ waiting: true }) });
       await click(page, ui(page, '.dock .send'));
       const work = await until(async () => {

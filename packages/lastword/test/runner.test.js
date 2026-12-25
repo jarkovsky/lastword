@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -248,7 +250,6 @@ test('other wordings are written without tools and shown to the person, by one r
 test('an agent of the person\'s own that is listening is given the work instead', async () => {
   plan({ mode: 'apply' });
   const before = runs().length;
-  await call('POST', '/agent/hello?agent=mine');
   await call('POST', '/agent/waiting?agent=mine', { waiting: true });
   await call('POST', '/api/edits', edit('r7', 'Newer words', 'Their words'));
   await call('POST', '/api/send', {});
@@ -345,11 +346,13 @@ test('a note is a conversation: an answer goes on from what was said, and a note
   assert.match(cardFile(), /card cool"/);
 
   // Resolved, the note is gone, and with it what the hub kept about it.
+  const kept = join(root, '.lastword/wrote/t1.json');
+  assert.match(readFileSync(kept, 'utf8'), /card cool/);
   await call('POST', '/api/dismiss', { ids: ['t1'] });
-  hub.store.save();
+  hub.edits.save();
   const saved = JSON.parse(readFileSync(join(root, '.lastword/state.json'), 'utf8'));
   assert.equal(saved.edits.some((item) => item.id === 't1'), false);
-  assert.deepEqual(saved.made, {});
+  assert.equal(existsSync(kept), false);
 });
 
 test('a note whose run is stopped after the agent changed the code stands answered, says so, and is rejected or resolved; one stopped before any change waits unsent', async () => {
@@ -441,9 +444,9 @@ test('only a note the agent has answered is answered back, and an answer that is
   await until(async () => cardFile().includes('card lighter') && !(await state()).agent.own.running, 'the run to end');
   const late = await editOf('t2');
   assert.deepEqual([late.status, late.note, late.result, late.thread], ['landed', 'Make the card lighter', 'Looked at: Make the card lighter', undefined]);
-  assert.deepEqual(hub.store.madeFor('t2').list.map((one) => one.to), ['card light', 'card lighter']);
+  assert.deepEqual(hub.ledger.madeFor('t2').list.map((one) => one.to), ['card light', 'card lighter']);
   // The hub watched its own agent: nothing is missing from that.
-  assert.equal(hub.store.madeFor('t2').partial, undefined);
+  assert.equal(hub.ledger.madeFor('t2').partial, undefined);
 
   plan({ mode: 'hang' });
   await call('POST', '/api/follow', { id: 't2', note: 'Lighter still' });
@@ -628,5 +631,53 @@ test('the agent is a session of its own: what made the dev server part of a Clau
     assert.ok(env.includes('PATH'));
   } finally {
     for (const name of [...Object.keys(session), ...Object.keys(setup)]) delete process.env[name];
+  }
+});
+
+test('an answer that comes in two pieces which part a character reads as it was written', async () => {
+  plan({ mode: 'apply', reply: 'Déjà fait, café ☕', split: true });
+  const message = { ...edit('m1', '', ''), kind: 'note', note: 'Is it done?', target: { callers: [], tag: 'page' }, resolution: undefined };
+  await call('POST', '/api/edits', message);
+  await call('POST', '/api/send', { ids: ['m1'] });
+  await until(async () => !(await editOf('m1')) && !(await state()).agent.own.running, 'the message to be answered');
+  assert.ok((await state()).activity.some((line) => line.text === 'Déjà fait, café ☕'));
+});
+
+test('a run that does not end when it is asked to is ended, and the next one goes ahead', async () => {
+  plan({ mode: 'hang', stubborn: true });
+  const from = runs().length;
+  await call('POST', '/api/edits', edit('s1', 'Some words', 'Other words'));
+  await call('POST', '/api/send', { ids: ['s1'] });
+  await until(() => runs().length > from, 'the run to begin');
+  await pause(200);
+  await call('POST', '/api/agent/stop', {});
+  await until(async () => !(await state()).agent.own.running, 'the run to end', 9000);
+  assert.equal((await editOf('s1')).status, 'pending');
+  plan({ mode: 'apply' });
+  await call('POST', '/api/send', { ids: ['s1'] });
+  await until(() => runs().length > from + 1, 'the next run');
+  await settled('s1');
+});
+
+test('a hub that cannot have the port it asked for leaves nothing running behind it', async () => {
+  plan({ mode: 'apply' });
+  const project = folder('runner-port');
+  const taken = createServer().listen(0, '127.0.0.1');
+  await once(taken, 'listening');
+  let other = await startHub(project);
+  const message = { ...edit('t1', '', ''), kind: 'note', note: 'Only once', target: { callers: [], tag: 'page' }, resolution: undefined };
+  await call('POST', '/api/edits', message, other);
+  await call('POST', '/api/send', { ids: ['t1'] }, other);
+  await other.close();
+  const from = runs().length;
+  await assert.rejects(startHub(project, { port: taken.address().port, agent: { command: claude } }));
+  other = await startHub(project, { agent: { command: claude } });
+  try {
+    await until(async () => !(await state(other)).edits.length, 'the message to be answered');
+    await pause(1000);
+    assert.equal(runs().length, from + 1);
+  } finally {
+    await other.close();
+    taken.close();
   }
 });
