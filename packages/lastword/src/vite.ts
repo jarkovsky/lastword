@@ -14,7 +14,8 @@ export default function lastWord(options: HubChoices = {}): Plugin {
 
   return {
     name: 'lastword',
-    apply: 'serve',
+    // Vitest and Storybook serve through Vite too, and must meet the app as it is.
+    apply: (_, { command }) => command === 'serve' && !process.env.VITEST && !process.env.STORYBOOK,
     enforce: 'pre',
 
     configResolved(config) {
