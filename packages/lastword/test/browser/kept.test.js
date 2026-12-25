@@ -120,6 +120,73 @@ test('a page that is to be loaded again waits until nothing that is being writte
   }
 });
 
+test('a text retyped while the dev server is away stays, and is saved once it is back', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    await demo.stopHub();
+    await until(async () => (await ui(page, '.dock .agent').getAttribute('title')).startsWith('Dev server unreachable'), 'the page to say the dev server is away');
+    await retype(page, heading(page), 'All in one place');
+    await page.waitForTimeout(6000);
+    assert.equal(await heading(page).textContent(), 'All in one place');
+    await demo.startHub();
+    const [edit] = await recorded();
+    assert.equal(edit.after, 'All in one place');
+    // Longer than a change that the dev server took is shown without a word from it.
+    await page.waitForTimeout(6000);
+    assert.equal(await heading(page).textContent(), 'All in one place');
+    assert.equal(await count(page), '1 to send');
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('what could not be sent, or taken back, is shown as it stood', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'hang' });
+  const page = await open();
+  try {
+    await retype(page, heading(page), 'All in one place');
+    await recorded();
+    await page.route('**/api/send', (route) => route.abort('connectionrefused'));
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await ui(page, '.toast').textContent()).startsWith('Could not send.'), 'the page to say so');
+    assert.equal(await count(page), '1 to send');
+    await page.unroute('**/api/send');
+
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'working', 'the agent to have it');
+    await page.route('**/api/recall', (route) => route.abort('connectionrefused'));
+    await clickMarker(page, heading(page), 'A text change');
+    await click(page, cardButton(page, 'Take back'));
+    await until(async () => (await ui(page, '.toast').textContent()).startsWith('Could not take it back.'), 'the page to say so');
+    assert.equal(await count(page), '1 with the agent');
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await api('/api/agent/stop', { method: 'POST', body: '{}' });
+    await tidy(page);
+  }
+});
+
+test('a text the app puts other words into is looked up again: data that takes the place of copy cannot be typed over', { skip, timeout: TIMEOUT }, async () => {
+  write("import { Button }", "import { useEffect, useState } from 'react';\nimport { Button }");
+  write('export function App() {', "function Owner() {\n  const [name, setName] = useState('');\n  useEffect(() => {\n    window.arrive = setName;\n  }, []);\n  return <p className=\"owner\">{name || 'Looking up the owner'}</p>;\n}\n\nexport function App() {");
+  write('<section className="activity" id="activity">', '<section className="activity" id="activity">\n        <Owner />');
+  const page = await open();
+  try {
+    const owner = page.locator('.owner');
+    await click(page, owner);
+    await typed(page).waitFor();
+    await page.keyboard.press('Escape');
+    await typed(page).waitFor({ state: 'detached' });
+    await page.evaluate(() => window.arrive('Sam Carter'));
+    await until(async () => (await owner.textContent()) === 'Sam Carter', 'the name to arrive');
+    await click(page, owner);
+    await ui(page, '.sheet.edit .info:has-text("Data, not written in your code")').waitFor();
+    assert.equal(await typed(page).count(), 0);
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('a click that is followed by Escape before the dev server answers starts nothing', { skip, timeout: TIMEOUT }, async () => {
   const page = await open();
   try {
@@ -138,6 +205,33 @@ test('a click that is followed by Escape before the dev server answers starts no
     answer();
     await page.waitForTimeout(1000);
     assert.equal(await typed(page).count(), 0);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await tidy(page);
+  }
+});
+
+test('the picture of how an element was is asked for again when it did not come the first time', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', changes: [{ file: source, from: '<header className="hero">', to: '<header className="hero" style={{ background: "#fde68a" }}>' }] });
+  const page = await open();
+  try {
+    const hero = page.locator('header.hero');
+    await hero.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await pinNote(page, hero, 'Make this stand out', 0.5, 0.03);
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the note to be answered');
+    let asked = 0;
+    await page.route(/\/api\/edits\/[^/?]+\/look$/, (route) => (route.request().method() === 'GET' && !asked++ ? route.abort('connectionrefused') : route.fallback()));
+    await page.reload();
+    await clickMarker(page, hero, 'A note');
+    await cardButton(page, 'Resolve').waitFor();
+    await until(() => asked === 1, 'the picture to be asked for');
+    await page.keyboard.press('Escape');
+    await ui(page, '.popover .item').waitFor({ state: 'detached' });
+    await clickMarker(page, hero, 'A note');
+    await cardButton(page, 'Hold to see original').waitFor();
+    assert.equal(asked, 2);
   } finally {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     await tidy(page);

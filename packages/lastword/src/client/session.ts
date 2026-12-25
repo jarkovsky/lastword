@@ -58,6 +58,15 @@ export interface ActiveEdit {
   aside: SetAside[];
 }
 
+/** A change made here, shown over what the hub says until the hub has it. */
+interface Unechoed {
+  edit: Edit;
+  /** When the hub took it. A moment later what the hub says is what stands; before that, never. */
+  takenAt?: number;
+  /** Saves it once more, for one the hub could not be given. */
+  saveAgain?: () => void;
+}
+
 /** A copy that stands in for a block until the code catches up. */
 interface Preview {
   /** The framework's block. */
@@ -102,10 +111,12 @@ const FETCH_EVERY_MS = 3000;
 const RELOAD_AGAIN_MS = 1000;
 /** Where the edits this page was already reloaded for are remembered, so it happens once for each. */
 const RELOADED_KEY = 'lastword:reloaded';
+/** Where the name of this tab is while no page is open in it. */
+const TAB_KEY = 'lastword:tab';
 /** How long a mirrored text may keep showing an edit after the edit landed elsewhere on the page. */
 const LANDED_GRACE_MS = 3000;
 /**
- * How long a change made here is shown over what the hub says while the hub has yet to echo it, and how
+ * How long a change the hub took is shown over what the hub says while it has yet to echo it, and how
  * long an edit thrown away here stays away while the hub may still list it.
  */
 const ECHO_WAIT_MS = 5000;
@@ -157,8 +168,8 @@ export class Session {
   private previews = new Map<string, Preview>();
   /** Texts elsewhere on the page that come from the same place in source as an edit. */
   private mirrors = new Map<string, Set<Text>>();
-  /** Where each text node comes from, as the hub answered. Forgotten when the framework writes to the node. */
-  private resolutions = new WeakMap<Text, Resolution>();
+  /** Where each text node comes from, as the hub answered, with what it was asked: an app may give the node other words, or its code may move. */
+  private resolutions = new WeakMap<Text, { text: string; stamp: string | null; resolution: Resolution }>();
   /** What the hub was last told the page shows for each edit, so that the same is not told twice. */
   private reported = new Map<string, string>();
   /** Since when each edit has been `unproven`. */
@@ -170,7 +181,7 @@ export class Session {
   /** When the page was last searched for other places that show each edit's text. */
   private widenedAt = new Map<string, number>();
   /** Changes made here that the hub has not echoed back yet. */
-  private optimistic = new Map<string, { edit: Edit; at: number }>();
+  private optimistic = new Map<string, Unechoed>();
   /** Edits thrown away here, with when: the hub may list them a moment longer, and they are not shown again meanwhile. */
   private discardedAt = new Map<string, number>();
   /**
@@ -189,19 +200,17 @@ export class Session {
   /** React has been seen rendering this page. Once seen, it is not looked for again. */
   private reactSeen = false;
   private observer: MutationObserver;
-  /** How the element of each note looked when the note was sent. Null when the hub holds no picture of it. */
-  private looks = new Map<string, Look | null>();
+  /**
+   * How the element of each note looked when the note was sent, by the note, and how each of its versions looked
+   * (`lookKey`), with when that one was taken. Without a picture when it is on its way (`asking`), did not come, or
+   * there is none: it is then asked for again when the person looks for it again (`lookAgain`).
+   */
+  private looks = new Map<string, { look: Look | null; asking?: boolean; at?: number }>();
   /**
    * Whether an element still looks like its picture, as last compared. Comparing takes a moment, so it is not
    * done on every redraw: `wait` is how long until it is done again, longer for an element that is slow to compare.
    */
   private likeness = new Map<string, { at: number; like: boolean; moved: boolean; wait: number }>();
-  /**
-   * The pictures of notes' versions, by note and number, with when each was taken. Null while it is on its way
-   * (`asking`), and when the hub could not be asked or had none: then it is asked for again when it is looked for
-   * again (`lookAgain`).
-   */
-  private versionLooks = new Map<string, { at: number | undefined; look: Look | null; asking: boolean }>();
   /** The element each note with versions was last found on. A version may give it other words and move it in the code. */
   private noteBlocks = new Map<string, HTMLElement>();
   /** Takes the picture of each version of a note while the code holds it. */
@@ -255,7 +264,7 @@ export class Session {
     let edits = remote.edits.filter((edit) => !this.discardedAt.has(edit.id));
     for (const [id, local] of this.optimistic) {
       const theirs = remote.edits.find((edit) => edit.id === id);
-      if ((theirs && theirs.updatedAt >= local.edit.updatedAt) || now - local.at > ECHO_WAIT_MS) {
+      if ((theirs && theirs.updatedAt >= local.edit.updatedAt) || (local.takenAt && now - local.takenAt > ECHO_WAIT_MS)) {
         this.optimistic.delete(id);
         continue;
       }
@@ -271,8 +280,11 @@ export class Session {
       }
     }
     this.state = { ...remote, edits };
-    // A hub that is back may have the pictures it could not give while it was away.
-    if (!this.online) this.lookAgain();
+    if (!this.online) {
+      // A hub that is back is given what it could not take while it was away, and may have the pictures it could not give.
+      this.saveUnsaved();
+      this.lookAgain();
+    }
     this.online = true;
     this.refresh();
   }
@@ -294,7 +306,10 @@ export class Session {
 
   /** Lets go of the pictures and elements kept for notes' versions that are gone. */
   private forgetVersions(): void {
-    for (const key of this.versionLooks.keys()) if (!this.edit(key.slice(0, key.lastIndexOf(':')))?.versions) this.versionLooks.delete(key);
+    for (const key of this.looks.keys()) {
+      const [id, number] = key.split(':');
+      if (number && !this.edit(id)?.versions) this.looks.delete(key);
+    }
     for (const [id, block] of this.noteBlocks) if (!this.edit(id)?.versions || !block.isConnected) this.noteBlocks.delete(id);
   }
 
@@ -324,19 +339,19 @@ export class Session {
 
   /** Asks the hub where each text node comes from. Answers are remembered per node. */
   async resolve(nodes: Text[]): Promise<Map<Text, Resolution>> {
-    const unknown = nodes.filter((node) => !this.resolutions.has(node) && node.parentElement);
+    const unknown = nodes.filter((node) => !this.known(node) && node.parentElement);
     if (unknown.length) {
       const items = unknown.map((node) => ({ text: this.truthOf(node), ...this.stampsOf(node.parentElement as Element) }));
       try {
         const answers = await this.api.resolve(items);
-        unknown.forEach((node, index) => this.resolutions.set(node, answers[index]));
+        unknown.forEach((node, index) => this.learn(node, items[index].text, answers[index]));
       } catch {
         // Without the hub nothing is known; the nodes stay unresolved and editable.
       }
     }
     const result = new Map<Text, Resolution>();
     for (const node of nodes) {
-      const resolution = this.resolutions.get(node);
+      const resolution = this.known(node);
       if (resolution) result.set(node, resolution);
     }
     return result;
@@ -344,7 +359,12 @@ export class Session {
 
   /** What is already known about a text node, without asking. */
   known(node: Text): Resolution | undefined {
-    return this.resolutions.get(node);
+    const known = this.resolutions.get(node);
+    return known && known.text === this.truthOf(node) && known.stamp === stampOver(node) ? known.resolution : undefined;
+  }
+
+  private learn(node: Text, text: string, resolution: Resolution): void {
+    this.resolutions.set(node, { text, stamp: stampOver(node), resolution });
   }
 
   /** The text the framework last rendered into a node, whatever the page shows now. */
@@ -792,7 +812,7 @@ export class Session {
 
     const reuse = previous && REPLACEABLE.has(previous.status) ? previous : undefined;
     if (existing && !reuse) this.release(existing.editId, true);
-    const resolution = this.resolutions.get(node);
+    const resolution = this.known(node);
     const now = Date.now();
     const edit: Edit = {
       id: reuse?.id ?? randomId(),
@@ -825,7 +845,7 @@ export class Session {
           { text: edit.before, parent: edit.target.parent, callers: edit.target.callers },
         ]);
         if (resolution.kind !== 'data') edit.resolution = resolution;
-        this.resolutions.set(node, resolution);
+        this.learn(node, edit.before, resolution);
       } catch {
         // Saved without a resolution; the agent will search.
       }
@@ -930,7 +950,7 @@ export class Session {
    */
   placeOf(target: Text | Element | Edit): string | null {
     if (target instanceof Text) {
-      return placeIn(this.resolutions.get(target)) ?? (target.parentElement ? this.placeOf(target.parentElement) : null);
+      return placeIn(this.known(target)) ?? (target.parentElement ? this.placeOf(target.parentElement) : null);
     }
     if (target instanceof Element) {
       const source = this.previewOf(target)?.[1].block ?? target;
@@ -1037,19 +1057,50 @@ export class Session {
    */
   async send(only?: string[]): Promise<number> {
     if (this.active) this.commit();
+    this.saveUnsaved();
     // Edits made a moment ago may still be on their way to the hub.
     while (this.tasks.size) await Promise.allSettled([...this.tasks]);
     const pending = this.state.edits.filter((edit) => edit.status === 'pending' && (!only || only.includes(edit.id)));
     if (!pending.length) return 0;
     for (const edit of pending) this.picture(edit);
-    for (const edit of pending) this.putEdit({ ...edit, status: 'sent', updatedAt: Date.now() });
-    this.hooks.changed();
+    const sent = await this.change(
+      pending.map((edit) => ({ ...edit, status: 'sent', updatedAt: Date.now() })),
+      'Could not send.',
+      () => this.api.send(pending.map((edit) => edit.id)),
+    );
+    return sent ? (sent.handed ?? pending.length) : 0;
+  }
+
+  /** Asks the hub for something, and tells the person when it could not be asked. */
+  private async ask<T>(asked: Promise<T>, failed: string): Promise<T | undefined> {
     try {
-      return (await this.api.send(pending.map((edit) => edit.id))).handed ?? pending.length;
+      return await asked;
     } catch {
-      this.hooks.notify('Could not send. Is the dev server still running?');
-      return 0;
+      this.hooks.notify(`${failed} Is the dev server still running?`);
+      return undefined;
     }
+  }
+
+  /** Shows edits as the person has just made them while the hub is asked for the same. When it cannot be, they are shown as they stood. */
+  private async change<T>(edits: Edit[], failed: string, ask: () => Promise<T>): Promise<T | undefined> {
+    const before = edits.map(({ id }) => ({ edit: this.edit(id), unechoed: this.optimistic.get(id) }));
+    const made = edits.map((edit) => this.putEdit(edit));
+    const asked = ask();
+    this.refresh();
+    const answer = await this.ask(asked, failed);
+    if (answer !== undefined) {
+      for (const one of made) one.takenAt = Date.now();
+      return answer;
+    }
+    before.forEach(({ edit, unechoed }, index) => {
+      // Changed again meanwhile: the later change stands.
+      if (!edit || this.optimistic.get(edit.id) !== made[index]) return;
+      this.optimistic.delete(edit.id);
+      if (unechoed && !unechoed.takenAt) this.optimistic.set(edit.id, unechoed);
+      this.state = { ...this.state, edits: this.state.edits.map((other) => (other.id === edit.id ? edit : other)) };
+    });
+    this.refresh();
+    return undefined;
   }
 
   /** Throws an edit away and puts the page back. */
@@ -1079,11 +1130,8 @@ export class Session {
     const edit = this.edit(id);
     if (!edit) return;
     this.reported.delete(id);
-    if (!edit.thread?.length) {
-      this.putEdit({ ...edit, status: 'pending', result: undefined, updatedAt: Date.now() });
-      this.refresh();
-    }
-    await this.api.recall(id).catch(() => this.hooks.notify('Could not take it back. Is the dev server still running?'));
+    const taken: Edit[] = edit.thread?.length ? [] : [{ ...edit, status: 'pending', result: undefined, updatedAt: Date.now() }];
+    await this.change(taken, 'Could not take it back.', () => this.api.recall(id));
   }
 
   /**
@@ -1097,12 +1145,8 @@ export class Session {
     // What the element reads now: the agent may have given it other words, and it is found by its words.
     const block = edit.page === this.page ? this.findBlock(edit) : null;
     const shows = block ? this.noteWords(block) : undefined;
-    this.answer(edit, { note: text, undo: undefined, before: shows ?? edit.before });
-    try {
-      await this.api.follow(id, text, shows, clip && (await toUpload(clip)));
-    } catch {
-      this.unanswer(edit, 'Could not send. Is the dev server still running?');
-    }
+    const answered = this.answer(edit, { note: text, undo: undefined, before: shows ?? edit.before });
+    await this.change([answered], 'Could not send.', async () => this.api.follow(id, text, shows, clip && (await toUpload(clip))));
   }
 
   /**
@@ -1112,12 +1156,11 @@ export class Session {
   async reject(id: string): Promise<void> {
     const edit = this.edit(id);
     if (!edit) return;
-    this.answer(edit, { undo: true });
-    await this.api.reject(id).catch(() => this.unanswer(edit, 'Could not ask for it to be put back. Is the dev server still running?'));
+    await this.change([this.answer(edit, { undo: true })], 'Could not ask for it to be put back.', () => this.api.reject(id));
   }
 
-  /** Shows a note as answered by the person and on its way, until the hub says how it stands. */
-  private answer(edit: Edit, next: Partial<Edit>): void {
+  /** A note as answered by the person and on its way, which it is shown as until the hub says how it stands. */
+  private answer(edit: Edit, next: Partial<Edit>): Edit {
     const now = Date.now();
     const thread = [...(edit.thread ?? [])];
     if (edit.undo) thread.push({ by: 'person', text: '', at: edit.updatedAt, undo: true });
@@ -1127,16 +1170,7 @@ export class Session {
     this.reported.delete(edit.id);
     this.likeness.delete(edit.id);
     // A clip that comes with the answer is known once the hub has it.
-    this.putEdit({ ...edit, ...next, thread, clip: undefined, result: undefined, confirmedBy: undefined, direct: undefined, stopped: undefined, status: 'sent', updatedAt: now });
-    this.refresh();
-  }
-
-  /** The answer did not reach the hub: the note is shown as it stood. */
-  private unanswer(edit: Edit, why: string): void {
-    this.optimistic.delete(edit.id);
-    this.state = { ...this.state, edits: this.state.edits.map((other) => (other.id === edit.id ? edit : other)) };
-    this.hooks.notify(why);
-    this.refresh();
+    return { ...edit, ...next, thread, clip: undefined, result: undefined, confirmedBy: undefined, direct: undefined, stopped: undefined, status: 'sent', updatedAt: now };
   }
 
   /** Sends an edit again after it failed. */
@@ -1145,9 +1179,7 @@ export class Session {
     if (!edit) return;
     this.reported.delete(id);
     this.picture(edit);
-    this.putEdit({ ...edit, status: 'sent', result: undefined, updatedAt: Date.now() });
-    this.refresh();
-    await this.api.send([id]).catch(() => this.hooks.notify('Could not send. Is the dev server still running?'));
+    await this.change([{ ...edit, status: 'sent', result: undefined, updatedAt: Date.now() }], 'Could not send.', () => this.api.send([id]));
   }
 
   // ---- Before and after ----
@@ -1175,7 +1207,7 @@ export class Session {
       const index = elements.indexOf(block);
       if (index >= 0) Object.assign(look, { index, of: elements.length });
     }
-    this.looks.set(edit.id, look);
+    this.looks.set(edit.id, { look });
     this.likeness.delete(edit.id);
     if (look) void this.api.saveLook(edit.id, look).catch(() => undefined);
   }
@@ -1186,16 +1218,24 @@ export class Session {
    */
   lookOf(edit: Edit): Look | null {
     if (edit.kind !== 'note' || edit.status === 'pending' || edit.page !== this.page || aboutPage(edit)) return null;
-    if (!this.looks.has(edit.id)) {
-      this.looks.set(edit.id, null);
-      void this.api.look(edit.id).then((look) => {
-        // One taken here in the meantime is the newer.
-        if (!look || !this.edit(edit.id) || this.looks.get(edit.id)) return;
-        this.looks.set(edit.id, look);
-        this.hooks.changed();
-      });
-    }
-    return this.looks.get(edit.id) ?? null;
+    return this.kept(edit.id);
+  }
+
+  /** A picture the hub keeps, asked for once: of version `number` of a note, taken `at` that time, or of its element before the note. */
+  private kept(id: string, number = 0, at?: number): Look | null {
+    const key = lookKey(id, number);
+    const known = this.looks.get(key);
+    if (known && known.at === at) return known.look;
+    const asked = { look: null as Look | null, asking: true, at };
+    this.looks.set(key, asked);
+    void this.api.look(id, number).then((look) => {
+      asked.asking = false;
+      // One taken here in the meantime is the newer.
+      if (!look || this.looks.get(key) !== asked) return;
+      asked.look = look;
+      this.hooks.changed();
+    });
+    return null;
   }
 
   /**
@@ -1271,49 +1311,30 @@ export class Session {
   versionLook(edit: Edit, number: number): Look | null {
     const version = edit.versions?.list[number - 1];
     if (version?.seen !== 'shown' || edit.page !== this.page) return null;
-    const key = `${edit.id}:${number}`;
-    if (this.versionLooks.get(key)?.at !== version.at) {
-      this.versionLooks.set(key, { at: version.at, look: null, asking: true });
-      void this.api.look(edit.id, number).then((look) => {
-        if (this.versionLooks.get(key)?.at !== version.at) return;
-        this.versionLooks.set(key, { at: version.at, look, asking: false });
-        if (look) this.hooks.changed();
-      });
-    }
-    return this.versionLooks.get(key)?.look ?? null;
+    return this.kept(edit.id, number, version.at);
   }
 
   /**
-   * Has the pictures of a note's versions that did not come asked for again the next time they are looked for, or
-   * only that of version `number`; with no note, those of every note. Never one that is still on its way.
+   * Has the pictures of a note that did not come asked for again the next time they are looked for, or only that of
+   * version `number`, 0 being the original; with no note, those of every note. Never one that is still on its way.
    */
   lookAgain(id?: string, number?: number): void {
-    for (const [key, known] of this.versionLooks) {
-      const asked = !id || (number === undefined ? key.startsWith(`${id}:`) : key === `${id}:${number}`);
-      if (asked && !known.look && !known.asking) this.versionLooks.delete(key);
+    for (const [key, known] of this.looks) {
+      const wanted = !id || (number === undefined ? key.split(':')[0] === id : key === lookKey(id, number));
+      if (wanted && !known.look && !known.asking) this.looks.delete(key);
     }
   }
 
   /** Keeps the version the person chose: the hub leaves it in the code or puts it in, or else the agent builds it again. */
   async useVersion(id: string, number: number): Promise<void> {
-    await this.api.useVersion(id, number).catch(() => this.hooks.notify('Could not send. Is the dev server still running?'));
+    await this.ask(this.api.useVersion(id, number), 'Could not send.');
   }
 
   /**
-   * The tab this page is in, by a name kept in it for as long as it is open: a page loaded again in it has the same.
-   * The hub ends a trial when the tab that tries a version is gone, or has gone to another page.
+   * The tab this page is in, by a name that a page loaded again in it has as well. The hub ends a trial when the tab
+   * that tries a version is gone, or has gone to another page.
    */
-  readonly tab = ((): string => {
-    try {
-      const kept = sessionStorage.getItem('lastword:tab');
-      if (kept) return kept;
-      const made = randomId();
-      sessionStorage.setItem('lastword:tab', made);
-      return made;
-    } catch {
-      return randomId();
-    }
-  })();
+  readonly tab = tabName();
 
   /** Whether this page tries a version of a note in the code now. */
   triesHere(edit: Edit): boolean {
@@ -1327,7 +1348,7 @@ export class Session {
     if (!number && now - (this.ending.get(id) ?? 0) < 2000) return;
     if (number) this.ending.delete(id);
     else this.ending.set(id, now);
-    await this.api.tryVersion(id, number, this.tab, this.page).catch(() => this.hooks.notify('Could not reach the dev server. Is it still running?'));
+    await this.ask(this.api.tryVersion(id, number, this.tab, this.page), number ? 'Could not put it in the code.' : 'Could not take it out of the code.');
   }
 
   /** When this page last asked for the version of each note to come out of the code. */
@@ -1340,19 +1361,17 @@ export class Session {
 
   /** Keeps the original of a note's versions: one in the code comes out, and the note goes. */
   async keepOriginal(id: string): Promise<void> {
-    await this.api.keepOriginal(id).catch(() => this.hooks.notify('Could not reach the dev server. Is it still running?'));
+    await this.ask(this.api.keepOriginal(id), 'Could not keep the original.');
   }
 
   /** Stops the making of a note's versions. What the agent built is put back, and what was pictured is kept. */
   async stopVersions(id: string): Promise<void> {
-    await this.api.recall(id).catch(() => this.hooks.notify('Could not stop it. Is the dev server still running?'));
+    await this.ask(this.api.recall(id), 'Could not stop it.');
   }
 
   /** Asks the agent to put back what an edit replaced. */
   async revert(id: string): Promise<void> {
-    await this.api
-      .revert(id, randomId())
-      .catch(() => this.hooks.notify('Could not revert. Is the dev server still running?'));
+    await this.ask(this.api.revert(id, randomId()), 'Could not revert.');
   }
 
   requestVariations(request: VariationRequest): Promise<VariationRequest> {
@@ -1375,24 +1394,36 @@ export class Session {
   }
 
   stopAgent(): void {
-    void this.api.stopAgent().catch(() => this.hooks.notify(UNREACHABLE));
+    void this.ask(this.api.stopAgent(), 'Could not stop the agent.');
   }
 
   /** Picks the model the dev server's Claude Code is asked for, how hard it thinks, or both. */
   setAgent(choice: { model?: string; effort?: string }): void {
-    void this.api.setAgent(choice).catch(() => this.hooks.notify(UNREACHABLE));
+    void this.ask(this.api.setAgent(choice), 'Could not change that.');
   }
 
   // ---- Keeping the page in step ----
 
-  /** Saves an edit with the hub, and does `then` once it is saved. A send waits for both. */
+  /** Saves an edit with the hub, and does `then` once it is saved. A send waits for both. One that could not be saved is kept, to save again. */
   private save(edit: Edit, then?: () => Promise<unknown>): void {
-    this.track(
-      this.api.saveEdit(edit).then(
-        () => then?.().catch(() => this.hooks.notify('Could not keep the clip. Is the dev server still running?')),
-        () => this.hooks.notify('Could not save the edit. Is the dev server still running?'),
-      ),
-    );
+    const local = this.optimistic.get(edit.id);
+    const saving = async (): Promise<void> => {
+      if (!(await this.ask(this.api.saveEdit(edit), 'Could not save the edit.'))) {
+        if (local) local.saveAgain = () => this.save(edit, then);
+        return;
+      }
+      if (local) local.takenAt = Date.now();
+      if (then) await this.ask(then(), 'Could not keep the clip.');
+    };
+    this.track(saving());
+  }
+
+  private saveUnsaved(): void {
+    for (const local of [...this.optimistic.values()]) {
+      const { saveAgain } = local;
+      local.saveAgain = undefined;
+      saveAgain?.();
+    }
   }
 
   /** Remembers work that has to reach the hub before a send makes sense. */
@@ -1401,10 +1432,12 @@ export class Session {
     void task.finally(() => this.tasks.delete(task));
   }
 
-  private putEdit(edit: Edit): void {
-    this.optimistic.set(edit.id, { edit, at: Date.now() });
+  private putEdit(edit: Edit): Unechoed {
+    const local: Unechoed = { edit };
+    this.optimistic.set(edit.id, local);
     this.discardedAt.delete(edit.id);
     this.state = { ...this.state, edits: [...this.state.edits.filter((other) => other.id !== edit.id), edit] };
+    return local;
   }
 
   private dropEdit(id: string): void {
@@ -1524,7 +1557,6 @@ export class Session {
       if (!override) continue;
       // The framework wrote to a text the editor had changed: the page now shows what the code says.
       this.overrides.delete(node);
-      this.resolutions.delete(node);
       this.report(override.editId, node.data);
     }
     if (foreign) this.later('observed', BURST_MS);
@@ -1749,6 +1781,31 @@ export class Session {
 
 }
 
+/**
+ * The name of this tab. It is in the tab's storage only from one page to the next: a tab that is duplicated, or
+ * opened by the page, starts with a copy of that storage, and is not to take itself for this one.
+ */
+function tabName(): string {
+  const take = (): string | null => {
+    const name = sessionStorage.getItem(TAB_KEY);
+    sessionStorage.removeItem(TAB_KEY);
+    return name;
+  };
+  try {
+    const name = take() ?? randomId();
+    window.addEventListener('pagehide', () => sessionStorage.setItem(TAB_KEY, name));
+    // Back from the browser's cache of pages it left, the page is alive again.
+    window.addEventListener('pageshow', (event) => event.persisted && take());
+    return name;
+  } catch {
+    // Storage is blocked: a page loaded again is a tab of its own.
+    return randomId();
+  }
+}
+
+/** The name a picture of a note is kept under here: the note's own, and for one of its versions the number as well. */
+const lookKey = (id: string, number: number): string => (number ? `${id}:${number}` : id);
+
 /** The edits this tab has already reloaded the page for. */
 function reloadedFor(): Set<string> {
   try {
@@ -1790,6 +1847,9 @@ function standDown(block: HTMLElement, clone: HTMLElement): void {
   clone.remove();
   block.removeAttribute(HIDDEN_ATTR);
 }
+
+/** The place in the code that the element around a text carries. */
+const stampOver = (node: Text): string | null => node.parentElement?.getAttribute(STAMP_ATTR) ?? null;
 
 /** Whether a text sits in a block that a copy stands in for, so that it is not seen. */
 function hiddenBlock(node: Text): boolean {

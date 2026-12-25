@@ -520,6 +520,29 @@ test('a version being tried stays in the code when the page, which went elsewher
   }
 });
 
+test('a tab opened from the one that tries a version, with a copy of all it remembers, is another tab: closed, it leaves the version in', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
+  const page = await open();
+  try {
+    await ready(page, 2);
+    await tryIt(page, 1);
+    const [copy] = await Promise.all([page.waitForEvent('popup'), page.evaluate(() => void window.open(location.href))]);
+    await ui(copy, '.rail').waitFor();
+    await clickMarker(copy, features(copy), 'A note');
+    await until(async () => (await meta(copy)).includes('another tab tries it'), 'the new tab to say another tries it');
+    await copy.keyboard.press('Escape');
+    await click(copy, ui(copy, '.dock .tool.hide'));
+    await copy.waitForTimeout(1000);
+    assert.ok(holds[1](read(source)), 'hidden in the new tab, the editor leaves the version in');
+    await copy.close();
+    // Loaded again, the first tab is still the one that tries it.
+    await page.reload();
+    await until(async () => (await meta(page)).includes('Version 1 is in your code now: use the page to try it'), 'the first tab to go on with it');
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('two tabs that try versions of one note: the one that pressed last has its version in the code, and the other says so in words and leaves it in', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply', delay: 100, versions: VERSIONS });
   const first = await open();
