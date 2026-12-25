@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 // The bridge speaks MCP itself (`src/mcp/stdio.ts`). The published SDK plays the agent's app here,
 // so that what the bridge says is what a real client understands.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -15,9 +16,11 @@ import { ErrorCode, ListResourcesResultSchema } from '@modelcontextprotocol/sdk/
 import { projectId } from '../dist/hub/id.js';
 import { startHub } from '../dist/hub/server.js';
 import { FILM, clipOf, writeFiles } from './support.js';
-import { CHANNEL_INSTRUCTIONS, CHANNEL_MESSAGE, DATA_NOTICE, INSTRUCTIONS } from '../dist/mcp/guide.js';
-import { describeSelfWrites, workMessage } from '../dist/mcp/describe.js';
+import { CHANNEL_INSTRUCTIONS, CHANNEL_MESSAGE, DATA_NOTICE, INSTRUCTIONS } from '../dist/agent/guide.js';
+import { describeSelfWrites } from '../dist/agent/describe.js';
+import { stepsFor } from '../dist/agent/steps.js';
 import { Hubs } from '../dist/mcp/hubs.js';
+import { workMessage } from '../dist/mcp/messages.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 let hub;
@@ -62,7 +65,7 @@ const reportEdits = async (results, agent = client) => textOf(await agent.callTo
 
 async function connect(...more) {
   const next = new Client({ name: 'test-agent', version: '0.0.0' });
-  await next.connect(new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp', ...more, '--root', root], stderr: 'inherit' }));
+  await next.connect(new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp', '--root', root, ...more], stderr: 'inherit' }));
   return next;
 }
 
@@ -214,12 +217,14 @@ test('what the dev server changed in the code itself since the last turn is hand
     root,
     app,
   );
-  const message = workMessage({ edits: [{ id: 'n1', kind: 'note', note: 'Bolder' }], variations: [], lastWordChanged: changed }, 0);
+  const told = (lastWordChanged) =>
+    workMessage({ lastWordChanged, edits: [{ id: 'n1' }], variations: [], steps: stepsFor([], { changed: lastWordChanged.length > 0 }), more: 0 });
+  const message = told(changed);
   const data = JSON.parse(message.slice(message.indexOf('{')));
   assert.deepEqual(data.lastWordChanged, [{ file: 'apps/web/src/Card.tsx', lastWord: 'took version 2 of a note out again, after the person tried it', note: 'Show the cards in another way' }]);
   // What it means is said with the work, above the data; without any, nothing is said of it.
   assert.ok(message.indexOf('"lastWordChanged" lists the files') < message.indexOf(DATA_NOTICE));
-  assert.doesNotMatch(workMessage({ edits: [{ id: 'n1', kind: 'note', note: 'Bolder' }], variations: [] }, 0), /lastWordChanged/);
+  assert.doesNotMatch(told([]), /lastWordChanged/);
 });
 
 test('variations are asked of the agent and shown to the person', async () => {
@@ -561,6 +566,12 @@ test('on the wire: one message a line, whatever else is sent', async () => {
     bridge.stdin.end();
     assert.equal(await ended, 0);
   }
+});
+
+test('lastword status names each running dev server, its agent and the edits it holds', async () => {
+  await page('POST', '/api/edits', edit('counted', 'Old words', 'Counted words'));
+  const { stdout } = await promisify(execFile)(process.execPath, [cli, 'status', '--root', root]);
+  assert.match(stdout, new RegExp(`^apps/web  port ${hub.port}  no agent listening  .*1 pending`));
 });
 
 test('two looks for dev servers at once share one, and open one link to a hub', async () => {

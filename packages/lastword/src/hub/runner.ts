@@ -1,9 +1,10 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { noteOf, wordingsOf } from '../mcp/answers.js';
-import { describeEdit, describeSelfWrites, describeVariation, selfWriteSteps, threadSteps, versionSteps } from '../mcp/describe.js';
-import { runPrompt, wordingsPrompt } from '../mcp/guide.js';
+import { noteOf, wordingsOf } from '../agent/answers.js';
+import { describeEdit, describeSelfWrites, describeVariation } from '../agent/describe.js';
+import { runPrompt, wordingsPrompt } from '../agent/guide.js';
+import { stepsFor } from '../agent/steps.js';
 import { type Edit, type EditResult, type Made, type SelfWrite, type VariationRequest, aboutPage } from '../shared/protocol.js';
 import { clipPicture } from './clips.js';
 import { ownEnvironment } from './environment.js';
@@ -242,7 +243,7 @@ export class Runner {
     const described = edits.map((edit) => describeEdit(edit, this.root, this.root, store.madeFor(edit.id)));
     const changed = describeSelfWrites(lastWord, this.root, this.root);
     const work = JSON.stringify({ ...(changed.length ? { lastWordChanged: changed } : {}), edits: described }, null, 1);
-    const steps = [...selfWriteSteps(changed), ...threadSteps(described), ...versionSteps(described)];
+    const steps = stepsFor(edits, { changed: changed.length > 0 });
     const session = this.session && this.session.turns < MAX_TURNS ? this.session : null;
     let outcome = await this.claude(runPrompt(work, !!session, steps), session?.id);
     const calls = [...outcome.calls];

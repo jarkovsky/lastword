@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startHub } from '../dist/hub/server.js';
-import { DATA_NOTICE } from '../dist/mcp/guide.js';
+import { DATA_NOTICE } from '../dist/agent/guide.js';
 import { FILM, clipOf, folder } from './support.js';
 
 // Claude Code is never started here: a script stands in for it.
