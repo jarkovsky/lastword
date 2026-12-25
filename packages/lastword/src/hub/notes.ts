@@ -1,5 +1,4 @@
-import type { Edit, Look } from '../shared/protocol.js';
-import { inRound } from '../shared/protocol.js';
+import { type Edit, type Look, inRound } from '../shared/protocol.js';
 import { Clips, type Recorded, fewerClips, forgetClips } from './clips.js';
 import { type Edits, asWas, listOf, pinned } from './edits.js';
 import type { Ledger } from './ledger.js';

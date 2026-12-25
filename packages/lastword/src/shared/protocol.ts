@@ -231,7 +231,7 @@ export interface Version {
   /** When the page looked. A picture with the same number from another round has another time. */
   at?: number;
   /**
-   * The dev server keeps what was written for it whole (`hub/restore.ts`), so it can put it in the code for the
+   * The dev server keeps what was written for it whole (`hub/ledger.ts`), so it can put it in the code for the
    * person to try and take it out again by itself. Only a version the hub's own agent built can be.
    */
   kept?: boolean;
