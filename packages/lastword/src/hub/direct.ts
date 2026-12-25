@@ -5,6 +5,7 @@ import type { ProjectIndex } from '../core/project.js';
 import { parseStamp } from '../core/stamp.js';
 import { rewriteText } from '../core/write.js';
 import type { Edit, SourceRange } from '../shared/protocol.js';
+import type { FileChange } from './carry.js';
 import { replaceFile } from './files.js';
 
 /**
@@ -16,8 +17,8 @@ import { replaceFile } from './files.js';
  * what a person reads by how they begin, so a reason keeps its wording.
  */
 
-/** What became of one edit: where it was written, or why it was not. */
-export type Written = { written: true; file: string; line: number } | { written: false; why: string };
+/** What became of one edit: the change made to its file, and on which line, or why there was none. */
+export type Written = { written: true; change: FileChange; line: number } | { written: false; why: string };
 
 /** Files that repeat a page's words without being where the page gets them. */
 export const NOT_THE_SOURCE = /(^|\/)(__tests__|__mocks__|__snapshots__|tests?|e2e|cypress|playwright|fixtures|stories)\/|\.(test|spec|stories|story|cy|e2e)\.[cm]?[jt]sx?$/;
@@ -131,7 +132,7 @@ export function writeDirect(index: ProjectIndex, edit: Edit, placed?: Place): Wr
     }
     replaceFile(real, result.code);
     index.refresh(true);
-    return { written: true, file: source.file, line: source.line };
+    return { written: true, change: { file: source.file, from: code, to: result.code }, line: source.line };
   } catch (error) {
     return skip(`the file could not be changed: ${String(error)}`);
   }

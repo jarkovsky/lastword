@@ -7,7 +7,7 @@ import { startHub } from '../dist/hub/server.js';
 import { TRIAL_GONE_MS } from '../dist/hub/trial.js';
 import { CLIP_FRAMES } from '../dist/shared/protocol.js';
 import { describeEdit, workMessage } from '../dist/mcp/describe.js';
-import { tryWhy } from '../dist/shared/why.js';
+import { agentWhy, tryWhy } from '../dist/shared/why.js';
 import { FILM, clipOf, folder, openStream, talkTo, writeFiles } from './support.js';
 
 // Versions of a note that the hub takes out of the code itself, and puts in again for the person to try, from what
@@ -183,6 +183,26 @@ test('trying a version puts its code in, trying another swaps it, and 0 takes it
   assert.ok(lines.some((line) => line.startsWith('Took version 1 out of the code')));
   // A version that looked as before, or is not there, cannot be tried.
   assert.ok((await tryIt('n1', 7)).error);
+});
+
+test('a text in a file that holds the version being tried waits for the agent, so that the version can still be taken out; one in another file is written', async () => {
+  const text = (id, tag, was, is) => ({ ...note(id), kind: 'text', target: { callers: [], tag }, before: was, after: is, note: undefined, versions: undefined });
+  writeFiles(root, { 'src/Other.tsx': 'export const Other = () => <p>Elsewhere</p>;\n' });
+  plan({ mode: 'apply' });
+  await tryIt('n1', 1);
+  await call('POST', '/api/edits', text('t1', 'h2', 'Plans', 'Prices'));
+  await call('POST', '/api/edits', text('t2', 'p', 'Elsewhere', 'Somewhere else'));
+  await call('POST', '/api/send', { ids: ['t1', 't2'] });
+  const waits = await editOf('t1');
+  assert.deepEqual([waits.status, waits.direct], ['sent', undefined]);
+  assert.match(agentWhy(waits), /a file that holds a version of a note just now/);
+  assert.equal((await editOf('t2')).direct, true);
+  assert.equal((await tryIt('n1', 0)).versions.live, undefined);
+  asOriginal();
+  await settled('t1');
+  assert.equal(workOf(runs().at(-1)).edits[0].id, 't1');
+  await call('POST', '/api/dismiss', { ids: ['t1', 't2'] });
+  rmSync(join(root, 'src/Other.tsx'));
 });
 
 test('keeping the original takes a version being tried out of the code, and the note goes', async () => {

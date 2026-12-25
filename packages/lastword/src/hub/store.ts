@@ -35,7 +35,7 @@ import {
   notOffered,
   versionsToAsk,
 } from '../shared/protocol.js';
-import { ACROSS_TEXTS, NOT_SHOWN, WRITES_NOTHING, handedLine } from '../shared/why.js';
+import { ACROSS_TEXTS, HOLDS_VERSION, NOT_SHOWN, WRITES_NOTHING, handedLine } from '../shared/why.js';
 
 const AGENT_TIMEOUT_MS = 15_000;
 const MAX_FINISHED_EDITS = 200;
@@ -1014,7 +1014,9 @@ export class Store extends EventEmitter {
   private takeBack(edit: Edit): void {
     const place = this.wrote.get(edit.id) ?? 'the code';
     this.index.refresh(true);
-    const back = writeDirect(this.index, { ...edit, before: edit.after, after: edit.before });
+    const reverse = { ...edit, before: edit.after, after: edit.before };
+    const back = this.writeText(reverse, placeFor(this.index, reverse));
+    if (back.written) this.carryPlaces([back.change]);
     this.wrote.delete(edit.id);
     edit.result = back.written
       ? `Last Word wrote this into ${place} by itself, but the page did not change, so that was put back. The page gets this text from somewhere else.`
@@ -1055,6 +1057,16 @@ export class Store extends EventEmitter {
     });
   }
 
+  /** Writes one text where it was placed, unless the file holds a version of a note, which must come out as it went in. */
+  private writeText(edit: Edit, place: Place | { why: string }): Written {
+    if ('why' in place) return { written: false, why: place.why };
+    for (const { id, versions } of this.edits.values()) {
+      const number = versions?.live ?? versions?.waiting;
+      if (number && this.records.version(id, number)?.wrote.files.some((one) => one.file === place.source.file)) return { written: false, why: HOLDS_VERSION };
+    }
+    return writeDirect(this.index, edit, place);
+  }
+
   /**
    * Writes each text into its file, last place in a file first, so the places before it stay where the page said.
    * `stampsFrom` is for an edit that puts another back: see `revert`.
@@ -1065,19 +1077,21 @@ export class Store extends EventEmitter {
     const outside = (): ProjectIndex[] => (around ??= this.packagesAround());
     const placed = edits.map((edit) => {
       const place = placeFor(this.index, edit, outside, stampsFrom);
-      if ('why' in place) return { edit, place: null, file: '', start: -1, why: place.why };
-      return { edit, place, file: place.source.file, start: place.source.start, why: '' };
+      return 'why' in place ? { edit, place, file: '', start: -1 } : { edit, place, file: place.source.file, start: place.source.start };
     });
     placed.sort((a, b) => (a.file === b.file ? b.start - a.start : a.file < b.file ? -1 : 1));
     // Each is written where it was placed: placing it again after the others were written would
     // read the page's stamps against code they no longer describe.
-    for (const { edit, place, why } of placed) {
-      const done = place ? writeDirect(this.index, edit, place) : null;
-      if (!done?.written) {
-        this.handOver(edit, done?.why ?? why);
+    const changes = new Map<string, FileChange>();
+    for (const { edit, place } of placed) {
+      const done = this.writeText(edit, place);
+      if (!done.written) {
+        this.handOver(edit, done.why);
         continue;
       }
-      this.wrote.set(edit.id, `${done.file}, line ${done.line}`);
+      const { file, to } = done.change;
+      changes.set(file, { file, from: (changes.get(file) ?? done.change).from, to });
+      this.wrote.set(edit.id, `${file}, line ${done.line}`);
       edit.status = 'landed';
       edit.confirmedBy = 'source';
       edit.direct = true;
@@ -1087,6 +1101,7 @@ export class Store extends EventEmitter {
       edit.updatedAt = Date.now();
       this.countsAtSend.delete(edit.id);
     }
+    this.carryPlaces([...changes.values()]);
   }
 
   /**

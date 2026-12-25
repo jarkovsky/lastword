@@ -15,6 +15,8 @@ export const WRITES_NOTHING = 'the dev server writes nothing itself';
 export const ACROSS_TEXTS = 'the change spans more than one text';
 /** Written into the code once, the page did not show it: that place was not the one the page reads. */
 export const NOT_SHOWN = 'the page did not show what was written';
+/** The file holds a version of a note that is to be taken out exactly as it was put in. */
+export const HOLDS_VERSION = 'the file holds a version of a note';
 
 /** Said when a reason is not one of those below. */
 const GENERAL = 'Last Word was not sure where these words are written';
@@ -36,6 +38,7 @@ const PLAIN: [RegExp, string][] = [
   [/^the new text would move elements of the page in the code/, 'words of that length would move what stands after them on the same line of the code'],
   [/^(not a plain file|the file is outside the project|the file is not UTF-8|the file does not parse|the file could not be changed)/, 'the file they are in could not be changed safely'],
   [/^only a retyped text is written directly|^the change spans more than one text/, 'the words changed across more than one part of the element'],
+  [/^the file holds a version of a note/, 'these words are in a file that holds a version of a note just now'],
   [/^the dev server writes nothing itself/, 'the dev server is set to write nothing itself'],
   [/^the page did not show what was written/, 'the page did not show the words written into the code'],
 ];
