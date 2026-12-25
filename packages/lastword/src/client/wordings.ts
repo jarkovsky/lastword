@@ -1,11 +1,12 @@
 import type { VariationRequest } from '../shared/protocol.js';
+import { UNREACHABLE } from './api.js';
 import { button, h, solid } from './build.js';
 import { ORIGINAL_TITLE, askLine, drawTab, flipHint, showsOriginal, stepOf, versionTab } from './choices.js';
 import { fillsLine, normalize, randomId, rectOf, textNodesIn } from './dom.js';
 import type { Editor } from './editor.js';
 import { whenReleased } from './held.js';
 import { type Room, measureRoom, roomNow } from './room.js';
-import { type Session, UNREACHABLE } from './session.js';
+import type { Session } from './session.js';
 import { startsClaudeCode } from './status.js';
 
 /** How many versions of a text are asked for at once: from two to eight. */
@@ -30,12 +31,12 @@ export class Wordings {
   reveal(request: VariationRequest): void {
     const { elsewhere, session, stage, toast } = this.editor;
     if (request.page !== session.page) return elsewhere.goTo(request.page, request.id);
-    const node = session.textFor(request);
+    const node = session.finder.textFor(request);
     if (node) {
       node.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       this.open(node, request);
     } else {
-      session.cancelVariations(request.id);
+      session.edits.cancelVariations(request.id);
       toast.show('That text is no longer on this page, so its versions were cleared.');
     }
     stage.render();
@@ -108,7 +109,7 @@ class WordingsCard {
         request: () => this.requestId,
         close: () => {
           this.looking?.();
-          this.session.tryOn(null);
+          this.session.overlay.tryOn(null);
         },
         key: (event) => this.key(event),
       },
@@ -141,8 +142,8 @@ class WordingsCard {
     }
     this.index = Math.min(this.index, versions.length);
     const shown = this.looking ? 0 : this.index;
-    if (!versions.length) this.session.tryOn(null);
-    else if (this.node.isConnected) this.session.tryOn(this.node, shown ? versions[shown - 1] : this.original);
+    if (!versions.length) this.session.overlay.tryOn(null);
+    else if (this.node.isConnected) this.session.overlay.tryOn(this.node, shown ? versions[shown - 1] : this.original);
 
     this.drawTabs(shown);
     this.use.disabled = !this.index;
@@ -215,20 +216,20 @@ class WordingsCard {
   private useIt(): void {
     const chosen = this.versions[this.index - 1];
     if (chosen === undefined) return;
-    if (this.node.isConnected) this.session.applySuggestion(this.node, chosen);
+    if (this.node.isConnected) this.session.typing.replace(this.node, chosen);
     this.done();
   }
 
   /** The versions are done with: they are dropped, and so is their card. */
   private done(): void {
-    if (this.requestId) this.session.cancelVariations(this.requestId);
+    if (this.requestId) this.session.edits.cancelVariations(this.requestId);
     this.wordings.editor.popover.close();
     this.wordings.editor.stage.render();
   }
 
   private ask(): void {
-    if (this.requestId) this.session.cancelVariations(this.requestId);
-    this.session.tryOn(null);
+    if (this.requestId) this.session.edits.cancelVariations(this.requestId);
+    this.session.overlay.tryOn(null);
     this.index = 0;
     this.requestId = randomId();
     // What was asked for is written: the arrow keys and Enter are the card's now.
@@ -237,7 +238,7 @@ class WordingsCard {
     const request: VariationRequest = {
       id: this.requestId,
       page: this.session.page,
-      target: this.session.targetOf(this.parent),
+      target: this.session.finder.targetOf(this.parent),
       text: this.original,
       count: this.count,
       instruction: this.wish.value.trim(),
@@ -247,7 +248,7 @@ class WordingsCard {
       createdAt: Date.now(),
     };
     this.update();
-    void this.session.requestVariations(request).catch(() => this.wordings.editor.toast.show(UNREACHABLE));
+    void this.wordings.editor.api.requestVariations(request).catch(() => this.wordings.editor.toast.show(UNREACHABLE));
   }
 
   private drawAgain(): void {

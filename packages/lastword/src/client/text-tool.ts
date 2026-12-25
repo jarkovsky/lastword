@@ -5,7 +5,7 @@ import { Drawn } from './drawn.js';
 import type { Editor } from './editor.js';
 import { Outline } from './outline.js';
 import type { Pin } from './pins.js';
-import type { ActiveEdit } from './session.js';
+import type { ActiveEdit } from './typing.js';
 import { arriveFrom } from './spots.js';
 import type { Part } from './stage.js';
 import { type Target, isText } from './target.js';
@@ -36,7 +36,7 @@ export class TextTool implements Part {
 
   /** The copy that is being typed into, when an event happens in it. */
   typedIn(event: Event): HTMLElement | null {
-    const copy = this.editor.session.active?.clone;
+    const copy = this.editor.session.typing.active?.clone;
     return copy?.contains(event.target as Node) ? copy : null;
   }
 
@@ -52,18 +52,18 @@ export class TextTool implements Part {
     const { block, node } = target;
     const turn = ++this.turn;
     if (!isText(target)) return stage.render();
-    if (session.busy(block)) {
+    if (session.typing.isBusy(block)) {
       toast.show('The agent is working on this. You can change it again once it has landed.');
       return stage.render();
     }
-    const data = !!node && (await session.isAllData(block));
+    const data = !!node && (await session.sources.isAllData(block));
     if (turn !== this.turn || !block.isConnected) return;
     this.node = node;
     if (data) {
       this.picked = block;
       return stage.render();
     }
-    const { clone } = session.begin(block);
+    const { clone } = session.typing.begin(block);
     clone.focus({ preventScroll: true });
     const hit = at && textAt(at.x, at.y);
     if (hit && clone.contains(hit.node)) document.getSelection()?.collapse(hit.node, hit.offset);
@@ -75,8 +75,8 @@ export class TextTool implements Part {
   /** Goes on to the next or the previous text, in the order of the page. */
   step(by: 1 | -1): void {
     const { session } = this.editor;
-    const current = session.active?.block;
-    session.commit();
+    const current = session.typing.active?.block;
+    session.typing.commit();
     const seen = textNodesIn(document.body).filter((node) => !inUi(node) && !cloneOf(node) && node.parentElement?.getClientRects().length);
     const blocks = [...new Set(seen.flatMap((node) => blockFor(node) ?? []))];
     const index = current ? blocks.indexOf(current) : -1;
@@ -90,7 +90,7 @@ export class TextTool implements Part {
     const { editor, picked } = this;
     if (picked && !picked.isConnected) this.picked = null;
     if (this.node && !this.node.isConnected) this.node = null;
-    const { active } = editor.session;
+    const { active } = editor.session.typing;
     if (active) this.drawRetyping(active);
     else if (this.picked && editor.on) this.drawPicked(this.picked);
     else if (this.drawn.changed('sheet', 'none')) this.sheet.replaceChildren();
@@ -100,12 +100,12 @@ export class TextTool implements Part {
   private drawRetyping({ block, clone, editId }: ActiveEdit): void {
     const { editor, node } = this;
     const { outbox, session, stage, wordings } = editor;
-    const shared = node ? session.shared(node) : 0;
+    const shared = node ? session.finder.shared(node) : 0;
     if (!this.drawn.changed('sheet', clone, node, editId, shared, wordings.count, outbox.live)) return;
     const note = (): void => {
       const selection = document.getSelection();
       const quote = selection && !selection.isCollapsed && clone.contains(selection.anchorNode) ? selection.toString().trim() : '';
-      session.commit();
+      session.typing.commit();
       // A text that was changed before is on the page as its copy, unless it was just put back.
       editor.writeNote(editId && clone.isConnected ? clone : block, undefined, quote || undefined);
       stage.render();
@@ -117,7 +117,7 @@ export class TextTool implements Part {
         stage.render();
       },
       ask: () => {
-        session.commit();
+        session.typing.commit();
         if (node?.isConnected) wordings.open(node);
         stage.render();
       },
@@ -132,7 +132,7 @@ export class TextTool implements Part {
       line('code', 'Open in code editor', () => editor.openCode(node?.isConnected ? node : block), `${ALT}click`, true),
       shared > 0 && h('div', { class: 'info' }, h('strong', null, `Also changes ${shared} other ${shared === 1 ? 'place' : 'places'}`)),
       h('div', { class: 'rule' }),
-      line(icon, done, () => session.commit(), h('kbd', null, '↵'), true),
+      line(icon, done, () => session.typing.commit(), h('kbd', null, '↵'), true),
     );
   }
 
@@ -162,7 +162,7 @@ export class TextTool implements Part {
 
   place(): boolean {
     const { on, popover, session, spots, stage } = this.editor;
-    const about = session.active?.clone ?? popover.subject('wordings') ?? (on ? (this.picked ?? popover.subject('note')) : null);
+    const about = session.typing.active?.clone ?? popover.subject('wordings') ?? (on ? (this.picked ?? popover.subject('note')) : null);
     this.subject = this.outline.around(about);
     // While another card is open for the same text, this one makes way for it.
     const shown = !!about && !!this.subject && !popover.card && this.sheet.hasChildNodes();

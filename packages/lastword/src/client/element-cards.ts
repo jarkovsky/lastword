@@ -44,7 +44,7 @@ export class ElementCards {
   /** Starts on an edit that was not sent yet once more: its text is retyped, or its note reworded. */
   editAgain(edit: Edit): void {
     const { editor } = this;
-    const anchor = editor.session.anchors(edit)[0];
+    const anchor = editor.session.finder.anchors(edit)[0];
     if (!anchor) return;
     editor.popover.close();
     if (edit.kind === 'note') {
@@ -61,7 +61,7 @@ export class ElementCards {
   takeBack(edit: Edit): void {
     if (edit.thread?.length && !edit.undo && edit.note) this.answers.box(edit.id).field.value = edit.note;
     this.editor.outbox.held.add(edit.id);
-    void this.editor.session.recall(edit.id);
+    void this.editor.session.edits.recall(edit.id);
   }
 }
 
@@ -77,7 +77,7 @@ class ElementCard {
   ) {}
 
   private get edits(): Edit[] {
-    return this.ids.flatMap((id) => this.editor.session.edit(id) ?? []);
+    return this.ids.flatMap((id) => this.editor.session.edits.get(id) ?? []);
   }
 
   /** The note on the card whose versions are being made or compared, if there is one. */
@@ -88,7 +88,7 @@ class ElementCard {
   open(): void {
     const { flip, peek, popover, session, trials, versionsCard } = this.editor;
     // A picture that did not come when the card was last open is asked for again.
-    for (const id of this.ids) session.lookAgain(id);
+    for (const id of this.ids) session.looks.askAgain(id);
     if (!this.edits.length) return;
     // The card this one takes the place of goes first, and what it showed with it.
     popover.close();
@@ -119,7 +119,7 @@ class ElementCard {
   private closed(why: Closing): void {
     const { elementCards, flip, peek, session, trials } = this.editor;
     elementCards.revealed.clear();
-    session.tryOn(null);
+    session.overlay.tryOn(null);
     flip.clear();
     peek.showBefore(null);
     trials.closed(this.ids, why);
@@ -161,7 +161,7 @@ class ElementCard {
     const { editor, element } = this;
     const { markers, session, wordings } = editor;
     // A card of versions is kept short, to find room beside what is compared: its way to the code is in its head.
-    const placed = edits.some(comparing) ? undefined : edits.find((edit) => session.placeOf(edit));
+    const placed = edits.some(comparing) ? undefined : edits.find((edit) => session.sources.placeOf(edit));
     const waiting = (): Wording | null | undefined => element && markers.wordingOn(element);
     const compare = (): void => {
       const wording = waiting();

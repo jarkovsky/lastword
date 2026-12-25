@@ -25,12 +25,12 @@ export class Elsewhere implements Part {
   update(): void {
     if (!this.asked) return;
     const { elementCards, popover, session, wordings } = this.editor;
-    const edit = session.edit(this.asked);
+    const edit = session.edits.get(this.asked);
     const request = session.state.variations.find((one) => one.id === this.asked);
-    const here = edit ? session.anchors(edit).length > 0 : !!request && !!session.textFor(request);
+    const here = edit ? session.finder.anchors(edit).length > 0 : !!request && !!session.finder.textFor(request);
     const left = this.until - Date.now();
     // What the person opens meanwhile comes first.
-    const busy = !!popover.card || !!session.active;
+    const busy = !!popover.card || !!session.typing.active;
     window.clearTimeout(this.timer);
     if (!here && !busy && left > 0) {
       this.timer = window.setTimeout(() => this.editor.stage.render(), Math.min(left, LOOK_EVERY_MS));

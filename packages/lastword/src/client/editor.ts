@@ -111,8 +111,8 @@ export class Editor {
     this.api.subscribe(
       (state) => {
         // A hub that is back may have the pictures it could not give while it was away.
-        if (!this.session.online) clips.pictures.again();
-        this.session.setState(state);
+        if (!this.session.edits.online) clips.pictures.again();
+        this.session.receive(state);
       },
       () => this.session.setOffline(),
       this.trials.tab,
@@ -155,7 +155,7 @@ export class Editor {
     if (this.mode === mode) return;
     this.mode = mode;
     thisTab.remember('mode', mode);
-    this.session.commit();
+    this.session.typing.commit();
     this.textTool.drop();
     this.pointing.reset();
     if (this.popover.card?.kind !== 'items') this.popover.close();
@@ -169,8 +169,8 @@ export class Editor {
 
   /** Opens the place in the code that something was written at, in the person's code editor. */
   openCode(target: Text | Element | Edit): void {
-    const place = this.session.placeOf(target);
-    if (place) void this.session.open(place);
+    const place = this.session.sources.placeOf(target);
+    if (place) void this.session.sources.open(place);
     else this.toast.show('The page does not know where this is written.');
   }
 

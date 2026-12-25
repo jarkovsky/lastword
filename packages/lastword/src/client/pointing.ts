@@ -63,7 +63,7 @@ export class Pointing implements Part {
     const root = document.documentElement;
     if (root.getAttribute(MODE_ATTR) === cursor) return;
     if (cursor === null) root.removeAttribute(MODE_ATTR);
-    else if (this.editor.session.settledFor(root)) root.setAttribute(MODE_ATTR, cursor);
+    else if (this.editor.session.hydration.settledFor(root)) root.setAttribute(MODE_ATTR, cursor);
   }
 
   private onMove(event: MouseEvent): void {
@@ -78,7 +78,7 @@ export class Pointing implements Part {
     if (!this.editor.on || !this.at) return;
     const { x, y } = this.at;
     const under = document.elementFromPoint(x, y);
-    const elsewhere = !under || inUi(under) || this.editor.session.active?.clone.contains(under);
+    const elsewhere = !under || inUi(under) || this.editor.session.typing.active?.clone.contains(under);
     this.point(elsewhere ? null : targetAt(x, y));
   }
 
@@ -103,9 +103,9 @@ export class Pointing implements Part {
       this.says = { text: 'Data, not written in your code', locked: true };
       this.showCursor('locked');
     };
-    const known = session.known(node);
+    const known = session.sources.known(node);
     if (known) tell(known.kind);
-    else void session.resolve([node]).then((resolved) => tell(resolved.get(node)?.kind));
+    else void session.sources.resolve([node]).then((resolved) => tell(resolved.get(node)?.kind));
   }
 
   private onDown(event: MouseEvent): void {
@@ -133,7 +133,7 @@ export class Pointing implements Part {
     agentCard.show(null);
     const at = { x: event.clientX, y: event.clientY };
     const target = targetAt(at.x, at.y);
-    session.commit();
+    session.typing.commit();
     textTool.drop();
     if (target && !event.altKey && editor.mode === 'edit') return void textTool.start(target, at);
     if (target && event.altKey) editor.openCode(target.node ?? target.block);
@@ -159,7 +159,7 @@ export class Pointing implements Part {
     const picked = !!block && (block === textTool.picked || block === popover.subject('note'));
     const rect = this.outline.around(picked ? null : block);
     this.outline.el.classList.toggle('locked', !!this.says?.locked);
-    if (!block || !rect || !this.says || session.active) {
+    if (!block || !rect || !this.says || session.typing.active) {
       this.labelPin.show(false);
       return on;
     }

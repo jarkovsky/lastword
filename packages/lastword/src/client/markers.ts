@@ -79,21 +79,21 @@ export class Markers implements Part {
     const now = Date.now();
     let next = Infinity;
     for (const edit of session.pageEdits()) {
-      if (edit.id === session.active?.editId) continue;
+      if (edit.id === session.typing.active?.editId) continue;
       const until = this.markedUntil(edit);
       if (until > now) next = Math.min(next, until);
       const quiet = until <= now && stillChanged(edit, session.state.edits);
       const wanted = until > now || quiet || elementCards.revealed.has(edit.id);
-      for (const node of session.anchors(edit)) {
+      for (const node of session.finder.anchors(edit)) {
         const element = elementOf(node);
         if (element && (wanted || popover.shows(element))) add(element, node, quiet).edits.add(edit);
       }
     }
     for (const request of session.state.variations) {
-      const node = session.textFor(request);
+      const node = session.finder.textFor(request);
       const element = node && elementOf(node);
       // While its card is open, or the text is retyped with a card beside it, that is what shows it.
-      if (!element || popover.card?.request?.() === request.id || session.active?.block.contains(node)) continue;
+      if (!element || popover.card?.request?.() === request.id || session.typing.active?.block.contains(node)) continue;
       add(element, node).wordings.push({ request, node });
     }
     window.clearTimeout(this.fadeTimer);

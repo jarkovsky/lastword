@@ -248,9 +248,9 @@ export function takeLook(element: HTMLElement): Look | null {
   try {
     // The outermost element is written out in full: where the picture is shown, nothing is handed down to it.
     copy = copyElement(element, null, taking);
-  } catch (error) {
-    if (error instanceof TooLarge) return null;
-    throw error;
+  } catch {
+    // Too large, or not to be read: the note is sent without a picture.
+    return null;
   }
   if (!copy) return null;
   // It is shown in a place of its own, so what placed it among its neighbours goes.

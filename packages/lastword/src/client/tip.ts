@@ -16,7 +16,6 @@
  * comes from the page or leaves for it.
  */
 
-import { escapeAttribute } from './dom.js';
 
 export const EXPLAIN_ATTR = 'data-explain';
 /** How long the pointer rests on a button before it is explained. */
@@ -132,7 +131,7 @@ export class Tips {
   private find(name: string): HTMLElement | null {
     const was = this.button;
     if (was?.isConnected && was.getAttribute(EXPLAIN_ATTR) === name && was.getClientRects().length) return was;
-    const selector = `[${EXPLAIN_ATTR}="${escapeAttribute(name)}"]`;
+    const selector = `[${EXPLAIN_ATTR}="${CSS.escape(name)}"]`;
     const pins = [...this.root.host.children].flatMap((child) => (child.shadowRoot ? [child.shadowRoot] : []));
     const first = was?.getRootNode();
     const roots = [this.root, ...pins].sort((one, other) => Number(other === first) - Number(one === first));

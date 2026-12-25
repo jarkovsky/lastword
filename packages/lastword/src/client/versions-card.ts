@@ -12,11 +12,11 @@ export class VersionsCard {
 
   /** The buttons of the card. What they do is looked up at the press: it is not drawn again for every change. */
   actions(edit: Edit & { versions: Versions }, discard: HTMLButtonElement): Child[] {
-    const { session } = this.editor;
+    const { api, session } = this.editor;
     const { id, versions } = edit;
     const grow = h('span', { class: 'grow' });
     if (edit.status === 'sent' || edit.status === 'working') {
-      return [grow, titled(button('Stop', () => void session.stopVersions(id), '', [glyph('stop')]), 'No more are built. What was pictured is kept, and the code is put back')];
+      return [grow, titled(button('Stop', () => void session.edits.ask(api.recall(id), 'Could not stop it.'), '', [glyph('stop')]), 'No more are built. What was pictured is kept, and the code is put back')];
     }
     if (edit.status === 'landed') return this.choice(edit);
     if (!versions.dirty) return [discard, grow, button('Send again', () => void session.retry(id), 'primary')];
@@ -31,7 +31,7 @@ export class VersionsCard {
 
   /** Once the versions are ready: use the one on show, try it first, or keep the original. */
   private choice({ id, versions }: Edit & { versions: Versions }): Child[] {
-    const { flip, session, trials } = this.editor;
+    const { api, flip, session, trials } = this.editor;
     const on = flip.of(id);
     const version = versions.list[on - 1];
     const use = titled(
@@ -41,7 +41,7 @@ export class VersionsCard {
     use.disabled = !on;
     const original = button('Keep the original', () => {
       flip.clear();
-      void session.keepOriginal(id);
+      void session.edits.ask(api.keepOriginal(id), 'Could not keep the original.');
     });
     const start = (): void => {
       const now = flip.of(id);
@@ -57,19 +57,20 @@ export class VersionsCard {
   }
 
   private use(id: string, number: number): void {
-    this.editor.flip.clear();
-    if (number) void this.editor.session.useVersion(id, number);
+    const { api, flip, session } = this.editor;
+    flip.clear();
+    if (number) void session.edits.ask(api.useVersion(id, number), 'Could not send.');
   }
 
   /** Puts a version of a note on show over its element, 0 the original, and marks it on the card. */
   show(id: string, number: number): void {
     const { flip, popover, session, trials } = this.editor;
-    const edit = session.edit(id);
+    const edit = session.edits.get(id);
     if (edit) {
       // Looking at another takes the one that is tried out of the code. So goes the line that says why one could not be tried.
       const leavesTried = trials.tries(edit) && edit.versions?.live !== number;
       if (leavesTried || (flip.of(id) !== number && tryWhy(edit))) void trials.stop(id);
-      session.lookAgain(id, number);
+      session.looks.askAgain(id, number);
       flip.show(edit, number);
     }
     popover.update();

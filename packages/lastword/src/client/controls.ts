@@ -58,7 +58,8 @@ export class Controls {
       fresh,
       pick: (choice, line) => {
         this.focusOn = line;
-        this.editor.session.setAgent(choice);
+        const { api, session } = this.editor;
+        void session.edits.ask(api.setAgent(choice), 'Could not change that.');
       },
       toggle: () => {
         if (this.menuOpen) return this.closeMenu();

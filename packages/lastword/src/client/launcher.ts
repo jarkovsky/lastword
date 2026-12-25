@@ -27,7 +27,7 @@ export class Launcher implements Part {
     const { session, open, clips } = this.editor;
     const { pending, sent, moving, bad, toPick, decide } = tally(session.state);
     const waiting = pending + decide + toPick;
-    const busy = agentStatus(session.state, session.online).state === 'busy' || sent + moving > 0;
+    const busy = agentStatus(session.state, session.edits.online).state === 'busy' || sent + moving > 0;
     const hidden = open || clips.recorder.on;
     if (!this.drawn.changed('button', hidden, waiting, bad, busy)) return;
     this.el.className = `launcher ${hidden ? '' : 'on'} ${bad ? 'bad' : ''}`;

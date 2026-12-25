@@ -30,7 +30,7 @@ export class Trials implements Part {
   get onCard(): boolean {
     const { popover, session } = this.editor;
     return (popover.card?.ids ?? []).some((id) => {
-      const edit = session.edit(id);
+      const edit = session.edits.get(id);
       return !!edit && this.tries(edit);
     });
   }
@@ -53,7 +53,7 @@ export class Trials implements Part {
 
   private async ask(id: string, number: number, failed: string): Promise<void> {
     const { api, session } = this.editor;
-    await session.ask(api.tryVersion(id, number, this.tab, session.page), failed);
+    await session.edits.ask(api.tryVersion(id, number, this.tab, session.page), failed);
   }
 
   /** The card of a note is open on the version being tried. */
@@ -65,7 +65,7 @@ export class Trials implements Part {
   /** The card of these notes closed. The version stays in the code, and its card comes back by itself only when the person did not close it. */
   closed(ids: readonly string[], why: Closing): void {
     for (const id of ids) {
-      const edit = this.editor.session.edit(id);
+      const edit = this.editor.session.edits.get(id);
       if (!edit || !this.tries(edit)) continue;
       if (why === 'replaced' || this.editor.clips.recorder.on) this.opened.delete(id);
       else if (this.card === id) this.keepCard(null);

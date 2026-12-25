@@ -68,128 +68,8 @@ export function cloneOf(node: Node | null): HTMLElement | null {
 export function pagesOwn(record: MutationRecord): boolean {
   if (inUi(record.target) || cloneOf(record.target)) return false;
   if (record.type === 'attributes') return !record.attributeName?.startsWith('data-lw');
-  // The editor's own element being put in place is not a change of the page.
-  return !(record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].every((node) => inUi(node)));
-}
-
-interface Fiber {
-  return: Fiber | null;
-  child: Fiber | null;
-  sibling: Fiber | null;
-  alternate: Fiber | null;
-  stateNode: unknown;
-  memoizedProps: Record<string, unknown> | null;
-  _debugInfo?: { props?: Record<string, unknown> }[] | null;
-}
-
-/** What React keeps on a node under a key of its own, which starts with `prefix`. */
-function reactKey<T>(node: object, prefix: string): T | null {
-  for (const key of Object.keys(node)) {
-    if (key.startsWith(prefix)) return (node as Record<string, T>)[key] ?? null;
-  }
-  return null;
-}
-
-function fiberOf(element: Element): Fiber | null {
-  return reactKey<Fiber>(element, '__reactFiber$');
-}
-
-interface FiberRoot {
-  current?: Fiber;
-}
-
-/**
- * The elements of one React root, each with the fiber that is on the page now, and the root and tree they were read
- * from. They stand until the end of the task they were read in, while the root still points to that tree
- * (`currentFiber`).
- */
-let drawn: { root: FiberRoot; tree: Fiber; fibers: Map<Element, Fiber> } | null = null;
-
-/**
- * The fiber of an element that holds what is on the page now. React keeps two fibers for each element
- * and renders into them by turns: one is on the page, the other holds the render before, and keeps it
- * until the next. An element points to the fiber it was made with, which may be either. The old one has
- * the old props, and leads up to the old render of each element around it: after a hot reload has moved
- * lines, the places in the code that were. The props React keeps on the element do not tell them apart,
- * since both fibers may hold the very same ones. Which is on the page is known from the root, which points
- * to its tree as it is now. From there up, each fiber leads to one with the props on the page: React points
- * a fiber up again whenever it renders into it, and renders into it whenever the props above it change.
- *
- * The tree is read once in a task and kept to the end of it, unless the root points to another tree before
- * then. React puts a render on the page between one task and the next, and changes nothing in the tree on the
- * page until it does: it renders into the other fibers. Looking that up needs no search for the root, which
- * would take longer than the lookup itself for each of the thousands of elements a page asks about in one go.
- * It is not kept for a later task: the root has two fibers too and points to them by turns, so two renders
- * later it points to the very fiber it did, while the elements a render left alone are on the fibers of the
- * render between.
- */
-function currentFiber(element: Element): Fiber | null {
-  const fiber = fiberOf(element);
-  // A fiber that was never rendered into again has no other one.
-  if (!fiber?.alternate) return fiber;
-  if (drawn && drawn.root.current === drawn.tree) {
-    const known = drawn.fibers.get(element);
-    if (known) return known;
-  }
-  let container: Fiber | null = null;
-  for (let node: Node | null = element; node && !container; node = node.parentNode) container = reactKey<Fiber>(node, '__reactContainer$');
-  const root = container?.stateNode as FiberRoot | null | undefined;
-  const current = root?.current;
-  if (!root || !current) return fiber;
-  if (drawn?.root !== root || drawn.tree !== current) {
-    const fibers = new Map<Element, Fiber>();
-    const stack = [current];
-    for (let next = stack.pop(); next; next = stack.pop()) {
-      if (next.stateNode instanceof Element) fibers.set(next.stateNode, next);
-      for (let child = next.child; child; child = child.sibling) stack.push(child);
-    }
-    if (!drawn) queueMicrotask(() => (drawn = null));
-    drawn = { root, tree: current, fibers };
-  }
-  return drawn.fibers.get(element) ?? fiber;
-}
-
-/** Whether React has taken charge of an element. Before that, changing its text breaks hydration. */
-export function hasFiber(element: Element): boolean {
-  return fiberOf(element) !== null;
-}
-
-/**
- * The stamps of everything that rendered an element, nearest first: the element
- * itself, then the components and elements around it. React knows the component
- * call sites; without React the DOM ancestors are the best available.
- */
-export function chainOf(element: Element): string[] {
-  const chain: string[] = [];
-  const push = (value: unknown): void => {
-    if (typeof value === 'string' && value && !chain.includes(value)) chain.push(value);
-  };
-  let fiber = currentFiber(element);
-  if (fiber) {
-    for (let depth = 0; fiber && depth < 80; depth++, fiber = fiber.return) {
-      push(fiber.memoizedProps?.[STAMP_ATTR]);
-      // Server components have no fiber of their own; React keeps their props here in dev.
-      const info = fiber._debugInfo;
-      if (Array.isArray(info)) {
-        for (let i = info.length - 1; i >= 0; i--) push(info[i]?.props?.[STAMP_ATTR]);
-      }
-    }
-  }
-  if (!chain.length) {
-    for (let current: Element | null = element; current; current = current.parentElement) {
-      push(current.getAttribute(STAMP_ATTR));
-    }
-  }
-  return chain;
-}
-
-export function sameChain(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((value, index) => value === b[index]);
-}
-
-/** The file part of a stamp such as `src/App.tsx:12:5`. */
-export function stampFile(stamp: string): string {
-  return stamp.replace(/:\d+:\d+$/, '');
+  // Nor is the editor putting its own element, or a copy, in its place.
+  return !(record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].every((node) => inUi(node) || cloneOf(node)));
 }
 
 /** Text nodes with visible words, in document order. */
@@ -260,58 +140,6 @@ export function textAt(x: number, y: number): { node: Text; offset: number } | n
     (rect) => x >= rect.left - 2 && x <= rect.right + 2 && y >= rect.top - 2 && y <= rect.bottom + 2,
   );
   return inside ? { node: node as Text, offset } : null;
-}
-
-const HEADINGS = 'h1,h2,h3,h4,h5,h6';
-/** What HTML counts as a section: the headings in one head what is in it, and nothing outside it. */
-const SECTIONS = 'section,article,aside,nav';
-/** A heading's rank: 1 for `h1`, which outranks every other. */
-const levelOf = (heading: Element): number => Number(heading.localName[1]);
-/**
- * The headings of the page inside an element, in order, but for those of a section inside it, which head that
- * section alone. No copy of the page's, and none of the editor's own.
- */
-const headingsIn = (element: Element): Element[] =>
-  [...element.querySelectorAll(HEADINGS)].filter((heading) => {
-    const section = heading.parentElement?.closest(SECTIONS);
-    return !cloneOf(heading) && !inUi(heading) && (!section || section === element || !element.contains(section));
-  });
-
-/** An element's own heading: the first heading in it, when it outranks every other in it. A list of cards with a title each has none. */
-function ownHeading(element: Element): Element | null {
-  const [first, ...rest] = headingsIn(element);
-  return first && rest.every((other) => levelOf(other) > levelOf(first)) ? first : null;
-}
-
-/**
- * The heading near an element, which helps a reader place it. It is the element's own heading, such as a
- * section's; or else the nearest heading before it, within its section, that outranks every heading inside it: a
- * list of cards with an h3 each is placed by the h2 of its section, not by the h3 of a card before it. A heading in
- * another section heads that section alone, and a section whose own heading comes after the element still heads
- * it. `read` gives a heading's words.
- */
-export function contextFor(element: Element, read: (heading: Element) => string): string {
-  const words = (heading: Element): string => normalize(read(heading)).slice(0, 120);
-  const own = ownHeading(element);
-  if (own) return words(own);
-  const inside = [...(element.matches(HEADINGS) ? [element] : []), ...headingsIn(element)];
-  const limit = Math.min(7, ...inside.map(levelOf));
-  const fits = (heading: Element | null): heading is Element => !!heading && levelOf(heading) < limit;
-  for (let current: Element | null = element; current && current !== document.body; current = current.parentElement) {
-    // Every heading before the element in this section was looked at: the section's own may come after it.
-    if (current !== element && current.matches(SECTIONS)) {
-      const heading = ownHeading(current);
-      if (fits(heading)) return words(heading);
-    }
-    for (let sibling = current.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
-      if (sibling.matches(SECTIONS)) continue;
-      const candidates = headingsIn(sibling);
-      if (sibling.matches(HEADINGS) && !cloneOf(sibling) && !inUi(sibling)) candidates.push(sibling);
-      const heading = candidates.reverse().find(fits);
-      if (heading) return words(heading);
-    }
-  }
-  return '';
 }
 
 type RunItem = Text | HTMLElement;
@@ -422,17 +250,6 @@ export function cleanHtml(element: Element): string {
 /** Markup with the source stamps and data marks taken out, for telling whether a block really changed. */
 export function withoutStamps(html: string): string {
   return html.replace(new RegExp(` ${STAMP_ATTR}="[^"]*"`, 'g'), '').replace(new RegExp(`</?${DATA_TAG}>`, 'g'), '');
-}
-
-export function escapeAttribute(value: string): string {
-  return value.replace(/["\\]/g, '\\$&');
-}
-
-/** Every element on the page that carries a given stamp, leaving out the editor's own copies. */
-export function elementsWithStamp(stamp: string): HTMLElement[] {
-  return [...document.querySelectorAll<HTMLElement>(`[${STAMP_ATTR}="${escapeAttribute(stamp)}"]`)].filter(
-    (element) => !cloneOf(element),
-  );
 }
 
 export function randomId(): string {

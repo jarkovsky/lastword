@@ -18,7 +18,7 @@ export class ChangesList {
     const { session } = this.editor;
     const { agent, variations } = session.state;
     const { page } = session;
-    const places = new Map(edits.map((edit) => [edit.id, edit.page === page ? session.places(edit) : 1]));
+    const places = new Map(edits.map((edit) => [edit.id, edit.page === page ? session.finder.places(edit) : 1]));
     const rows = edits.map((edit) => [edit.id, edit.status, edit.updatedAt, places.get(edit.id)]);
     const wordings = variations.map((request) => [request.id, request.status, request.options.length]);
     if (!this.drawn.changed('list', rows, wordings, page, agent.waiting, agent.connected, agent.own, clears)) return;

@@ -43,7 +43,7 @@ export class Flip {
   /** The room of the element and every picture of it, so that a card kept clear of it stays put whichever is on show. */
   room(edit: Edit, box: DOMRect): DOMRect {
     const { session } = this.editor;
-    const looks = [session.lookOf(edit), ...pictured(edit).map((number) => session.versionLook(edit, number))].filter((look) => !!look);
+    const looks = [session.looks.of(edit), ...pictured(edit).map((number) => session.looks.ofVersion(edit, number))].filter((look) => !!look);
     // Each is laid on the element's top left corner, at its own size.
     return new DOMRect(box.left, box.top, Math.max(box.width, ...looks.map((look) => look.width)), Math.max(box.height, ...looks.map((look) => look.height)));
   }
@@ -60,7 +60,7 @@ export class Flip {
   update(): void {
     if (!this.on) return;
     const { id, number } = this.on;
-    const edit = this.editor.session.edit(id);
+    const edit = this.editor.session.edits.get(id);
     if (!edit || !inRound(edit) || (number && !pictured(edit).includes(number))) return this.clear();
     this.draw(edit);
   }
@@ -70,7 +70,7 @@ export class Flip {
     const number = this.seen(edit.id);
     const live = edit.versions?.live;
     // The version in the code is the element itself, to try.
-    if (number) return void peek.showBefore(number === live ? null : session.version(edit, number), true);
-    peek.showBefore(edit.status !== 'landed' || live ? session.original(edit) : null, true);
+    if (number) return void peek.showBefore(number === live ? null : session.looks.version(edit, number), true);
+    peek.showBefore(edit.status !== 'landed' || live ? session.looks.original(edit) : null, true);
   }
 }

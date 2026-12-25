@@ -6,7 +6,7 @@ import type { Editor } from './editor.js';
 import { whenReleased } from './held.js';
 import { groundOf, lookElement } from './look.js';
 import type { Pin } from './pins.js';
-import type { Before } from './session.js';
+import type { Before } from './looks.js';
 import type { Part } from './stage.js';
 
 /** The edge of a picture of a version: where it ends, over what is around the element. */

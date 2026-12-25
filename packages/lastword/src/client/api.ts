@@ -5,6 +5,9 @@ const editPath = (id: string): string => `/api/edits/${encodeURIComponent(id)}`;
 const FIRST_RETRY_MS = 500;
 const LAST_RETRY_MS = 3000;
 
+/** What a person is told when a request to the hub got no answer. */
+export const UNREACHABLE = 'Could not reach the dev server.';
+
 /** The page's connection to the hub. */
 export class HubClient {
   constructor(private readonly config: ClientConfig) {}

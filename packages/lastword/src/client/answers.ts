@@ -22,7 +22,7 @@ export class Answers {
   /** Lets go of the boxes of notes that are gone. */
   tidy(): void {
     for (const [id, box] of this.boxes) {
-      if (this.editor.session.edit(id)) continue;
+      if (this.editor.session.edits.get(id)) continue;
       box.clip.clear();
       this.boxes.delete(id);
     }
@@ -60,7 +60,7 @@ class AnswerBox {
   private send(): void {
     const { session, stage } = this.editor;
     const text = this.field.value.trim();
-    const edit = session.edit(this.id);
+    const edit = session.edits.get(this.id);
     if (!edit || !answered(edit) || this.clip.waitsForWords(text) || !text) return;
     this.field.value = '';
     this.fit();
@@ -72,7 +72,7 @@ class AnswerBox {
   /** After a recording for the answer, the card of its note opens again. */
   private comeBack(): void {
     const { elementCards, session, toast } = this.editor;
-    const edit = session.edit(this.id);
+    const edit = session.edits.get(this.id);
     // Going to another page would load it, and what was recorded is kept in this one only.
     if (edit?.page === session.page) elementCards.reveal(edit);
     else if (edit) toast.show(`What you recorded waits in the answer to the note on ${edit.page}.`);
@@ -81,8 +81,8 @@ class AnswerBox {
   /** The element the note is about, whose movement goes with the clip. */
   private element(): Element | null {
     const { session } = this.editor;
-    const edit = session.edit(this.id);
-    const anchor = edit && session.anchors(edit)[0];
+    const edit = session.edits.get(this.id);
+    const anchor = edit && session.finder.anchors(edit)[0];
     return anchor instanceof Element ? anchor : null;
   }
 }

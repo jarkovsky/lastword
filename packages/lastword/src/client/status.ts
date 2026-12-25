@@ -2,7 +2,11 @@ import { type Edit, type HubState, aboutPage, inRound } from '../shared/protocol
 import { type Child, h } from './build.js';
 import { normalize } from './dom.js';
 
-/** How an edit stands, as the editor says it, and the questions the interface asks of an edit wherever it draws one. */
+/** Whether an agent has an edit in hand: what it touches cannot be retyped until the agent is done. */
+export const inHand = (edit: Edit): boolean => edit.status === 'working' || edit.status === 'applied';
+
+/** Whether an edit did not work out. Retyping its text starts it over. */
+export const gaveUp = (edit: Edit): boolean => edit.status === 'failed' || edit.status === 'mismatch';
 
 /** A note whose versions are being made or compared on its card. */
 export const comparing = (edit: Edit): boolean => inRound(edit) && edit.status !== 'pending';

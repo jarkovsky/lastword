@@ -2,10 +2,10 @@ import { type Edit, type Versions, inRound } from '../shared/protocol.js';
 import { agentWhy, plainBack, tryWhy } from '../shared/why.js';
 import { type Child, button, glyph, h, solid, titled } from './build.js';
 import { type Piece, wordDiff } from './diff.js';
-import { normalize } from './dom.js';
+import { normalize, randomId } from './dom.js';
 import type { Editor } from './editor.js';
-import { type Before, inHand } from './session.js';
-import { answered, comparing, pictured, shorten, statusLine } from './status.js';
+import type { Before } from './looks.js';
+import { answered, comparing, inHand, pictured, shorten, statusLine } from './status.js';
 import { versionsPart } from './versions.js';
 
 /**
@@ -26,7 +26,7 @@ export class Entry {
   ) {
     this.failed = edit.status === 'failed' || edit.status === 'mismatch';
     this.round = inRound(edit) ? edit : null;
-    this.was = this.judged && !this.round ? editor.session.before(edit) : null;
+    this.was = this.judged && !this.round ? editor.session.looks.before(edit) : null;
   }
 
   draw(): HTMLElement {
@@ -56,7 +56,7 @@ export class Entry {
     const { edit, editor } = this;
     const { session } = editor;
     // A card of versions is kept short: its way to the code is in its head, not under it.
-    const code = comparing(edit) && session.placeOf(edit) ? titled(button('', () => editor.openCode(edit), 'quiet', [glyph('code')]), 'Open in editor') : null;
+    const code = comparing(edit) && session.sources.placeOf(edit) ? titled(button('', () => editor.openCode(edit), 'quiet', [glyph('code')]), 'Open in editor') : null;
     code?.setAttribute('aria-label', 'Open in editor');
     return h(
       'div',
@@ -108,7 +108,7 @@ export class Entry {
     const { flip, peek, session, versionsCard } = this.editor;
     // Made ready now, so that flipping to one shows it at once.
     for (const number of pictured(round)) {
-      const look = session.versionLook(round, number);
+      const look = session.looks.ofVersion(round, number);
       if (look) peek.ready(look);
     }
     return versionsPart(round, flip.seen(round.id), {
@@ -124,7 +124,7 @@ export class Entry {
   private remark(): void {
     const { edit, remarks, round } = this;
     if (round) this.remarkOnVersions(round);
-    const places = this.editor.session.places(edit);
+    const places = this.editor.session.finder.places(edit);
     if (places > 1) remarks.push(h('span', { class: 'warn' }, `Changes ${places} places on this page. They share one source.`));
     const why = agentWhy(edit);
     if (why) remarks.push(h('span', { class: 'why' }, why));
@@ -164,19 +164,19 @@ export class Entry {
   private holdToSee(): HTMLButtonElement | null {
     const { edit, failed } = this;
     const { peek, session } = this.editor;
-    const now = (): Edit | undefined => session.edit(edit.id);
+    const now = (): Edit | undefined => session.edits.get(edit.id);
     if (edit.kind === 'text') {
-      if (failed || !session.canPeek(edit)) return null;
+      if (failed || !session.overlay.showingNew(edit).length) return null;
       return peek.holdToSee(() => {
         const text = now();
-        return text && session.showWas(text) ? () => session.showWas(null) : null;
+        return text && session.overlay.showWas(text) ? () => session.overlay.tryOn(null) : null;
       });
     }
     if (this.was?.state !== 'changed' || this.isBack) return null;
     peek.ready(this.was.look);
     return peek.holdToSee(() => {
       const note = now();
-      const picture = note && session.pictureOf(note);
+      const picture = note && session.looks.finished(note);
       return picture && peek.showBefore(picture) ? () => peek.showBefore(null) : null;
     });
   }
@@ -207,7 +207,7 @@ export class Entry {
     if (edit.status === 'sent' || edit.status === 'working') return [button('Take back', () => editor.elementCards.takeBack(edit))];
     if (this.judged) return this.judge(grow);
     const again = (label: string): HTMLButtonElement => button(label, () => void session.retry(id), 'primary');
-    const revert = (label: string): HTMLButtonElement => button(label, () => void session.revert(id), '', [glyph('undo')]);
+    const revert = (label: string): HTMLButtonElement => button(label, () => void session.edits.ask(editor.api.revert(id, randomId()), 'Could not revert.'), '', [glyph('undo')]);
     if (edit.status === 'landed') {
       const clear = titled(button('Clear', () => session.dismiss([id])), 'Take it off the list. The code keeps the change');
       return [grow, clear, edit.kind !== 'note' && titled(revert('Revert'), 'Put the earlier text back in the code')];
@@ -226,7 +226,7 @@ export class Entry {
     if (this.isBack) {
       return [reload, grow, titled(button('Clear', () => session.dismiss([id])), 'Take the note off the page')];
     }
-    const reject = titled(button('Reject', () => void session.reject(id), 'danger', [glyph('undo')]), 'Put the code back as it was before this note');
+    const reject = titled(button('Reject', () => void session.edits.reject(id), 'danger', [glyph('undo')]), 'Put the code back as it was before this note');
     const resolve = titled(
       button('Resolve', () => session.dismiss([id]), failed ? '' : 'primary'),
       edit.undo ? 'Leave the code as it is now. The note is done and goes' : 'Keep the change. The note is done and goes',

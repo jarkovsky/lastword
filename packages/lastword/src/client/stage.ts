@@ -57,7 +57,7 @@ export class Stage {
   constructor(session: Session, explain: (name: string) => Node | null) {
     this.tips = new Tips(this.root, explain);
     // An element the editor made is its own to name. One of the page's is, once React has it.
-    const mayName = (element: Element): boolean => !!cloneOf(element) || session.settledFor(element);
+    const mayName = (element: Element): boolean => !!cloneOf(element) || session.hydration.settledFor(element);
     this.pins = new Pins(this.host, css, mayName, (root) => this.tips.watch(root));
     this.pins.style(this.root);
     document.head.append(h('style', { [STYLE_ATTR]: true }, pageCss));

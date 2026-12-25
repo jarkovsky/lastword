@@ -22,7 +22,7 @@ export class CardHead {
 
   update(changes: Tally, clears: boolean): void {
     const { session, agentCard } = this.editor;
-    const status = agentStatus(session.state, session.online);
+    const status = agentStatus(session.state, session.edits.online);
     const running = !!session.state.agent.own?.running;
     const parts = partsOf(changes);
     const tone = toneOf(changes);
@@ -32,7 +32,7 @@ export class CardHead {
 
   private draw(parts: Says[], tone: string, clears: boolean, status: AgentStatus, running: boolean): void {
     const { editor } = this;
-    const { agentCard, session } = editor;
+    const { agentCard, api, session } = editor;
     const summary = parts.map((part) => part.text).join(' · ') || 'No changes yet';
     const count = h('span', { class: 'count' }, summary);
     const words = h('span', { class: 'text' });
@@ -58,7 +58,7 @@ export class CardHead {
         // Asked at the press, not when the button was drawn: the list may have changed under the same count.
         clears && button('Clear', () => session.dismiss(changesOf(session.state).filter(isDone).map((edit) => edit.id)), 'quiet clear'),
         h('span', { class: 'grow' }),
-        running && h('button', { class: 'btn quiet', type: 'button', title: 'Stop', 'aria-label': 'Stop', onclick: () => session.stopAgent() }, glyph('stop'), stop),
+        running && h('button', { class: 'btn quiet', type: 'button', title: 'Stop', 'aria-label': 'Stop', onclick: () => void session.edits.ask(api.stopAgent(), 'Could not stop the agent.') }, glyph('stop'), stop),
         h(
           'button',
           {

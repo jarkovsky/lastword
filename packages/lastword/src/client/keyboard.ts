@@ -2,7 +2,7 @@ import { isMac } from './build.js';
 import { cloneOf, inUi } from './dom.js';
 import type { Editor } from './editor.js';
 import { wrapsTo } from './ring.js';
-import type { ActiveEdit } from './session.js';
+import type { ActiveEdit } from './typing.js';
 import { beforeComposing, cutFrom, keepUnseen, oneLine, selectAllOf, typeInto } from './unseen.js';
 
 /** Keys that would lay out a text, which only its words are typed into: bold, italics, underlining and a link. */
@@ -41,7 +41,7 @@ export class Keyboard {
     } else if (this.usesModeKey(event)) take(event);
     else if (inUi(event.target as Node)) return;
     else if (this.usesKey(event)) take(event);
-    else if (session.active) this.onTyped(event, session.active);
+    else if (session.typing.active) this.onTyped(event, session.typing.active);
   }
 
   /** The keys that switch a mode, and the one that shows and hides the editor. Returns whether it was one of them. */
@@ -71,7 +71,7 @@ export class Keyboard {
   private usesKey(event: KeyboardEvent): boolean {
     const { on, open, outbox, popover, session } = this.editor;
     if (event.key === 'Escape') return this.stepBack();
-    if (session.active || (takesTyping(event.target) && !cloneOf(event.target))) return false;
+    if (session.typing.active || (takesTyping(event.target) && !cloneOf(event.target))) return false;
     if (popover.card?.key?.(event)) return true;
     // The key on the send button works while that button is there, whatever the mode.
     if (event.key !== 'Enter' || !mod(event) || !(on || (open && outbox.waiting.length))) return false;
@@ -85,7 +85,7 @@ export class Keyboard {
     const { agentCard, popover, session, stage, textTool } = editor;
     if (agentCard.controls.menuOpen) agentCard.controls.menuOpen = false;
     else if (popover.card) popover.close('dismissed');
-    else if (session.active) session.cancel();
+    else if (session.typing.active) session.typing.cancel();
     else if (textTool.picked) textTool.drop();
     else if (agentCard.panel) agentCard.show(null);
     else if (editor.on) editor.setMode('off');
@@ -102,7 +102,7 @@ export class Keyboard {
       event.preventDefault();
       // Text is retyped, not laid out: there are no line breaks to add.
       if (event.shiftKey) return;
-      session.commit();
+      session.typing.commit();
       if (mod(event)) void outbox.send();
     } else if (event.key === 'Tab') {
       event.preventDefault();
@@ -120,7 +120,7 @@ export class Keyboard {
   }
 
   private afterKey(event: KeyboardEvent): void {
-    if (!this.editor.session.active || inUi(event.target as Node)) return;
+    if (!this.editor.session.typing.active || inUi(event.target as Node)) return;
     event.stopPropagation();
     // Some browsers press a button when Space is let go, whatever became of the key going down.
     if (event.key === ' ' && pressedBySpace()) event.preventDefault();
@@ -163,7 +163,7 @@ export class Keyboard {
       const focused = stage.root.activeElement;
       if (focused instanceof HTMLElement && agentCard.el.contains(focused)) focused.blur();
     }
-    session.active?.clone.focus({ preventScroll: true });
+    session.typing.active?.clone.focus({ preventScroll: true });
     stage.render();
   }
 }

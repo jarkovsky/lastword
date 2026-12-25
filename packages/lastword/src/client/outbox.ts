@@ -24,7 +24,7 @@ export class Outbox implements Part {
 
   async send(only?: string[]): Promise<void> {
     const { session, agentCard, stage } = this.editor;
-    if (!session.active && !session.state.edits.some((edit) => edit.status === 'pending')) return;
+    if (!session.typing.active && !session.state.edits.some((edit) => edit.status === 'pending')) return;
     const handed = await session.send(only);
     if (!only) this.held.clear();
     const { agent } = session.state;
@@ -47,7 +47,7 @@ export class Outbox implements Part {
       this.timer = 0;
       const kind = this.editor.popover.card?.kind;
       // Not in the middle of typing: what ends that asks again.
-      if (!this.live || this.editor.session.active || kind === 'note' || kind === 'wordings') return;
+      if (!this.live || this.editor.session.typing.active || kind === 'note' || kind === 'wordings') return;
       const ids = this.toSendNow;
       if (ids.length) void this.send(ids);
     }, LIVE_AFTER_MS);
