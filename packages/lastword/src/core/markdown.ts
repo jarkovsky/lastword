@@ -22,7 +22,7 @@ interface Char {
 /** The files read as Markdown rather than as code. */
 export const MARKDOWN_FILE = /\.(mdx?|markdown)$/;
 
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', '#39': "'" };
 const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const PREFIX = /^(\s*(?:>\s?)*)(\s*(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d{1,9}[.)]\s+))?/;
@@ -262,5 +262,5 @@ export function foldTypography(text: string): string {
     .replace(/[“”„″]/g, '"')
     .replace(/…/g, '...')
     .replace(/[–—]|-{2,3}/g, '-')
-    .replace(/ /g, ' ');
+    .replace(/\u00a0/g, ' ');
 }
