@@ -71,3 +71,120 @@ test('a note being written outlasts its element, when new code puts another in i
     await tidy(page);
   }
 });
+
+test('a page that is to be loaded again waits until nothing that is being written would be lost', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply' });
+  // The stand-in changes the first place that holds the words, which is not the one retyped: this page never shows it.
+  write(
+    '      <section className="activity" id="activity">',
+    '      <ol className="steps">\n        {steps.map((step) => (\n          <li key={step.id}>{step.label}</li>\n        ))}\n      </ol>\n      <ul className="tips">\n        {tips.map((tip) => (\n          <li key={tip.label}>{tip.label}</li>\n        ))}\n      </ul>\n\n      <section className="activity" id="activity">',
+  );
+  write("import { features } from './data';\n", "import { features } from './data';\n\nconst steps = [{ id: 1, label: 'Get paid on time' }];\nlet tips = [{ label: 'Get paid on time' }];\n");
+  const page = await open();
+  try {
+    // The server, asked again, sends a page that does.
+    let asked = 0;
+    await page.route(
+      (url) => url.pathname === '/',
+      (route) => {
+        if (route.request().resourceType() !== 'fetch') return route.fallback();
+        asked++;
+        return route.fulfill({ contentType: 'text/html', body: '<ul><li>Get paid sooner</li><li>Get paid sooner</li></ul>' });
+      },
+    );
+    const loadedAgain = () => page.evaluate(() => !window.__same).catch(() => true);
+    await page.evaluate(() => (window.__same = true));
+    await retype(page, page.locator('ul.tips li'), 'Get paid sooner');
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await beginNote(page, page.locator('header.hero h1'), 'Not finished yet');
+    await until(() => asked, 'the page to ask what the server sends now');
+    await page.waitForTimeout(1500);
+    assert.equal(await loadedAgain(), false);
+    assert.equal(await noteField(page).inputValue(), 'Not finished yet');
+
+    // A message that is being written holds it as well.
+    const message = ui(page, 'textarea[aria-label="Message for the agent"]');
+    await click(page, message);
+    await page.keyboard.type('And this');
+    await until(async () => (await notes()).includes('Not finished yet'), 'the note to be kept').catch(() => undefined);
+    await page.waitForTimeout(2000);
+    assert.equal(await loadedAgain(), false);
+    await message.fill('');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await until(loadedAgain, 'the page to be loaded again once nothing is being written');
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await tidy(page);
+  }
+});
+
+test('a click that is followed by Escape before the dev server answers starts nothing', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    let answer;
+    const held = new Promise((resolve) => (answer = resolve));
+    let asked = 0;
+    await page.route('**/api/resolve', async (route) => {
+      asked++;
+      await held;
+      return route.fallback();
+    });
+    await click(page, heading(page));
+    await until(() => asked, 'the page to ask where the text comes from');
+    await page.keyboard.press('Escape');
+    await ui(page, '.rail .tool.on[data-mode="off"]').waitFor();
+    answer();
+    await page.waitForTimeout(1000);
+    assert.equal(await typed(page).count(), 0);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await tidy(page);
+  }
+});
+
+test('while a change that was asked for is waited for, the editor looks for it at one steady pace', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open('', 'off');
+  const save = (id, after) => {
+    const now = Date.now();
+    const edit = { id, kind: 'text', page: '/', target: { parent: 'src/Gone.tsx:1:1', callers: [], tag: 'h6' }, before: 'Not on this page', after, reach: 0, status: 'pending', createdAt: now, updatedAt: now };
+    return api('/api/edits', { method: 'POST', body: JSON.stringify(edit) });
+  };
+  try {
+    await save('asked-for', 'Nor is this');
+    await page.addInitScript(() => {
+      sessionStorage.setItem('lastword:asked', 'asked-for');
+      window.__waits = 0;
+      const real = window.setTimeout;
+      window.setTimeout = (run, ms, ...rest) => {
+        if (ms > 400 && ms <= 500) window.__waits++;
+        return real(run, ms, ...rest);
+      };
+    });
+    await page.reload();
+    await ui(page, '.rail').waitFor();
+    for (let round = 0; round < 8; round++) await save('asked-for', `Nor is this, the ${round}th time`);
+    await until(async () => (await count(page)) === '1 to send', 'the page to have it');
+    await page.evaluate(() => (window.__waits = 0));
+    await page.waitForTimeout(2000);
+    const waits = await page.evaluate(() => window.__waits);
+    assert.ok(waits > 0 && waits <= 8, `it waited ${waits} times in two seconds`);
+  } finally {
+    await tidy(page);
+  }
+});
+
+test('the button of a hidden editor is back at once when the page takes it out, as hydration may', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open('', 'off', { hidden: true });
+  try {
+    await page.waitForTimeout(500);
+    await page.evaluate(() => {
+      document.querySelector('last-word-root').remove();
+      document.querySelector('main').append(document.createElement('div'));
+    });
+    await until(() => ui(page, '.launcher').isVisible(), 'the button to be back', 3000);
+  } finally {
+    await tidy(page);
+  }
+});

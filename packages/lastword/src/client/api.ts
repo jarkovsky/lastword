@@ -164,8 +164,8 @@ export class HubClient {
 
   /**
    * Calls `onState` now and on every change of the hub's state; `onDown` fires while the hub cannot be reached.
-   * `tab` names the tab the page is in, which a reload keeps, and `page` its path: the hub knows from them when
-   * the page that tries a version is gone.
+   * `tab` names the tab the page is in, which a reload keeps, and `page` gives its path, which an app may change
+   * without a load: the hub knows from them when the page that tries a version is gone.
    *
    * A browser cannot give an event stream a header, and the token never goes into an address, so the stream is
    * opened with a ticket, which serves once. The browser would open a stream that dropped again by itself, at the
@@ -173,7 +173,7 @@ export class HubClient {
    * a little later each time the hub is still away. Only one stream is open at a time, and only one ticket is asked
    * for at a time.
    */
-  subscribe(onState: (state: HubState) => void, onDown: () => void, tab = '', page = ''): () => void {
+  subscribe(onState: (state: HubState) => void, onDown: () => void, tab: string, page: () => string): () => void {
     let source: EventSource | null = null;
     let timer = 0;
     let stopped = false;
@@ -191,7 +191,7 @@ export class HubClient {
       // Turned away, the page stays as it is when the hub cannot be reached: asking again would be turned away again.
       if (ticket === null) return onDown();
       if (ticket === undefined) return again();
-      const query = `ticket=${encodeURIComponent(ticket)}&tab=${encodeURIComponent(tab)}&page=${encodeURIComponent(page)}`;
+      const query = `ticket=${encodeURIComponent(ticket)}&tab=${encodeURIComponent(tab)}&page=${encodeURIComponent(page())}`;
       const opened = new EventSource(`${this.config.hub}/api/events?${query}`);
       source = opened;
       opened.onmessage = (event) => {

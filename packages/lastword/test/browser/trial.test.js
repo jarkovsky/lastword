@@ -492,6 +492,34 @@ test('a version being tried stays in the code while a clip is recorded, its card
   }
 });
 
+test('a version being tried stays in the code when the page, which went elsewhere in the app before, loses its connection for a moment', { skip, timeout: TIMEOUT }, async () => {
+  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
+  const page = await open('', 'off');
+  try {
+    await page.addInitScript(() => {
+      window.EventSource = class extends window.EventSource {
+        constructor(...given) {
+          super(...given);
+          window.__stream = this;
+        }
+      };
+    });
+    await page.reload();
+    await ui(page, '.rail').waitFor();
+    await page.evaluate(() => history.pushState({}, '', '/elsewhere'));
+    await ready(page, 2);
+    await tryIt(page, 1);
+    const stream = await page.evaluateHandle(() => window.__stream);
+    await stream.evaluate((one) => one.dispatchEvent(new Event('error')));
+    await until(() => page.evaluate((one) => window.__stream !== one && window.__stream.readyState === 1, stream), 'the page to be connected again');
+    await page.waitForTimeout(1000);
+    assert.ok(holds[1](read(source)));
+    assert.equal((await note()).versions.live, 1);
+  } finally {
+    await tidy(page);
+  }
+});
+
 test('two tabs that try versions of one note: the one that pressed last has its version in the code, and the other says so in words and leaves it in', { skip, timeout: TIMEOUT }, async () => {
   plan({ mode: 'apply', delay: 100, versions: VERSIONS });
   const first = await open();

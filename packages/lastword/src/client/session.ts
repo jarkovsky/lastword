@@ -69,6 +69,8 @@ export interface SessionHooks {
   /** Something visible changed: edits, statuses, or where they sit on the page. */
   changed(): void;
   notify(message: string): void;
+  /** Whether the page can be loaded again now: nothing the person has begun would be lost. */
+  mayReload(): boolean;
 }
 
 /** What a person is told when a request to the hub got no answer. */
@@ -96,6 +98,8 @@ const APPLIED_GRACE_MS = 8000;
 const FETCH_AFTER_MS = 2500;
 /** The page is fetched from the server again at most this often while an edit waits to show. */
 const FETCH_EVERY_MS = 3000;
+/** How long until a page that could not be loaded again, since the person was writing something, tries once more. */
+const RELOAD_AGAIN_MS = 1000;
 /** Where the edits this page was already reloaded for are remembered, so it happens once for each. */
 const RELOADED_KEY = 'lastword:reloaded';
 /** How long a mirrored text may keep showing an edit after the edit landed elsewhere on the page. */
@@ -1572,7 +1576,8 @@ export class Session {
 
   /** True once the agent has said "done" for long enough that the page should have caught up. */
   private overdue(edit: Edit): boolean {
-    if (!unproven(edit)) return false;
+    // Known to be on the server, it waits for the page to be loaded again.
+    if (!unproven(edit) || this.behind.has(edit.id)) return false;
     const since = this.unprovenSince.get(edit.id) ?? Date.now();
     const waited = Date.now() - since;
     if (waited < FETCH_AFTER_MS) {
@@ -1592,7 +1597,7 @@ export class Session {
       this.fetchFresh();
       return false;
     }
-    return !this.behind.has(edit.id);
+    return true;
   }
 
   /** Asks the server for this page again and notes which applied edits it already holds. */
@@ -1655,6 +1660,10 @@ export class Session {
   private catchUp(): boolean {
     const reloaded = reloadedFor();
     const waiting = [...this.behind].filter((id) => !reloaded.has(id) && unproven(this.edit(id)));
+    if (waiting.length && !this.hooks.mayReload()) {
+      this.later('reload', RELOAD_AGAIN_MS);
+      return false;
+    }
     this.behind.clear();
     if (!waiting.length) return false;
     try {

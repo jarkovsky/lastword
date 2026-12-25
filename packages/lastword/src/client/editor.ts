@@ -225,6 +225,7 @@ class Editor {
   private tab: 'changes' | 'agent' = 'changes';
   /** What the person asked to see on this page from another one, a change or a text's versions, until it can be shown. */
   private asked: { id: string; until: number } | null = null;
+  private askedTimer = 0;
   private markers = new Map<Element, Marker>();
   /** Edits this page has seen before they landed, and when it first saw each one landed. */
   private unfinished = new Set<string>();
@@ -281,7 +282,7 @@ class Editor {
     const api = new HubClient(config);
     this.api = api;
     this.pictures = new ClipPictures((file) => api.clipPicture(file));
-    this.session = new Session(api, { changed: () => this.render(), notify: (message) => this.toast(message) });
+    this.session = new Session(api, { changed: () => this.render(), notify: (message) => this.toast(message), mayReload: () => !this.unsaved() });
 
     this.root = this.host.attachShadow({ mode: 'open' });
     this.tips = new Tips(this.root, (name) => this.explain(name));
@@ -412,7 +413,7 @@ class Editor {
       },
       () => this.session.setOffline(),
       this.session.tab,
-      location.pathname,
+      () => this.session.page,
     );
     try {
       this.live = localStorage.getItem('lastword:live') === '1';
@@ -499,6 +500,8 @@ class Editor {
   private setMode(mode: Mode): void {
     if (this.mode === mode) return;
     this.mode = mode;
+    // A click that still waits for the hub was made in the mode that is over.
+    this.activations++;
     remember('lastword:mode', mode, true);
     this.session.commit();
     this.hover = null;
@@ -635,15 +638,14 @@ class Editor {
       this.render();
       return;
     }
-    if (node && (await this.session.isAllData(block))) {
-      if (turn !== this.activations) return;
+    const data = !!node && (await this.session.isAllData(block));
+    if (turn !== this.activations || !block.isConnected) return;
+    this.focusText = node;
+    if (data) {
       this.selected = block;
-      this.focusText = node;
       this.render();
       return;
     }
-    if (turn !== this.activations) return;
-    this.focusText = node;
     const active = this.session.begin(block);
     active.clone.focus({ preventScroll: true });
     const hit = point ? textAt(point.x, point.y) : null;
@@ -934,6 +936,12 @@ class Editor {
     this.render();
   }
 
+  /** Whether the person has begun something that is kept in this page alone: words not sent yet, or a clip. */
+  private unsaved(): boolean {
+    if (this.recorder.on || this.pop?.kind === 'note' || this.drafts.size) return true;
+    return !!this.message.value.trim() || [this.messageClip, ...this.answerClips.values()].some((slot) => slot.holds);
+  }
+
   /** Writes to the agent about the page as a whole. */
   private sendMessage(): void {
     const text = this.message.value.trim();
@@ -1082,8 +1090,9 @@ class Editor {
     const request = this.session.state.variations.find((one) => one.id === id);
     const there = edit ? this.session.anchors(edit).length > 0 : !!request && !!this.session.textFor(request);
     const left = until - Date.now();
+    window.clearTimeout(this.askedTimer);
     if (!there && left > 0 && !this.pop && !this.session.active) {
-      window.setTimeout(() => this.render(), Math.min(left, 500));
+      this.askedTimer = window.setTimeout(() => this.render(), Math.min(left, 500));
       return;
     }
     this.asked = null;
@@ -2246,7 +2255,7 @@ class Editor {
       this.peek.place();
       return;
     }
-    if (this.frames++ % 20 === 0) this.mount();
+    if (!this.host.isConnected || this.frames++ % 20 === 0) this.mount();
     this.showCursor(this.cursor);
     const active = this.session.active;
     const moving = !this.pins.settled;
