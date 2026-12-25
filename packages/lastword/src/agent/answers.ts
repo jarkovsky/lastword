@@ -1,7 +1,4 @@
-/**
- * What an agent answers, made fit to keep: the same for the agent the dev server runs
- * and for one that reports through the bridge.
- */
+/** What an agent answers, made fit to keep. */
 
 /** How long a note on an edit may be: it is shown on the edit's card. */
 const MAX_NOTE = 600;

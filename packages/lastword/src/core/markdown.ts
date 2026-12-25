@@ -2,13 +2,8 @@ import type { SourceRange } from '../shared/protocol.js';
 import type { FileAnalysis, Literal } from './analyze.js';
 
 /**
- * Finds the text of a Markdown or MDX file as it reaches the page: one piece
- * for every run of words between marks, because that is how a renderer splits
- * it into text nodes. "Some **bold** words" gives "Some ", "bold" and " words".
- *
- * This reads Markdown the way a careful person skims it, not the way a parser
- * does. It is used to find where rendered words were written, so a piece it
- * gets wrong is a text that is not found, never a wrong edit.
+ * Finds the text of a Markdown or MDX file as a renderer splits it into text nodes: "Some **bold** words" gives three
+ * pieces. It skims and does not parse: a piece it gets wrong is a text that is not found, never a wrong edit.
  */
 
 interface Char {
@@ -248,10 +243,7 @@ function closeOfLink(text: string, open: number): number {
   return text.indexOf(')', label + 2);
 }
 
-/**
- * Evens out the typography a Markdown renderer may add, so "It's" in the file
- * is found for “It’s” on the page.
- */
+/** Evens out the typography a Markdown renderer may add, so "It's" in the file is found for “It’s” on the page. */
 export function foldTypography(text: string): string {
   return text
     .replace(/[‘’‚′]/g, "'")
