@@ -61,6 +61,7 @@ const PLAIN_BACK: [RegExp, (file: string) => string][] = [
   [/^(?:the record is not complete: )?a file that may hold secrets is not (?:kept|written): ([^;]+)/, (file) => `${file} may hold secrets, so Last Word keeps no copy of it`],
   [/^the record is not complete: a file is outside the project/, () => 'the agent changed a file outside the project'],
   [/^the record is not complete: the run was cut off/, () => 'the agent was stopped before it had said everything it changed, and a file it did not name has changed'],
+  [/^the record is not complete: the dev server stopped/, () => 'the dev server stopped while the agent was at work, so Last Word does not know all that was changed'],
   [/^the record is not complete: something besides the agent changed a file while it worked: ([^;]+)/, (file) => `${file} was also changed by something besides the agent while it worked`],
   [/^a file changed between the agent's turns: ([^;]+)/, (file) => `${file} was changed between the agent's turns`],
   [/^a file changed since the agent wrote it: ([^;]+)/, (file) => `${file} has changed since the agent wrote it`],

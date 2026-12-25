@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -693,6 +693,41 @@ test('what a run that was stopped had written for a note is put back by the hub,
   } finally {
     plan({ mode: 'apply' });
     await hub.close();
+  }
+});
+
+test('what a run had written when the dev server was killed is not known: once the note is done again, a rejection goes to the agent', async () => {
+  writeFiles(root, { 'src/Card.tsx': CARD });
+  const hub = await hubFor();
+  const talk = caller(hub);
+  let killed;
+  try {
+    plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }], hangAfter: true });
+    await talk.call('POST', '/api/edits', note('p10', 'Make the card lighter'));
+    await talk.call('POST', '/api/send', { ids: ['p10'] });
+    const saved = () => JSON.parse(text(root, '.lastword/state.json')).edits.find((item) => item.id === 'p10')?.status;
+    await until(() => card().includes('card light') && saved() === 'working', 'the agent to change the code');
+    // The project as a dev server that is killed here leaves it.
+    killed = folder('restore-killed');
+    cpSync(root, killed, { recursive: true });
+    await talk.call('DELETE', '/api/edits/p10');
+  } finally {
+    await hub.close();
+  }
+  plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card light', to: 'card lighter' }] });
+  const next = await startHub(killed, { agent: { command: claude }, direct: true });
+  const again = caller(next);
+  try {
+    await again.settled('p10');
+    assert.match(text(killed, 'src/Card.tsx'), /card lighter/);
+    const rejected = await again.call('POST', '/api/reject', { id: 'p10' });
+    assert.deepEqual([rejected.status, rejected.direct], ['sent', undefined]);
+    assert.match(agentWhy(rejected), /the dev server stopped while the agent was at work/);
+    // The agent that puts it back is told that the list of what was replaced misses something.
+    await again.settled('p10');
+    assert.equal(workOf(runs().at(-1)).edits[0].madeIsIncomplete, true);
+  } finally {
+    await next.close();
   }
 });
 

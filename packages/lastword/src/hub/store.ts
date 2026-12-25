@@ -7,8 +7,8 @@ import { type FileChange, carryStamps } from './carry.js';
 import { Clips, type Recorded, fewerClips, forgetClips, heldClips } from './clips.js';
 import { Looks } from './looks.js';
 import { Records } from './records.js';
-import { NOT_THE_SOURCE, placeFor, writeDirect } from './direct.js';
-import { OWN_ONLY, type Restored, SHARED, TOO_MUCH, type Wrote, incomplete, planAgain, planBack, recover, writePlan } from './restore.js';
+import { NOT_THE_SOURCE, type Place, type Written, placeFor, writeDirect } from './direct.js';
+import { CUT_OFF, OWN_ONLY, type Restored, SHARED, TOO_MUCH, type Wrote, incomplete, planAgain, planBack, recover, writePlan } from './restore.js';
 import { AGENT_AT_WORK, OUT_OF_CODE, Trial, listOf, madeOf } from './trial.js';
 import {
   type AgentActivity,
@@ -170,6 +170,8 @@ export class Store extends EventEmitter {
   private taken = new Map<string, string>();
   /** What the hub's own agent replaced in the code for each note. Not part of what a page is told: it can be long. */
   private made = new Map<string, MadeLog>();
+  /** What stands on record for each note the hub's own agent is at work on, until the run says what it did. */
+  private begun = new Map<string, Wrote>();
   /** How each note stood before the answer of the person's that an agent now has. */
   private answered = new Map<string, Answered>();
   /**
@@ -245,7 +247,7 @@ export class Store extends EventEmitter {
         // An agent that held an edit when the hub stopped is gone: offer the edit again. A version the page
         // was to take a picture of is still in the code, and an open page still takes it.
         if (edit.status === 'working' && !edit.versions?.waiting) {
-          if (edit.versions?.turn) cut.push(edit.id);
+          cut.push(edit.id);
           edit.status = 'sent';
         }
         this.edits.set(edit.id, edit);
@@ -374,6 +376,7 @@ export class Store extends EventEmitter {
     this.trial.endWatch(id);
     this.records.forget(id);
     this.made.delete(id);
+    this.begun.delete(id);
     this.answered.delete(id);
     this.countsAtSend.delete(id);
     this.wrote.delete(id);
@@ -581,6 +584,21 @@ export class Store extends EventEmitter {
   }
 
   /**
+   * The hub's own agent begins on these notes. From here until `addWrote` their records say that the run was cut off,
+   * on disk as well, so that a hub killed meanwhile never takes what it finds in the code for how it was.
+   */
+  beginWrote(ids: string[]): void {
+    for (const id of ids) {
+      const edit = this.edits.get(id);
+      // What a build of a version wrote is not on record until it ends: nothing says it is known.
+      if (!edit || !isPinnedNote(edit) || (inRound(edit) && edit.versions.turn)) continue;
+      const cut = incomplete(CUT_OFF);
+      this.begun.set(id, cut);
+      this.records.set(id, [...this.records.of(id), cut]);
+    }
+  }
+
+  /**
    * Keeps what one turn of the hub's own agent wrote while it had these notes, whole (`recordTurn` in
    * `restore.ts`). A run that had several edits says nothing about which of them a file was changed for,
    * and a turn that cannot be kept whole says why: from then on the note's record is not written from.
@@ -592,6 +610,9 @@ export class Store extends EventEmitter {
     for (const id of ids) {
       const edit = this.edits.get(id);
       if (!edit || !isPinnedNote(edit)) continue;
+      const begun = this.begun.get(id);
+      this.begun.delete(id);
+      const before = this.records.of(id).filter((run) => run !== begun);
       const fits = this.records.size(id, kept) <= MAX_WROTE;
       if (inRound(edit) && edit.versions.turn) {
         // A turn of a note's versions goes alone. What a build wrote is that version's, the one it is to be;
@@ -599,8 +620,7 @@ export class Store extends EventEmitter {
         if (edit.versions.turn === 'build') this.records.setVersion(id, edit.versions.list.length + 1, { wrote: fits ? kept : incomplete(TOO_MUCH) });
         continue;
       }
-      const turns = [...this.records.of(id), kept];
-      this.records.set(id, fits ? turns : [...turns.slice(0, -1), incomplete(TOO_MUCH)]);
+      this.records.set(id, [...before, fits ? kept : incomplete(TOO_MUCH)]);
     }
   }
 
@@ -653,7 +673,8 @@ export class Store extends EventEmitter {
   }
 
   /** Says that more may have been replaced for a note than its record holds. */
-  private markPartial(id: string): void {
+  markPartial(id: string): void {
+    if (this.edits.get(id)?.kind !== 'note') return;
     this.made.set(id, { list: this.made.get(id)?.list ?? [], partial: true });
   }
 
@@ -1482,7 +1503,7 @@ export class Store extends EventEmitter {
       versions.stopped ??= `Version ${number} could not be built. ${result.note ?? ''}`.trim();
       // What the build wrote is taken out by the hub when it keeps that whole. An agent the hub watched, and that
       // replaced nothing, left the code as it was.
-      if (!this.trial.takeOutBuilt(edit, number) && seen && !this.made.get(edit.id)?.list.length) versions.dirty = undefined;
+      if (!this.trial.takeOutBuilt(edit, number) && seen && !this.made.has(edit.id)) versions.dirty = undefined;
       this.records.setVersion(edit.id, number, null);
       return this.goOnAfter(edit);
     }

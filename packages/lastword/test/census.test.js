@@ -367,3 +367,24 @@ test('a dev server stopped while the census is taken starts nothing, and the not
   assert.equal(back.direct, true);
   await call('POST', '/api/dismiss', { ids: ['c6'] });
 });
+
+test('a run that breaks off in the hub gives back what it had, says so, and does not keep the next one from starting', async () => {
+  writeFileSync(join(root, 'src/Card.tsx'), CARD);
+  const gather = Census.gather;
+  Census.gather = () => Promise.reject(new Error('the disk went away'));
+  try {
+    plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
+    await call('POST', '/api/edits', note('b1'));
+    await call('POST', '/api/send', { ids: ['b1'] });
+    const failed = await until(async () => ((await editOf('b1')).status === 'failed' ? editOf('b1') : null), 'the note to fail');
+    assert.match(failed.result, /the disk went away/);
+    assert.equal((await state()).agent.own.running, false);
+    Census.gather = gather;
+    await call('POST', '/api/send', { ids: ['b1'] });
+    await settled('b1');
+    assert.equal((await editOf('b1')).status, 'landed');
+  } finally {
+    Census.gather = gather;
+    await call('POST', '/api/dismiss', { ids: ['b1'] });
+  }
+});

@@ -23,6 +23,8 @@ export interface RunnerOptions {
 const SETTLE_MS = 400;
 const MAX_RUN_MS = 10 * 60_000;
 const MAX_WORDING_MS = 2 * 60_000;
+/** How long a run that is asked to end has to do so. */
+const END_MS = 5_000;
 /** A conversation is kept across runs, so "make it shorter" has something to refer to. Not for ever: it grows. */
 const MAX_TURNS = 25;
 const MAX_WORDINGS_AT_ONCE = 2;
@@ -164,7 +166,7 @@ export class Runner {
   stop(): void {
     if (!this.editing) return;
     this.stopping = true;
-    this.child?.kill('SIGTERM');
+    if (this.child) end(this.child);
   }
 
   close(): void {
@@ -197,7 +199,7 @@ export class Runner {
     // Only what nobody has in hand yet: what this agent took before, it is still running.
     if (!this.editing) {
       const { edits, lastWord } = this.store.takeWork(OWN_AGENT, 'edits', Infinity, false);
-      if (edits.length) void this.runEdits(edits, lastWord);
+      if (edits.length) void this.runEdits(edits, lastWord).catch((error: unknown) => this.brokeOff(edits, error));
     }
     while (this.wordings.size < MAX_WORDINGS_AT_ONCE) {
       const [request] = this.store.takeWork(OWN_AGENT, 'variations', 1, false).variations;
@@ -207,6 +209,20 @@ export class Runner {
   }
 
   // ---- Edits ----
+
+  /** Something in the hub itself went wrong with a run: what it had has failed, and the next run can go ahead. */
+  private brokeOff(edits: Edit[], error: unknown): void {
+    const why = `The dev server could not see this through: ${error instanceof Error ? error.message : String(error)}`;
+    if (this.child) end(this.child);
+    this.child = null;
+    this.editing = false;
+    this.stopping = false;
+    for (const edit of edits) this.store.markPartial(edit.id);
+    this.store.report(edits.filter((edit) => this.store.holds(OWN_AGENT, edit.id)).map((edit) => ({ id: edit.id, status: 'failed', note: why })), true);
+    this.store.log('failed', why);
+    this.store.setOwn({ running: false });
+    this.schedule();
+  }
 
   /** `since` is what the dev server changed in the code itself since this agent's last turn. */
   private async runEdits(taken: Edit[], since: SelfWrite[] = []): Promise<void> {
@@ -244,6 +260,7 @@ export class Runner {
     const work = JSON.stringify({ ...(changed.length ? { lastWordChanged: changed } : {}), edits: described }, null, 1);
     const steps = [...selfWriteSteps(changed), ...threadSteps(described), ...versionSteps(described)];
     const session = this.session && this.session.turns < MAX_TURNS ? this.session : null;
+    if (census) store.beginWrote(edits.map((edit) => edit.id));
     let outcome = await this.claude(runPrompt(work, !!session, steps), session?.id);
     const calls = [...outcome.calls];
     if (session && !outcome.began && !this.stopping && !outcome.missing) {
@@ -338,7 +355,7 @@ export class Runner {
       this.child = child;
       const timeout = setTimeout(() => {
         outcome.errors += '\nIt took too long and was stopped.';
-        child.kill('SIGTERM');
+        end(child);
       }, MAX_RUN_MS);
       /** The tool calls that change a file, by id, so that their results can be told apart. */
       const called = new Map<string, Call>();
@@ -384,17 +401,13 @@ export class Runner {
         }
       };
 
-      child.stdout?.on('data', (chunk: Buffer) => {
-        buffer += chunk.toString('utf8');
-        let end: number;
-        while ((end = buffer.indexOf('\n')) !== -1) {
-          const line = buffer.slice(0, end).trim();
-          buffer = buffer.slice(end + 1);
-          if (line) read(line);
-        }
+      child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+        const lines = (buffer + chunk).split('\n');
+        buffer = lines.pop()!;
+        for (const line of lines) if (line.trim()) read(line);
       });
-      child.stderr?.on('data', (chunk: Buffer) => {
-        outcome.errors = (outcome.errors + chunk.toString('utf8')).slice(-2000);
+      child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+        outcome.errors = (outcome.errors + chunk).slice(-2000);
       });
       child.once('error', (error: NodeJS.ErrnoException) => {
         clearTimeout(timeout);
@@ -478,9 +491,9 @@ export class Runner {
       this.wordings.add(child);
       let output = '';
       let errors = '';
-      const timeout = setTimeout(() => child.kill('SIGTERM'), MAX_WORDING_MS);
-      child.stdout?.on('data', (chunk: Buffer) => (output += chunk.toString('utf8')));
-      child.stderr?.on('data', (chunk: Buffer) => (errors = (errors + chunk.toString('utf8')).slice(-2000)));
+      const timeout = setTimeout(() => end(child), MAX_WORDING_MS);
+      child.stdout?.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
+      child.stderr?.setEncoding('utf8').on('data', (chunk: string) => (errors = (errors + chunk).slice(-2000)));
       child.once('error', (error) => {
         clearTimeout(timeout);
         this.wordings.delete(child);
@@ -509,6 +522,13 @@ export class Runner {
     this.store.answerVariation(request.id, answer.options, answer.failure);
     this.schedule();
   }
+}
+
+/** Asks a program to end, and ends it when it has not after a while: a run that never ends would hold up every one after it. */
+function end(child: ChildProcess): void {
+  child.kill('SIGTERM');
+  const timer = setTimeout(() => child.kill('SIGKILL'), END_MS).unref();
+  child.once('close', () => clearTimeout(timer));
 }
 
 /** What a run starts on, for the person to follow. A turn of a note's versions says which. */

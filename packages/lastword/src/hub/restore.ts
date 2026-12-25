@@ -101,6 +101,8 @@ export const OWN_ONLY = "an agent of the person's own worked on the note";
 export const SHARED = 'the run had other changes as well';
 export const TOO_MUCH = 'more was changed than is kept';
 export const UNTOLD = 'the run was cut off, and a file it did not name has changed';
+/** What is on record of a run until it ends: all that is left of one whose hub was killed. */
+export const CUT_OFF = 'the dev server stopped while the agent was at work';
 export const CUT_SHORT = 'an earlier write was cut short and could not be undone';
 const notKept = (file: string): string => `a file is not kept whole: ${file}`;
 const secretNotKept = (file: string): string => `a file that may hold secrets is not kept: ${file}`;

@@ -15,6 +15,8 @@
 //                   "failBack": true fails to put a version back.
 //                   "options": [...] are the versions of a text it answers with, in place of its own.
 //                   "hangAfter": true makes the changes for a note and then hangs, as an agent that is stopped half way.
+//                   "stubborn": true does not end when it is asked to while it hangs, but after 15 seconds.
+//                   "split": true prints its answer in two pieces that part a character, as a pipe may.
 // A note that comes with a clip has the pictures of the clip read first, each with a Read call, as the agent is
 // told to, whatever the turn is for; a picture that is not there fails the note.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -65,8 +67,8 @@ const fileOf = (place) => {
 
 if (plan.mode === 'hang') {
   say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'r0', name: 'Read', input: { file_path: join(process.cwd(), 'src/App.tsx') } }] } });
-  process.on('SIGTERM', () => process.exit(143));
-  await pause(600_000);
+  process.on('SIGTERM', () => plan.stubborn || process.exit(143));
+  await pause(plan.stubborn ? 15_000 : 600_000);
 }
 
 const results = [];
@@ -171,4 +173,8 @@ for (const edit of data.edits) {
   results.push({ id: edit.id, status: 'applied' });
 }
 await pause(delay);
-say({ type: 'result', subtype: 'success', is_error: false, num_turns: step + 1, structured_output: { results, reply: plan.reply } });
+const answer = Buffer.from(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: step + 1, structured_output: { results, reply: plan.reply } })}\n`);
+const cut = plan.split ? answer.findIndex((byte) => byte > 127) + 1 : answer.length;
+process.stdout.write(answer.subarray(0, cut));
+await pause(plan.split ? 100 : 0);
+process.stdout.write(answer.subarray(cut));
