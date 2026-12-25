@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import { linkedPackages } from '../dist/core/project.js';
@@ -102,6 +102,29 @@ test('a text written out in the element that shows it goes into the file at once
   assert.deepEqual([now.status, now.confirmedBy, now.direct], ['landed', 'source', true]);
   // Nothing is left for an agent.
   assert.equal((await call('GET', '/api/state')).edits.filter((one) => one.status === 'sent').length, 0);
+});
+
+test('a text is written to a new file that takes the place of the old one whole, so nothing that stops the write leaves half a file', async () => {
+  const file = join(root, 'src/App.tsx');
+  chmodSync(file, 0o755);
+  const old = openSync(file, 'r');
+  try {
+    assert.equal((await send(edit('Old heading', 'New heading', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h1' }))).handed, 0);
+    // Whoever had the file open still reads all of the old one: it was never emptied.
+    assert.equal(readFileSync(old, 'utf8'), FILES['src/App.tsx']);
+    assert.equal(read('src/App.tsx'), FILES['src/App.tsx'].replace('Old heading', 'New heading'));
+    assert.equal(statSync(file).mode & 0o777, 0o755);
+    assert.deepEqual(readdirSync(join(root, 'src')).filter((name) => name.includes('lastword')), []);
+  } finally {
+    closeSync(old);
+    chmodSync(file, 0o644);
+  }
+  // A file with a second name would keep the old words under it, so that one is the agent's.
+  const twice = join(root, 'src/Twice.tsx');
+  writeFileSync(twice, 'export const Twice = () => <h6>Two names</h6>;\n');
+  linkSync(twice, join(folder('second-name'), 'Twice.tsx'));
+  assert.equal((await send(edit('Two names', 'Changed', { tag: 'h6' }))).handed, 1);
+  assert.ok(read('src/Twice.tsx').includes('Two names'));
 });
 
 test('the page has the last word on it: what it shows confirms the change or calls it back', async () => {

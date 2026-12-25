@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -398,6 +399,52 @@ test('a write cut short by a hub that was killed is undone when it starts again'
   // And until that is sorted out by hand, nothing more is written.
   assert.equal(writePlan(root, planBack([turn])).why, 'an earlier write was cut short and could not be undone');
 });
+
+/**
+ * Runs `work` as a program that is killed at its `nth` change to the disk: neither that one nor any after it is made.
+ * With `links` false the disk is one that cannot give a file a second name. Says whether it got that far.
+ */
+function killedAt(nth, work, { links = true } = {}) {
+  const real = Object.fromEntries(['writeFileSync', 'renameSync', 'linkSync', 'unlinkSync', 'mkdirSync', 'rmdirSync', 'copyFileSync'].map((name) => [name, fs[name]]));
+  let made = 0;
+  for (const [name, change] of Object.entries(real)) {
+    fs[name] = (...given) => {
+      if (name === 'linkSync' && !links) throw Object.assign(new Error('no links here'), { code: 'ENOTSUP' });
+      if (++made >= nth) throw new Error('killed');
+      return change(...given);
+    };
+  }
+  syncBuiltinESMExports();
+  try {
+    work();
+  } catch {
+    // Killed.
+  } finally {
+    Object.assign(fs, real);
+    syncBuiltinESMExports();
+  }
+  return made >= nth;
+}
+
+for (const links of [true, false]) {
+  test(`wherever a hub is killed in a write, every file is as before it or every file is as written${links ? '' : ', on a disk without links as well'}`, () => {
+    const files = { 'one.tsx': 'const a = "warm";\n', 'two.tsx': 'const b = "warm";\n', 'three.tsx': 'const c = "warm";\n' };
+    const reading = (root) => [...Object.keys(files), 'parts/new.tsx'].map((file) => (existsSync(join(root, file)) ? text(root, file) : null));
+    let whole = false;
+    for (let nth = 1; !whole; nth++) {
+      const { root, turn } = turnOn(files, (at) => [...Object.keys(files).map((file) => edit(at, file, 'warm', 'light')), write(at, 'parts/new.tsx', 'const d = 1;\n')]);
+      const written = reading(root);
+      assert.equal(writePlan(root, planBack([turn])).ok, true);
+      const asBefore = reading(root);
+      whole = !killedAt(nth, () => writePlan(root, planAgain(turn)), { links });
+      recover(root);
+      const now = reading(root);
+      assert.deepEqual(now, now[0] === asBefore[0] ? asBefore : written, `killed at change ${nth}`);
+      assert.equal(existsSync(join(root, '.lastword/writing.json')), false);
+      if (whole) assert.deepEqual(now, written);
+    }
+  });
+}
 
 test('line ends, a file with no line end at its end and a byte-order mark all come back exactly', () => {
   const crlf = 'export const A = () => {\r\n  return <p>warm</p>;\r\n};\r\n';

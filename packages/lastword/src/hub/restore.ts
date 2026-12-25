@@ -1,8 +1,7 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
   type Dirent,
   type Stats,
-  linkSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -11,11 +10,11 @@ import {
   renameSync,
   rmdirSync,
   unlinkSync,
-  writeFileSync,
 } from 'node:fs';
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { FileChange } from './carry.js';
+import { beside, isBeside, keepAside, putNew, removeFile, replaceFile, writeAside } from './files.js';
 import { secretLike } from './secrets.js';
 
 /**
@@ -509,13 +508,6 @@ export function standing(rootGiven: string, turn: Wrote): { at: 'before' | 'afte
   return { at: 'neither', file: turn.files.find((one) => !is(stateOf(root, one.file), one.after))?.file ?? '.' };
 }
 
-/** What is undone, last first, when one file of several cannot be written. */
-type Step =
-  | { kind: 'dir'; path: string }
-  | { kind: 'replaced'; target: string; backup: string | null; was: Buffer; file: string }
-  | { kind: 'created'; target: string; file: string }
-  | { kind: 'deleted'; target: string; backup: string; file: string };
-
 /**
  * What a write is about to do, kept in `.lastword` while it does it, so that a hub that was killed in the middle
  * can undo it when it starts again (`recover`). States are told by a hash of their bytes; null is no file.
@@ -560,78 +552,37 @@ export function writePlan(rootGiven: string, { changes: all, make, clear }: Plan
     if (!safeName(dir) || !plainPath(root, dir, true)) return { ok: false, why: notToWrite(dir) };
   }
 
-  const tempOf = (target: string): string => join(dirname(target), `.${basename(target)}.lastword-${randomBytes(4).toString('hex')}`);
   const items = plan.changes.map((change) => {
     const target = at(change.file);
-    return {
-      change,
-      target,
-      temp: change.to === null ? null : tempOf(target),
-      backup: change.from === null ? null : tempOf(target),
-    };
+    return { change, target, temp: change.to === null ? null : beside(target), backup: change.from === null ? null : beside(target) };
   });
-  const toMake = plan.make.map(at).filter((path) => !exists(path));
   const journal: Journal = {
     items: items.map(({ change, temp, backup }) => ({ file: change.file, temp, backup, from: hashOf(change.from), to: hashOf(change.to) })),
-    dirs: toMake,
+    dirs: plan.make.map(at).filter((path) => !exists(path)),
   };
   const journalFile = journalOf(root);
   try {
     mkdirSync(dirname(journalFile), { recursive: true });
-    writeFileSync(`${journalFile}.tmp`, JSON.stringify(journal));
-    renameSync(`${journalFile}.tmp`, journalFile);
+    replaceFile(journalFile, JSON.stringify(journal));
   } catch (error) {
     // Without the note, a hub killed in the middle of the write could not undo it.
-    rmSafe(`${journalFile}.tmp`);
     return { ok: false, why: notWritten('.lastword/writing.json', error) };
   }
-
-  const steps: Step[] = [];
-  const written = new Set<string>();
-  /** Undoes what was done, last first, but for the file named `keep`, which someone else has written since. */
-  const undo = (keep?: string): string[] => {
-    const failed: string[] = [];
-    for (const step of steps.reverse()) {
-      if (step.kind !== 'dir' && step.file === keep) {
-        if (step.kind !== 'created' && step.backup) rmSafe(step.backup);
-        continue;
-      }
-      try {
-        if (step.kind === 'dir') rmdirSync(step.path);
-        else if (step.kind === 'created') unlinkSync(step.target);
-        else if (step.kind === 'deleted') renameSync(step.backup, step.target);
-        else if (step.backup) renameSync(step.backup, step.target);
-        else {
-          // No second name could be made for the file: what it held is known, byte for byte.
-          const temp = tempOf(step.target);
-          writeFileSync(temp, step.was, { flag: 'wx' });
-          renameSync(temp, step.target);
-        }
-      } catch (error) {
-        if (step.kind !== 'dir') failed.push(`${step.file} (${messageOf(error)})`);
-      }
-    }
-    for (const item of items) if (item.temp && !written.has(item.change.file)) rmSafe(item.temp);
-    return failed;
-  };
+  /** Undoes what was done, but for the file named `keep`, which someone else has written since. */
   const fail = (why: string, keep?: string): Restored => {
-    const failed = undo(keep);
-    if (!failed.length) rmSafe(journalFile);
-    return { ok: false, why: failed.length ? `${why}; and could not put back as it was: ${failed.join(', ')}` : why };
+    const { stuck } = undo(root, journal, keep);
+    if (!stuck.length) removeFile(journalFile);
+    return { ok: false, why: stuck.length ? `${why}; and could not put back as it was: ${stuck.join(', ')}` : why };
   };
 
   let writing = '.';
   try {
-    for (const path of toMake) {
-      mkdirSync(path);
-      steps.push({ kind: 'dir', path });
-    }
+    for (const path of journal.dirs) mkdirSync(path);
     // Everything new is written beside its file before any file changes: a disk that is full stops it here.
     for (const { change, target, temp } of items) {
       if (temp === null || change.to === null) continue;
       writing = change.file;
-      const mode = modeOf(target);
-      writeFileSync(temp, Buffer.from(change.to, 'utf8'), { flag: 'wx', ...(mode === undefined ? {} : { mode }) });
+      writeAside(temp, target, change.to);
     }
   } catch (error) {
     return fail(notWritten(writing, error));
@@ -643,26 +594,13 @@ export function writePlan(rootGiven: string, { changes: all, make, clear }: Plan
     const refused = refusal(root, change.file, change.from);
     if (refused) return fail(refused);
     try {
-      if (change.from === null) {
-        // A link to the new file fails when something has come to be where it goes, where a rename would replace it.
-        linkSync(temp!, target);
-        steps.push({ kind: 'created', target, file: change.file });
-        written.add(change.file);
-        unlinkSync(temp!);
-      } else if (change.to === null) {
-        renameSync(target, backup!);
-        steps.push({ kind: 'deleted', target, backup: backup!, file: change.file });
+      if (!backup) {
+        putNew(temp!, target);
+      } else if (!temp) {
+        renameSync(target, backup);
       } else {
-        const was = Buffer.from(change.from, 'utf8');
-        let second: string | null = backup;
-        try {
-          linkSync(target, backup!);
-        } catch {
-          second = null;
-        }
-        renameSync(temp!, target);
-        written.add(change.file);
-        steps.push({ kind: 'replaced', target, backup: second, was, file: change.file });
+        keepAside(target, backup);
+        renameSync(temp, target);
       }
     } catch (error) {
       return fail(notWritten(change.file, error));
@@ -677,8 +615,9 @@ export function writePlan(rootGiven: string, { changes: all, make, clear }: Plan
     const right = change.to === null ? now === null : now instanceof Buffer && now.equals(Buffer.from(change.to, 'utf8'));
     if (!right) return fail(notBack(change.file), change.file);
   }
-  for (const step of steps) if ((step.kind === 'replaced' && step.backup) || step.kind === 'deleted') rmSafe(step.backup!);
-  rmSafe(journalFile);
+  // The journal goes first: a hub killed from here on finds nothing to undo, and every file as written.
+  removeFile(journalFile);
+  for (const { backup } of items) if (backup) removeFile(backup);
   // Folders the agent made for files it created, when nothing else came to be in them.
   for (const dir of plan.clear) {
     try {
@@ -708,40 +647,45 @@ export function recover(rootGiven: string): string[] {
     journal = JSON.parse(readFileSync(file, 'utf8')) as Journal;
     if (!Array.isArray(journal?.items) || !Array.isArray(journal.dirs)) throw new Error('not a journal');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') rmSafe(file);
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') removeFile(file);
     return [];
   }
+  const { back, stuck } = undo(root, journal);
+  // A journal that could not be undone in full stays, and nothing more is written until it is.
+  if (!stuck.length) removeFile(file);
+  return back;
+}
+
+/**
+ * Undoes what was done of a write, last first: a file goes back only while it holds exactly what was written.
+ * `stuck` are the files that could not go back; `keep` is one that is left as it is.
+ */
+function undo(root: string, journal: Journal, keep?: string): { back: string[]; stuck: string[] } {
   const back: string[] = [];
-  let whole = true;
-  /** A file of the write's own, beside its target: only such a name is ever taken away or renamed here. */
-  const own = (path: string | null, target: string): path is string =>
-    !!path && dirname(path) === dirname(target) && basename(path).startsWith(`.${basename(target)}.lastword-`);
-  for (const item of [...journal.items].reverse()) {
-    if (typeof item?.file !== 'string' || !safeName(item.file)) continue;
-    const target = join(root, ...item.file.split('/'));
+  const stuck: string[] = [];
+  for (const { file, temp, backup, from, to } of [...journal.items].reverse()) {
+    if (typeof file !== 'string' || !safeName(file)) continue;
+    const target = join(root, ...file.split('/'));
     const now = hashOf(bytesAt(target));
+    const held = isBeside(backup, target) && exists(backup) ? backup : null;
     try {
-      if (item.from === null) {
-        // It created the file: it goes while it is what was written.
-        if (item.to !== null && now === item.to) {
+      if (file === keep || now === from) {
+        if (held) removeFile(held);
+      } else if (from === null) {
+        if (now === to) {
           unlinkSync(target);
-          back.push(item.file);
+          back.push(file);
         }
-      } else if (own(item.backup, target) && hashOf(bytesAt(item.backup)) === item.from) {
-        // What the file held is still there under the second name: it comes back where the write had replaced or removed it.
-        if ((item.to === null && now === null) || (item.to !== null && now === item.to)) {
-          renameSync(item.backup, target);
-          back.push(item.file);
-        } else if (now === item.from) {
-          rmSafe(item.backup);
-        } else {
-          whole = false;
-        }
+      } else if (held && now === to && hashOf(bytesAt(held)) === from) {
+        renameSync(held, target);
+        back.push(file);
+      } else if (held) {
+        stuck.push(file);
       }
-    } catch {
-      whole = false;
+    } catch (error) {
+      stuck.push(`${file} (${messageOf(error)})`);
     }
-    if (own(item.temp, target)) rmSafe(item.temp);
+    if (isBeside(temp, target)) removeFile(temp);
   }
   for (const dir of [...journal.dirs].reverse()) {
     if (typeof dir !== 'string' || relative(root, dir).startsWith('..')) continue;
@@ -751,9 +695,7 @@ export function recover(rootGiven: string): string[] {
       // Not empty, or not there.
     }
   }
-  // A journal that could not be undone in full stays, and nothing more is written until it is.
-  if (whole) rmSafe(file);
-  return back;
+  return { back, stuck };
 }
 
 /** The bytes of a plain file, however many names it has; null when there is nothing, undefined for anything else. */
@@ -860,22 +802,6 @@ function exists(path: string): boolean {
     return true;
   } catch {
     return false;
-  }
-}
-
-function modeOf(path: string): number | undefined {
-  try {
-    return lstatSync(path).mode & 0o7777;
-  } catch {
-    return undefined;
-  }
-}
-
-function rmSafe(path: string): void {
-  try {
-    unlinkSync(path);
-  } catch {
-    // Gone already.
   }
 }
 

@@ -1,10 +1,11 @@
-import { lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { parseStrict, walk } from '../core/ast.js';
 import type { ProjectIndex } from '../core/project.js';
 import { parseStamp } from '../core/stamp.js';
 import { rewriteText } from '../core/write.js';
 import type { Edit, SourceRange } from '../shared/protocol.js';
+import { replaceFile } from './files.js';
 
 /**
  * Writes a retyped text straight into the file it comes from, when there is no
@@ -110,7 +111,9 @@ export function writeDirect(index: ProjectIndex, edit: Edit, placed?: Place): Wr
 
     const root = realpathSync(index.root);
     const path = join(index.root, source.file);
-    if (!lstatSync(path).isFile()) return skip('not a plain file');
+    const stat = lstatSync(path);
+    // A file with a second name would keep the old words under it when this one is replaced.
+    if (!stat.isFile() || stat.nlink > 1) return skip('not a plain file');
     const real = realpathSync(path);
     if (!real.startsWith(root + sep)) return skip('the file is outside the project');
 
@@ -126,7 +129,7 @@ export function writeDirect(index: ProjectIndex, edit: Edit, placed?: Place): Wr
     if (place.fromStamps && elementsAt(result.code, source.file) !== elementsAt(code, source.file)) {
       return skip('the new text would move elements of the page in the code');
     }
-    writeFileSync(real, result.code);
+    replaceFile(real, result.code);
     index.refresh(true);
     return { written: true, file: source.file, line: source.line };
   } catch (error) {
