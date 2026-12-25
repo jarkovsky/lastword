@@ -39,6 +39,7 @@ test('a note being written is kept whatever takes the place of its box, and only
 
     await beginNote(page, page.locator('header.hero h1'), 'Say it in fewer words');
     await click(page, ui(page, '.rail .tool[data-mode="edit"]'));
+    await ui(page, '.rail .tool.on[data-mode="edit"]').waitFor();
     await until(async () => (await notes()).length === 1, 'the note to be kept when another mode is picked');
 
     await beginNote(page, page.locator('header.hero .lead'), 'Leave out the AI');
@@ -61,8 +62,8 @@ test('a note being written outlasts its element, when new code puts another in i
   const page = await open();
   try {
     await beginNote(page, heading(page), 'Promise less');
-    write(`<h2>${HEADING}</h2>`, `<h3>${HEADING}</h3>`);
-    await page.locator('.features h3').waitFor();
+    write(`<h2>${HEADING}</h2>`, `<h4>${HEADING}</h4>`);
+    await page.locator('.features h4').waitFor();
     await page.waitForTimeout(500);
     assert.equal(await noteField(page).inputValue(), 'Promise less');
     await page.keyboard.press('Enter');

@@ -534,6 +534,8 @@ test('a tab opened from the one that tries a version, with a copy of all it reme
     await click(copy, ui(copy, '.dock .tool.hide'));
     await copy.waitForTimeout(1000);
     assert.ok(holds[1](read(source)), 'hidden in the new tab, the editor leaves the version in');
+    // The browser remembers for all its tabs whether the editor is open.
+    await click(copy, ui(copy, '.launcher'));
     await copy.close();
     // Loaded again, the first tab is still the one that tries it.
     await page.reload();
