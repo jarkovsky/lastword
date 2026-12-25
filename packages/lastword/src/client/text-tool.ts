@@ -5,10 +5,10 @@ import { Drawn } from './drawn.js';
 import type { Editor } from './editor.js';
 import { Outline } from './outline.js';
 import type { Pin } from './pins.js';
-import type { ActiveEdit } from './typing.js';
 import { arriveFrom } from './spots.js';
 import type { Part } from './stage.js';
 import { type Target, isText } from './target.js';
+import type { ActiveEdit } from './typing.js';
 
 /** Retyping a text in its place: starting on it, going on to the next, and the card beside it. */
 export class TextTool implements Part {

@@ -1,6 +1,6 @@
 import type { Edit } from '../shared/protocol.js';
-import { type Child, button, glyph, h, solid } from './build.js';
 import { Answers } from './answers.js';
+import { type Child, button, glyph, h, solid } from './build.js';
 import { blockFor, cloneOf } from './dom.js';
 import type { Editor } from './editor.js';
 import { Entry } from './entry.js';

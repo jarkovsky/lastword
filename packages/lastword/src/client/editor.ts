@@ -101,7 +101,7 @@ export class Editor {
     const { stage, launcher, rail, agentCard, toast, clips } = this;
     // The pins are children of the editor's element, and show through the slot.
     stage.root.append(h('slot'), agentCard.el, toast.el, rail.el, launcher.el, clips.recorder.el, stage.tips.el);
-    stage.parts = [clips, launcher, agentCard, this.pointing, this.textTool, this.markers, this.trials, this.elsewhere, this.peek, this.popover, rail, this.outbox];
+    stage.start([clips, launcher, agentCard, this.pointing, this.textTool, this.markers, this.trials, this.elsewhere, this.peek, this.popover, rail, this.outbox]);
 
     window.addEventListener('resize', () => {
       agentCard.spot.place();
@@ -168,10 +168,10 @@ export class Editor {
   }
 
   /** Opens the place in the code that something was written at, in the person's code editor. */
-  openCode(target: Text | Element | Edit): void {
-    const place = this.session.sources.placeOf(target);
-    if (place) void this.session.sources.open(place);
-    else this.toast.show('The page does not know where this is written.');
+  async openCode(target: Text | Element | Edit): Promise<void> {
+    const { sources } = this.session;
+    const place = sources.placeOf(target);
+    this.toast.show(place ? await sources.open(place) : 'The page does not know where this is written.');
   }
 
   /** Whether the person has begun something that only this page keeps: a recording, or words not sent yet. */

@@ -41,7 +41,7 @@ export class Stage {
   /** Reads again whether the page is light or dark, which all the editor draws follows. */
   readonly readTone: () => void;
   /** Drawn and placed in this order. */
-  parts: Part[] = [];
+  private parts: Part[] = [];
   /** While something holds the editor still, nothing is drawn again or put somewhere else. */
   hold: Hold | null = null;
 
@@ -61,9 +61,14 @@ export class Stage {
     this.pins = new Pins(this.host, css, mayName, (root) => this.tips.watch(root));
     this.pins.style(this.root);
     document.head.append(h('style', { [STYLE_ATTR]: true }, pageCss));
-    this.mount();
     this.readTone = watchTone(this.host, (name) => name.startsWith('data-lw'), (dark) => this.host.toggleAttribute(DARK_ATTR, dark));
     this.keepToItself();
+  }
+
+  /** Puts the editor in the page, whole: what its parts mark their own elements with is there before the page has them. */
+  start(parts: Part[]): void {
+    this.parts = parts;
+    this.mount();
   }
 
   /** Draws what changed and puts everything in its place. */

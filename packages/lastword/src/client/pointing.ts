@@ -136,7 +136,7 @@ export class Pointing implements Part {
     session.typing.commit();
     textTool.drop();
     if (target && !event.altKey && editor.mode === 'edit') return void textTool.start(target, at);
-    if (target && event.altKey) editor.openCode(target.node ?? target.block);
+    if (target && event.altKey) void editor.openCode(target.node ?? target.block);
     else if (target) editor.writeNote(target.block);
     stage.render();
   }
