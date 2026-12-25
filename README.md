@@ -62,6 +62,7 @@ Both take options, as the argument of `lastWord(...)` and the second argument of
 | `direct: false` | Last Word writes nothing into your source files itself. Every change, a plain change of words too, goes to the agent, and so does putting back a note you reject. |
 | `agent: { command: '/path/to/claude' }` | The command that starts Claude Code, if it is not `claude` on your `PATH`. |
 | `editor: 'cursor'` | The command that opens a file in your code editor. Left out, a running editor is found by itself. |
+| `root: 'apps/web'` | Next.js only: the folder of the app, when `next dev` is started in another one. |
 
 The same can be set for one run with `LASTWORD_AGENT=off`, `LASTWORD_DIRECT=off`, `LASTWORD_MODEL`, `LASTWORD_EFFORT`, `LASTWORD_CLAUDE` and `LASTWORD_EDITOR`.
 

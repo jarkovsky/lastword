@@ -20,11 +20,8 @@ export interface StampResult {
 export interface StampOptions {
   /** Path stored in the stamp. Use a path relative to the project root, with forward slashes. */
   file: string;
-  /**
-   * Called for the outermost `<body>` element of the file, if it has one.
-   * The returned source text is inserted as the body's first child.
-   */
-  bodyInsert?: () => string | null;
+  /** Gives code to put first in the outermost `<body>` of the file, if it has one. */
+  bodyInsert?: () => string;
 }
 
 /** Components that reject or ignore extra props. */
@@ -54,12 +51,8 @@ function mentionsFragment(node: Node, viaFragment: Set<string>): boolean {
 }
 
 /**
- * Adds `data-lw="file:line:column"` to every JSX element, so that a rendered
- * text can be traced back to the place in source that wrote it.
- *
- * Host elements carry the stamp into the DOM. Components carry it as a prop,
- * which the editor reads from React to find the call site a text was passed from.
- * Returns null when there is nothing to stamp or the file does not parse.
+ * Adds `data-lw="file:line:column"` to every JSX element. An element of the page carries it into the DOM; a
+ * component gets it as a prop, which the editor reads from React. Null when there is nothing to stamp.
  */
 export function stampSource(code: string, options: StampOptions): StampResult | null {
   if (!code.includes('<')) return null;
@@ -70,11 +63,8 @@ export function stampSource(code: string, options: StampOptions): StampResult | 
   let stamped = false;
   let bodyDone = false;
 
-  // A component that is told to render a fragment (`as={Fragment}`, `options={{ wrapper: Fragment }}`)
-  // hands the props it does not know on to it, and React refuses any prop on a fragment.
-  // The options may be written apart from the element, so what they are kept in counts as well,
-  // and so does a name that may stand for the fragment itself (`const Tag = bare ? Fragment : 'div'`).
-  // A function that mentions it is a component of its own, and takes a stamp like any other.
+  // React refuses any prop on a fragment, and a component told to render one (`as={Fragment}`) hands the stamp on
+  // to it. So does a name that may stand for it (`const Tag = bare ? Fragment : 'div'`), or for options that hold it.
   const namesFragment = code.includes('Fragment');
   const viaFragment = new Set<string>();
   if (namesFragment) {
@@ -101,8 +91,7 @@ export function stampSource(code: string, options: StampOptions): StampResult | 
 
     if (tag === 'body' && options.bodyInsert && !bodyDone && !node.selfClosing) {
       bodyDone = true;
-      const insert = options.bodyInsert();
-      if (insert) out.appendRight(node.end, insert);
+      out.appendRight(node.end, options.bodyInsert());
     }
 
     if (!stampableName(name)) return;

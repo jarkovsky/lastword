@@ -1,13 +1,12 @@
-import { relative, sep } from 'node:path';
 import type { Plugin } from 'vite';
+import { pathWithin } from './core/paths.js';
 import { stampSource } from './core/stamp.js';
 import { type HubChoices, type HubInfo, ensureHub } from './hub/ensure.js';
 import { loaderSnippet } from './inject.js';
 
-/**
- * Vite plugin for Last Word. In dev it stamps every JSX element with its
- * source location and adds the editor to the page. It does nothing in a build.
- */
+export type { HubChoices as LastWordOptions };
+
+/** Vite plugin that stamps every JSX element with its place in the code and adds the editor to the page. In dev only. */
 export default function lastWord(options: HubChoices = {}): Plugin {
   let root = process.cwd();
   let hub: Promise<HubInfo> | null = null;
@@ -30,24 +29,14 @@ export default function lastWord(options: HubChoices = {}): Plugin {
     transform(code, id) {
       const path = id.split('?')[0];
       if (!/\.[jt]sx$/.test(path) || path.includes('/node_modules/')) return null;
-      const file = relative(root, path).split(sep).join('/');
-      if (file.startsWith('..')) return null;
-      const result = stampSource(code, { file });
-      return result ? { code: result.code, map: result.map } : null;
+      const file = pathWithin(root, path);
+      return file && stampSource(code, { file });
     },
 
     async transformIndexHtml() {
-      if (!hub) return;
-      let info: HubInfo;
-      try {
-        info = await hub;
-      } catch {
-        return;
-      }
-      return [{ tag: 'script', children: loaderSnippet(info), injectTo: 'body' }];
+      // Why a hub did not start was said when it was asked for.
+      const info = await hub?.catch(() => null);
+      return info ? [{ tag: 'script', children: loaderSnippet(info), injectTo: 'body' }] : undefined;
     },
   };
 }
-
-export { lastWord };
-export type { HubChoices as LastWordOptions };
