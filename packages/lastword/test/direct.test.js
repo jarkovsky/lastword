@@ -148,7 +148,7 @@ test('the page has the last word on it: what it shows confirms the change or cal
   assert.equal(handed.status, 'sent');
   assert.match(handed.previous, /wrote this into src\/App\.tsx, line 10 .* put back/);
   assert.equal(handed.direct, undefined);
-  assert.equal(handed.notWritten, 'the page did not show what was written');
+  assert.deepEqual(handed.notWritten, { code: 'not-shown' });
 });
 
 test('a note, and a text whose place is not certain, wait for an agent', async () => {
@@ -189,11 +189,11 @@ test('a text that goes to the agent carries why, and the activity says it in pla
   await send(note, twice, inTest, stale, nowhere, across, written);
 
   const why = async (one) => (await state(one.id)).notWritten;
-  assert.equal(await why(twice), 'the text is not written in one known place (ambiguous)');
-  assert.equal(await why(inTest), 'the only match is in a test or a story');
-  assert.equal(await why(stale), 'the code has moved on since the page was rendered');
-  assert.equal(await why(nowhere), 'the text is not written in one known place (data)');
-  assert.equal(await why(across), 'the change spans more than one text');
+  assert.deepEqual(await why(twice), { code: 'ambiguous' });
+  assert.deepEqual(await why(inTest), { code: 'in-test' });
+  assert.deepEqual(await why(stale), { code: 'code-changed' });
+  assert.deepEqual(await why(nowhere), { code: 'not-found' });
+  assert.deepEqual(await why(across), { code: 'across-texts' });
   // A note is always the agent's, and what was written needs no reason.
   assert.equal(await why(note), undefined);
   assert.equal(await why(written), undefined);
@@ -222,7 +222,7 @@ test('a hub that writes nothing itself says so on each text, and leaves the acti
     await talk('POST', '/api/send', {});
     const seen = await talk('GET', '/api/state');
     const [one] = seen.edits;
-    assert.deepEqual([one.status, one.notWritten], ['sent', 'the dev server writes nothing itself']);
+    assert.deepEqual([one.status, one.notWritten], ['sent', { code: 'writes-nothing' }]);
     assert.equal(seen.activity.filter((line) => line.kind === 'handed').length, 0);
   } finally {
     await other.close();
@@ -355,7 +355,7 @@ test('words that a shared package of a monorepo holds as well are not a certain 
     assert.deepEqual([answer.sent, answer.handed], [3, 2]);
     assert.deepEqual([(await now('m1')).status, (await now('m2')).status], ['sent', 'sent']);
     // The person is told why, in their words.
-    assert.equal((await now('m1')).notWritten, 'a package the project uses holds the same words');
+    assert.deepEqual((await now('m1')).notWritten, { code: 'in-package' });
     const told = (await talk('GET', '/api/state')).activity;
     assert.ok(told.some((line) => line.kind === 'handed' && line.text === '“Hide” goes to the agent: these words are also written in a package the app uses.'));
     assert.equal(got('apps/site/src/Sync.tsx'), 'export const Sync = () => <p><button>Hide</button><button>Close</button></p>;\n');
@@ -609,7 +609,7 @@ test('a text in a prop of a component is written only from stamps that still nam
     // Longer words for the first tab would move the second along its line, and the edit keeps its stamps to be put back with.
     await app.save(of('Home', '<Tab ', 0, 'first'));
     assert.equal((await app.send('first')).handed, 1);
-    assert.equal((await app.now('first')).notWritten, 'the new text would move elements of the page in the code');
+    assert.deepEqual((await app.now('first')).notWritten, { code: 'moves-elements' });
     // The last element of its line moves none.
     await app.save(of('Billing', '<Tab ', 1, 'last'));
     assert.equal((await app.send('last')).handed, 0);
@@ -621,7 +621,7 @@ test('a text in a prop of a component is written only from stamps that still nam
     const grown = app.got().replace('    <main>\n', '    <main>\n      <h1>Welcome</h1>\n');
     app.put(grown);
     assert.equal((await app.send('moved')).handed, 1);
-    assert.equal((await app.now('moved')).notWritten, 'the code has moved on since the page was rendered');
+    assert.deepEqual((await app.now('moved')).notWritten, { code: 'code-changed' });
     assert.equal(app.got(), grown);
     // Made again on the page as it is now, it is written into the second notice.
     await app.save(of('Saved', '<Notice', 1, 'fresh'));
@@ -653,7 +653,7 @@ test('a text in a prop of a shared package’s component is not written when the
     const answer = await talk('POST', '/api/send', {});
     assert.deepEqual([answer.sent, answer.handed], [2, 1]);
     const now = (await talk('GET', '/api/state')).edits;
-    assert.equal(now.find((one) => one.id === 'own').notWritten, 'a package the project uses holds the same words');
+    assert.deepEqual(now.find((one) => one.id === 'own').notWritten, { code: 'in-package' });
     assert.equal(readFileSync(join(site, 'src/page.tsx'), 'utf8'), code.replace('title="Archive"', 'title="Store away"'));
   } finally {
     await other.close();

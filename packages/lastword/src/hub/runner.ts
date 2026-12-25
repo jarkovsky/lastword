@@ -7,7 +7,8 @@ import { runPrompt, wordingsPrompt } from '../mcp/guide.js';
 import { type Edit, type EditResult, type Made, type SelfWrite, type VariationRequest, aboutPage } from '../shared/protocol.js';
 import { clipPicture } from './clips.js';
 import { ownEnvironment } from './environment.js';
-import { type Call, Census, recordTurn } from './restore.js';
+import { Census } from './census.js';
+import { type Call, recordTurn } from './record.js';
 import { OWN_AGENT, type Store } from './store.js';
 
 export interface RunnerOptions {
@@ -276,7 +277,7 @@ export class Runner {
     const ended = outcome.result !== null;
     const after = census && !ended ? await Census.gather(this.root) : undefined;
     this.editing = false;
-    const record = census ? recordTurn(census, calls, this.root, ended, after) : null;
+    const record = census ? recordTurn(census, calls, this.root, after) : null;
     if (record) store.addWrote(edits.map((edit) => edit.id), record);
     // What was replaced for a note is kept with it, however the run ended: the code holds it either way.
     // The store keeps it for notes only. A run tells nothing about which of several edits a replacement
@@ -377,7 +378,7 @@ export class Runner {
             if (part.type !== 'tool_use') continue;
             const step = this.stepOf(String(part.name), (part.input ?? {}) as Record<string, unknown>);
             if (step) this.store.log('step', step);
-            if (/^(Edit|Write|MultiEdit)$/.test(String(part.name)) && typeof part.id === 'string') {
+            if (/^(Edit|Write)$/.test(String(part.name)) && typeof part.id === 'string') {
               const call: Call = { tool: String(part.name), input: (part.input ?? {}) as Record<string, unknown> };
               called.set(part.id, call);
               outcome.calls.push(call);
@@ -430,9 +431,6 @@ export class Runner {
     const one = (from: unknown, to: unknown, all: unknown): Made =>
       typeof from === 'string' && typeof to === 'string' ? { file, from, to, ...(all === true ? { all: true } : {}) } : { file };
     if (tool === 'Edit') return [one(input.old_string, input.new_string, input.replace_all)];
-    if (tool === 'MultiEdit' && Array.isArray(input.edits)) {
-      return (input.edits as Record<string, unknown>[]).map((edit) => one(edit?.old_string, edit?.new_string, edit?.replace_all));
-    }
     // A file written whole: what it held before is not in the call.
     return [{ file }];
   }
@@ -447,7 +445,6 @@ export class Runner {
         return picture ? `Looking at picture ${picture.number} of the clip` : file ? `Reading ${file}` : '';
       }
       case 'Edit':
-      case 'MultiEdit':
         return file ? `Changing ${file}` : '';
       case 'Write':
         return file ? `Writing ${file}` : '';

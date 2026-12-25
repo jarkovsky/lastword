@@ -1,7 +1,8 @@
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MadeLog } from '../shared/protocol.js';
-import { type Wrote, noSecrets } from './restore.js';
+import { type Wrote, noSecrets } from './record.js';
+import { savedRefusal } from '../shared/why.js';
 
 /** What the hub keeps of one version of a note that its own agent built: what it wrote, whole, and what it replaced. */
 export interface VersionKept {
@@ -138,6 +139,7 @@ function readRecord(file: string): { turns: Wrote[]; versions: (VersionKept | nu
     const made = (log: MadeLog | undefined): boolean => log === undefined || Array.isArray(log?.list);
     if (!(turns as Wrote[]).every(whole)) return null;
     if (!(versions as (VersionKept | null)[]).every((one) => one === null || (!!one && whole(one.wrote) && made(one.made)))) return null;
+    for (const wrote of [...(turns as Wrote[]), ...(versions as (VersionKept | null)[]).flatMap((one) => one?.wrote ?? [])]) wrote.incomplete = savedRefusal(wrote.incomplete);
     return { turns: turns as Wrote[], versions: versions as (VersionKept | null)[] };
   } catch {
     return null;

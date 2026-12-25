@@ -8,8 +8,9 @@ import { Clips, type Recorded, fewerClips, forgetClips, heldClips } from './clip
 import { Looks } from './looks.js';
 import { Records } from './records.js';
 import { NOT_THE_SOURCE, type Place, type Written, placeFor, writeDirect } from './direct.js';
-import { CUT_OFF, OWN_ONLY, type Restored, SHARED, TOO_MUCH, type Wrote, incomplete, planAgain, planBack, recover, writePlan } from './restore.js';
-import { AGENT_AT_WORK, OUT_OF_CODE, Trial, listOf, madeOf } from './trial.js';
+import { type Wrote, incomplete } from './record.js';
+import { type Restored, planAgain, planBack, recover, writePlan } from './restore.js';
+import { OUT_OF_CODE, Trial, listOf, madeOf } from './trial.js';
 import {
   type AgentActivity,
   type AgentPresence,
@@ -35,7 +36,7 @@ import {
   notOffered,
   versionsToAsk,
 } from '../shared/protocol.js';
-import { ACROSS_TEXTS, HOLDS_VERSION, NOT_SHOWN, WRITES_NOTHING, handedLine } from '../shared/why.js';
+import { type Refusal, type TextReason, handedLine, savedRefusal } from '../shared/why.js';
 
 const AGENT_TIMEOUT_MS = 15_000;
 const MAX_FINISHED_EDITS = 200;
@@ -244,6 +245,9 @@ export class Store extends EventEmitter {
       for (const edit of saved.edits ?? []) {
         // Kinds of edit that an earlier version made and this one no longer has.
         if (!KINDS.has(edit.kind)) continue;
+        edit.notWritten = savedRefusal(edit.notWritten);
+        if (edit.versions) edit.versions.refused = savedRefusal(edit.versions.refused);
+        for (const version of edit.versions?.list ?? []) version.notKept = savedRefusal(version.notKept);
         // An agent that held an edit when the hub stopped is gone: offer the edit again. A version the page
         // was to take a picture of is still in the code, and an open page still takes it.
         if (edit.status === 'working' && !edit.versions?.waiting) {
@@ -592,7 +596,7 @@ export class Store extends EventEmitter {
       const edit = this.edits.get(id);
       // What a build of a version wrote is not on record until it ends: nothing says it is known.
       if (!edit || !isPinnedNote(edit) || (inRound(edit) && edit.versions.turn)) continue;
-      const cut = incomplete(CUT_OFF);
+      const cut = incomplete('killed');
       this.begun.set(id, cut);
       this.records.set(id, [...this.records.of(id), cut]);
     }
@@ -606,7 +610,7 @@ export class Store extends EventEmitter {
   addWrote(ids: string[], turn: Wrote): void {
     // Whichever note it was for, a turn known whole moves the elements of every note pinned in its files.
     if (turn.incomplete === undefined) this.carryPlaces(turn.files.map(({ file, before, after }) => ({ file, from: before, to: after })));
-    const kept = ids.length > 1 && (turn.files.length || turn.incomplete) ? incomplete(SHARED) : turn;
+    const kept = ids.length > 1 && (turn.files.length || turn.incomplete) ? incomplete('other-changes') : turn;
     for (const id of ids) {
       const edit = this.edits.get(id);
       if (!edit || !isPinnedNote(edit)) continue;
@@ -617,10 +621,10 @@ export class Store extends EventEmitter {
       if (inRound(edit) && edit.versions.turn) {
         // A turn of a note's versions goes alone. What a build wrote is that version's, the one it is to be;
         // an agent that put the code back left it as it was before the note, which the records of the versions hold.
-        if (edit.versions.turn === 'build') this.records.setVersion(id, edit.versions.list.length + 1, { wrote: fits ? kept : incomplete(TOO_MUCH) });
+        if (edit.versions.turn === 'build') this.records.setVersion(id, edit.versions.list.length + 1, { wrote: fits ? kept : incomplete('too-much') });
         continue;
       }
-      this.records.set(id, [...before, fits ? kept : incomplete(TOO_MUCH)]);
+      this.records.set(id, [...before, fits ? kept : incomplete('too-much')]);
     }
   }
 
@@ -786,11 +790,11 @@ export class Store extends EventEmitter {
     if (!versions.live && versions.dirty) return null;
     const kept = this.trial.swappable(this.records.version(id, number));
     let files: string[] | null = null;
-    let why: string | undefined;
+    let why: Refusal | undefined;
     if (versions.live === number) {
-      files = typeof kept === 'string' ? [] : kept.wrote.files.map((one) => one.file);
-    } else if (typeof kept === 'string' || this.trial.agentAtWork()) {
-      why = typeof kept === 'string' ? kept : AGENT_AT_WORK;
+      files = 'why' in kept ? [] : kept.wrote.files.map((one) => one.file);
+    } else if ('why' in kept || this.trial.agentAtWork()) {
+      why = 'why' in kept ? kept.why : { code: 'agent-at-work' };
     } else {
       const done = this.writeTurn(planAgain(kept.wrote), edit, `put version ${number} of a note in, which the person chose to use`);
       if (done.ok) files = done.files;
@@ -820,8 +824,8 @@ export class Store extends EventEmitter {
           : `Last Word put version ${number} in the code${files.length ? `: ${listOf(files)}` : ''}.`,
     );
     // From here the note is like any other: a rejection puts back what this version wrote, from its record.
-    if (typeof kept !== 'string') this.made.set(id, madeOf(kept.made));
-    this.records.endVersions(id, typeof kept !== 'string' ? kept.wrote : undefined);
+    if (!('why' in kept)) this.made.set(id, madeOf(kept.made));
+    this.records.endVersions(id, 'why' in kept ? undefined : kept.wrote);
     this.save();
     this.log('done', tried ? `Kept version ${number} in the code.` : `Put version ${number} in the code: ${listOf(files)}.`);
     this.changed();
@@ -859,9 +863,8 @@ export class Store extends EventEmitter {
    * for a note, for the agents that saw the code before it (`selfWrites`).
    */
   private writeTurn(plan: ReturnType<typeof planBack>, edit: Edit, did: string): Restored {
-    if ('why' in plan) return { ok: false, why: plan.why };
     const done = writePlan(this.root, plan);
-    if (done.ok) {
+    if (done.ok && !('why' in plan)) {
       this.index.refresh(true);
       this.carryPlaces(plan.changes);
       const note = lastAsked(edit).slice(0, MAX_SELF_NOTE);
@@ -981,17 +984,17 @@ export class Store extends EventEmitter {
       if (edit.status === 'pending' && edit.kind !== 'note') {
         if (!this.options.direct) {
           // With nothing written directly at all, the person chose that, and the activity need not say it each time.
-          edit.notWritten = WRITES_NOTHING;
+          edit.notWritten = { code: 'writes-nothing' };
           this.handOver(edit);
         } else if (edit.kind === 'text') {
           certain.push(edit);
         } else {
           // Words retyped across several texts are never written directly.
-          this.handOver(edit, ACROSS_TEXTS);
+          this.handOver(edit, { code: 'across-texts' });
         }
       } else if (edit.direct && edit.status === 'mismatch') {
         this.takeBack(edit);
-        this.handOver(edit, NOT_SHOWN);
+        this.handOver(edit, { code: 'not-shown' });
       } else {
         // Versions sent again after they came to nothing are made anew. One that may be in the code is put back first,
         // and the round ends with what was pictured.
@@ -1027,7 +1030,7 @@ export class Store extends EventEmitter {
    * Gives an edit to the agent. `notWritten` is why the dev server did not write a retyped text itself,
    * when it tried: the person is told it, on the change and in the activity.
    */
-  private handOver(edit: Edit, notWritten?: string): void {
+  private handOver(edit: Edit, notWritten?: Refusal): void {
     if (notWritten) {
       edit.notWritten = notWritten;
       this.log('handed', handedLine(edit));
@@ -1058,11 +1061,11 @@ export class Store extends EventEmitter {
   }
 
   /** Writes one text where it was placed, unless the file holds a version of a note, which must come out as it went in. */
-  private writeText(edit: Edit, place: Place | { why: string }): Written {
+  private writeText(edit: Edit, place: Place | { why: TextReason }): Written {
     if ('why' in place) return { written: false, why: place.why };
     for (const { id, versions } of this.edits.values()) {
       const number = versions?.live ?? versions?.waiting;
-      if (number && this.records.version(id, number)?.wrote.files.some((one) => one.file === place.source.file)) return { written: false, why: HOLDS_VERSION };
+      if (number && this.records.version(id, number)?.wrote.files.some((one) => one.file === place.source.file)) return { written: false, why: 'holds-version' };
     }
     return writeDirect(this.index, edit, place);
   }
@@ -1086,7 +1089,7 @@ export class Store extends EventEmitter {
     for (const { edit, place } of placed) {
       const done = this.writeText(edit, place);
       if (!done.written) {
-        this.handOver(edit, done.why);
+        this.handOver(edit, { code: done.why });
         continue;
       }
       const { file, to } = done.change;
@@ -1402,7 +1405,7 @@ export class Store extends EventEmitter {
           if (edit.versions.turn === 'build') edit.versions.dirty = true;
         }
         // What an agent of the person's own changes is not seen: from here on the hub cannot put the note back itself.
-        if (agent !== OWN_AGENT) this.addWrote([edit.id], incomplete(OWN_ONLY));
+        if (agent !== OWN_AGENT) this.addWrote([edit.id], incomplete('own-agent'));
       });
     }
     if (only !== 'edits') {
@@ -1466,7 +1469,7 @@ export class Store extends EventEmitter {
         if (edit.undo && result.status !== 'failed') this.atBefore(edit);
         else if (!seen) {
           this.markPartial(edit.id);
-          this.addWrote([edit.id], incomplete(OWN_ONLY));
+          this.addWrote([edit.id], incomplete('own-agent'));
         }
       }
       if (edit.status === 'landed') {
@@ -1508,9 +1511,9 @@ export class Store extends EventEmitter {
         const says = (result.note ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_SAYS);
         // Whether the hub can put this version in and take it out by itself: what its build wrote is kept whole.
         const kept = this.trial.swappable(this.records.version(edit.id, number));
-        versions.list.push({ says: says || `Version ${number}`, ...(typeof kept === 'string' ? { notKept: kept } : { kept: true }) });
+        versions.list.push({ says: says || `Version ${number}`, ...('why' in kept ? { notKept: kept.why } : { kept: true }) });
         // What the agent replaced for it, for an agent that is to take it out when the hub cannot.
-        if (typeof kept !== 'string') this.records.setVersion(edit.id, number, { ...kept, made: madeOf(this.made.get(edit.id)) });
+        if (!('why' in kept)) this.records.setVersion(edit.id, number, { ...kept, made: madeOf(this.made.get(edit.id)) });
         versions.waiting = versions.list.length;
         this.awaitPicture(edit);
         return undefined;

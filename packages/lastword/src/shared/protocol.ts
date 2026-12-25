@@ -3,6 +3,8 @@
  * This file must stay free of Node and DOM imports: all three sides load it.
  */
 
+import type { Refusal } from './why.js';
+
 export interface SourceRange {
   file: string;
   start: number;
@@ -233,8 +235,8 @@ export interface Version {
    * person to try and take it out again by itself. Only a version the hub's own agent built can be.
    */
   kept?: boolean;
-  /** Why it is not kept, in the dev server's words: a person is told it in plain words (`shared/why.ts`). */
-  notKept?: string;
+  /** Why it is not kept. */
+  notKept?: Refusal;
 }
 
 /**
@@ -265,8 +267,8 @@ export interface Versions {
   live?: number;
   /** The page that tries it, by the tab it is in, so that only that page ends the trial when it goes. */
   liveIn?: string;
-  /** Why the hub did not put a version in or take one out when it was to, in the dev server's words. */
-  refused?: string;
+  /** Why the hub did not put a version in or take one out when it was to. */
+  refused?: Refusal;
 }
 
 /** How many versions a person can ask for, and how many they are offered to begin with. */
@@ -332,9 +334,8 @@ export interface Edit {
   /**
    * For a retyped text that went to the agent: why the dev server did not write it into the code itself.
    * For a note that went to the agent: why the dev server did not put its code back, or a chosen version in, itself.
-   * In the dev server's own words: a person is told it only in plain words (`shared/why.ts`).
    */
-  notWritten?: string;
+  notWritten?: Refusal;
   /** For a revert, the edit it undoes. */
   reverts?: string;
   /**

@@ -253,7 +253,7 @@ test('a file changed underneath a version being tried is left alone: the note sa
   assert.equal(source(), changed);
   assert.deepEqual([refused.status, refused.versions.live, refused.versions.dirty], ['failed', 1, true]);
   assert.equal(refused.result, 'Version 1 is still in the code.');
-  assert.equal(refused.versions.refused, 'a file changed since the agent wrote it: src/App.tsx');
+  assert.deepEqual(refused.versions.refused, { code: 'changed-since', file: 'src/App.tsx' });
   // Nothing else is tried, kept or handed out meanwhile.
   assert.ok((await tryIt('n4', 3)).error);
   assert.deepEqual(await call('POST', '/api/versions/keep', { id: 'n4' }), { gone: false });
@@ -277,7 +277,7 @@ test('trying is refused while an agent is at work in the code', async () => {
   await call('POST', '/api/send', { ids: ['n6'] });
   await until(async () => (await editOf('n6'))?.status === 'working', 'the agent to be at work');
   const refused = await tryIt('n5', 1);
-  assert.deepEqual([refused.versions.live, refused.versions.refused], [undefined, 'an agent is at work in the code']);
+  assert.deepEqual([refused.versions.live, refused.versions.refused], [undefined, { code: 'agent-at-work' }]);
   asOriginal();
   await call('POST', '/api/agent/stop', {});
   await settled('n6', (edit) => edit.status !== 'working');
@@ -357,7 +357,7 @@ test('a hub started again finds a file of the version changed since: it writes n
   assert.equal(styles(), css);
   const edit = await editOf('n10');
   assert.deepEqual([edit.status, edit.result, edit.versions.live], ['failed', 'Version 2 is still in the code.', 2]);
-  assert.equal(edit.versions.refused, 'a file changed since the agent wrote it: src/styles.css');
+  assert.deepEqual(edit.versions.refused, { code: 'changed-since', file: 'src/styles.css' });
   // "Use this one" keeps the code as it is now.
   const used = await call('POST', '/api/versions/use', { id: 'n10', version: 2 });
   assert.deepEqual([used.status, used.result], ['landed', 'Last Word left the code as it is now, with version 2 in it.']);
@@ -396,13 +396,13 @@ test('versions an agent of the person own built stay pictures: it puts each back
   }
   const ready = await settled('n11');
   assert.equal(ready.status, 'landed');
-  assert.deepEqual([ready.versions.list[0].kept, ready.versions.list[0].notKept], [undefined, "the record is not complete: an agent of the person's own worked on the note"]);
+  assert.deepEqual([ready.versions.list[0].kept, ready.versions.list[0].notKept], [undefined, { code: 'own-agent' }]);
   const refused = await tryIt('n11', 1);
-  assert.deepEqual([refused.versions.live, refused.versions.refused], [undefined, "the record is not complete: an agent of the person's own worked on the note"]);
+  assert.deepEqual([refused.versions.live, refused.versions.refused], [undefined, { code: 'own-agent' }]);
   asOriginal();
   // Used, it goes back to that agent, which builds it again.
   const used = await call('POST', '/api/versions/use', { id: 'n11', version: 1 });
-  assert.deepEqual([used.status, used.versions.chosen, used.versions.turn, used.notWritten], ['sent', 1, 'use', "the record is not complete: an agent of the person's own worked on the note"]);
+  assert.deepEqual([used.status, used.versions.chosen, used.versions.turn, used.notWritten], ['sent', 1, 'use', { code: 'own-agent' }]);
   const again = await work();
   assert.deepEqual([again.versions.turn, again.versions.chosen], ['use', 1]);
   await report({ id: 'n11', status: 'applied', note: 'Built version 1 for good.' });
@@ -664,12 +664,12 @@ test('a version that is not put in leaves the code as it is, and why it was not 
   const changed = source();
   const refused = await tryIt('n18', 2);
   assert.deepEqual([refused.status, refused.versions.live, refused.versions.dirty], ['landed', undefined, undefined]);
-  assert.equal(refused.versions.refused, 'a file changed since the agent wrote it: src/App.tsx');
+  assert.deepEqual(refused.versions.refused, { code: 'changed-since', file: 'src/App.tsx' });
   assert.equal(source(), changed);
   assert.equal(styles(), STYLES);
   // Another version looked at: the page says so with 0, and the reason goes.
   assert.equal((await tryIt('n18', 0)).versions.refused, undefined);
-  assert.equal((await tryIt('n18', 2)).versions.refused, 'a file changed since the agent wrote it: src/App.tsx');
+  assert.deepEqual((await tryIt('n18', 2)).versions.refused, { code: 'changed-since', file: 'src/App.tsx' });
   // Tried again once the file is as it was, the version goes in, and the reason goes with that too.
   writeFileSync(join(root, 'src/App.tsx'), ORIGINAL);
   const tried = await tryIt('n18', 2);
@@ -689,7 +689,7 @@ test('a version whose build changed a file that may hold secrets is not put in, 
     await shoot('n19', 1, 'grid', /cards grid/);
     await shoot('n19', 2, 'row', /cards row[^]*display: flex/);
     const ready = await settled('n19');
-    const why = 'the record is not complete: a file that may hold secrets is not kept: .env';
+    const why = { code: 'secret', file: '.env' };
     assert.deepEqual([ready.versions.list[0].notKept, ready.versions.list[1].notKept], [why, undefined]);
     // Its build was put back, by the agent from what it replaced, since the hub keeps no copy of that file.
     asOriginal();

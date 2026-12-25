@@ -1,7 +1,7 @@
 import { type AgentActivity, type Edit, type MadeLog, type Versions, inRound } from '../shared/protocol.js';
-import { WRITES_NOTHING } from '../shared/why.js';
+import type { BackReason, Refusal } from '../shared/why.js';
 import type { Records, VersionKept } from './records.js';
-import { NO_RECORD, type Restored, notComplete, planAgain, planBack, since, standing } from './restore.js';
+import { type Restored, planAgain, planBack, standing } from './restore.js';
 
 /**
  * A version of a note in the code, put in and taken out again by the hub itself, from the record of its build
@@ -21,8 +21,6 @@ import { NO_RECORD, type Restored, notComplete, planAgain, planBack, since, stan
  * that is loaded again, as a swap of the code itself may cause, is back well within it; one that was closed is not.
  */
 export const TRIAL_GONE_MS = 8_000;
-/** Why a version is not tried while an agent is at work, in the dev server's words. */
-export const AGENT_AT_WORK = 'an agent is at work in the code';
 /** A note's versions with none of them in the code. */
 export const OUT_OF_CODE = { live: undefined, liveIn: undefined, dirty: undefined, refused: undefined } as const satisfies Partial<Versions>;
 /** A copy of what was replaced for a version, to hand an agent that puts it back; with none kept, a list that says it misses everything. */
@@ -64,7 +62,7 @@ export class Trial {
    */
   takeOutBuilt(edit: Edit & { versions: Versions }, number: number): boolean {
     const kept = this.swappable(this.store.records.version(edit.id, number));
-    if (typeof kept === 'string') return false;
+    if ('why' in kept) return false;
     const done = this.store.writeTurn(planBack([kept.wrote]), edit, `took version ${number} of a note out again, once the page had its picture`);
     if (!done.ok) {
       edit.versions.refused = done.why;
@@ -77,11 +75,11 @@ export class Trial {
     return true;
   }
 
-  /** The record of a version, when the hub may write from it; otherwise why not, in the dev server's words. */
-  swappable(kept: VersionKept | null): VersionKept | string {
-    if (!this.store.options.direct) return WRITES_NOTHING;
-    if (!kept) return NO_RECORD;
-    return notComplete(kept.wrote) ?? kept;
+  /** The record of a version, when the hub may write from it; otherwise why not. */
+  swappable(kept: VersionKept | null): VersionKept | { why: Refusal<BackReason> } {
+    if (!this.store.options.direct) return { why: { code: 'writes-nothing' } };
+    if (!kept) return { why: { code: 'no-record' } };
+    return kept.wrote.incomplete ? { why: kept.wrote.incomplete } : kept;
   }
 
   /** Whether an agent is at work on any edit: then the hub puts no version in, since it could change the same files. */
@@ -118,8 +116,8 @@ export class Trial {
     }
     if (versions.dirty || versions.list[number - 1]?.seen !== 'shown') return null;
     const kept = this.swappable(this.store.records.version(id, number));
-    if (typeof kept === 'string' || this.agentAtWork()) {
-      versions.refused = typeof kept === 'string' ? kept : AGENT_AT_WORK;
+    if ('why' in kept || this.agentAtWork()) {
+      versions.refused = 'why' in kept ? kept.why : { code: 'agent-at-work' };
       this.store.changed();
       return edit;
     }
@@ -153,7 +151,7 @@ export class Trial {
     if (!number) return true;
     this.endWatch(edit.id);
     const kept = this.swappable(this.store.records.version(edit.id, number));
-    const done = typeof kept === 'string' ? ({ ok: false, why: kept } as const) : this.store.writeTurn(planBack([kept.wrote]), edit, `took version ${number} of a note out again, after the person tried it`);
+    const done = 'why' in kept ? ({ ok: false, why: kept.why } as const) : this.store.writeTurn(planBack([kept.wrote]), edit, `took version ${number} of a note out again, after the person tried it`);
     if (done.ok) {
       Object.assign(versions, OUT_OF_CODE);
       this.store.made.delete(edit.id);
@@ -168,7 +166,7 @@ export class Trial {
   }
 
   /** A version is in the code and the hub could not take it out: the note says so, and an agent puts it back when asked. */
-  private stuck(edit: Edit & { versions: Versions }, number: number, why: string): void {
+  private stuck(edit: Edit & { versions: Versions }, number: number, why: Refusal): void {
     Object.assign(edit.versions, { live: number, liveIn: undefined, dirty: true, refused: why });
     edit.status = 'failed';
     edit.result = `Version ${number} is still in the code.`;
@@ -191,7 +189,7 @@ export class Trial {
       return;
     }
     if (where?.at === 'neither') {
-      this.stuck(edit, number, since(where.file));
+      this.stuck(edit, number, { code: 'changed-since', file: where.file });
       this.store.save();
       this.store.changed();
       return;

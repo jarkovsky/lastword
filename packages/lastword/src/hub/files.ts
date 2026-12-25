@@ -1,6 +1,34 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, constants, copyFileSync, linkSync, lstatSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { type Stats, chmodSync, constants, copyFileSync, linkSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+
+/** How large a file may be and still be kept whole. */
+export const MAX_FILE = 1024 * 1024;
+
+/**
+ * A file's bytes; null when there is nothing there, undefined when it is no plain file, or too large to keep.
+ * A file with a second name counts as none unless `linked`: replaced, it would keep the old bytes under that name.
+ */
+export function bytesAt(path: string, linked = false): Buffer | null | undefined {
+  try {
+    const stat = lstatSync(path);
+    return stat.isFile() && stat.size <= MAX_FILE && (linked || stat.nlink < 2) ? readFileSync(path) : undefined;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined;
+  }
+}
+
+/** Whether what `bytesAt` found is exactly this text, or, for null, no file. */
+export const holds = (found: Buffer | null | undefined, text: string | null): boolean => (text === null ? found === null : !!found?.equals(Buffer.from(text)));
+
+/** What is at a path, if anything is. */
+export function statOf(path: string): Stats | undefined {
+  try {
+    return lstatSync(path);
+  } catch {
+    return undefined;
+  }
+}
 
 /** A name beside a file that only Last Word uses, for what is to replace the file or what it held. */
 export const beside = (path: string): string => join(dirname(path), `.${basename(path)}.lastword-${randomBytes(4).toString('hex')}`);
@@ -12,8 +40,8 @@ export const isBeside = (path: unknown, target: string): path is string =>
 /** Writes what is to replace `target` to `temp`, with the mode of the file it replaces. */
 export function writeAside(temp: string, target: string, content: string): void {
   writeFileSync(temp, content, { flag: 'wx' });
-  const mode = modeOf(target);
-  if (mode !== undefined) chmodSync(temp, mode);
+  const mode = statOf(target)?.mode;
+  if (mode !== undefined) chmodSync(temp, mode & 0o7777);
 }
 
 /** Replaces a file whole: whatever stops the write, the file holds all it held or all it is to hold. */
@@ -55,13 +83,5 @@ export function removeFile(path: string): void {
     unlinkSync(path);
   } catch {
     // Gone already.
-  }
-}
-
-function modeOf(path: string): number | undefined {
-  try {
-    return lstatSync(path).mode & 0o7777;
-  } catch {
-    return undefined;
   }
 }
