@@ -88,6 +88,19 @@ test('does not look inside node_modules', () => {
   assert.equal(index.count('Get paid faster'), 1);
 });
 
+test('reads a page in a folder named build or public, and no output folder of a package', () => {
+  const index = project({
+    'app/build/page.tsx': 'export default () => <h1>Build it</h1>;\n',
+    'app/public/page.tsx': 'export default () => <h1>Open to all</h1>;\n',
+    'dist/page.js': "export const title = 'Build it';\n",
+    'packages/ui/package.json': { name: 'ui' },
+    'packages/ui/build/index.js': "export const title = 'Build it';\n",
+    'app/.next/page.js': "export const title = 'Build it';\n",
+  });
+  assert.equal(index.resolve({ text: 'Build it', parent: 'app/build/page.tsx:1:22' }).confidence, 'exact');
+  assert.deepEqual([index.count('Build it'), index.count('Open to all')], [1, 1]);
+});
+
 // ---- Following the code from the element to the string ----
 
 /** The stamp of the element that opens with `opening` in a file of `source`, the `nth` one of them. */

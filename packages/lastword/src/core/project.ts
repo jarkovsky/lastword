@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, posix, relative, sep } from 'node:path';
+import { secretLike } from '../hub/secrets.js';
 import type { ResolveQuery, Resolution, SourceRange, TextPart } from '../shared/protocol.js';
 import { type ElementInfo, type FileAnalysis, type Literal, analyzeSource, rangeOf } from './analyze.js';
 import { type Node, normalizeText, parseStrict, stringValue } from './ast.js';
@@ -9,11 +10,14 @@ import { parseStamp, stampableName } from './stamp.js';
 import { traceText } from './trace.js';
 import { type Tree, attributeName, hostElement, nameOf, treeOf } from './tree.js';
 
-const IGNORED_DIRS = new Set([
-  'node_modules', '.git', '.next', 'dist', 'build', 'out', 'coverage', 'public',
-  '.lastword', '.turbo', '.vercel', '.cache', '.output', '.svelte-kit',
-]);
-const SOURCE_FILE = /\.([cm]?[jt]sx?|mdx?|markdown)$/;
+const IGNORED_DIRS = new Set(['node_modules', '.git', '.next', '.lastword', '.turbo', '.vercel', '.cache', '.output', '.svelte-kit']);
+/**
+ * The files looked for by their names, and the folders left out where they stand beside a package.json: further in,
+ * such a name may be a page's, as in `app/build/page.tsx`. Code in `public` is served as it is; translations are often kept there.
+ */
+const OUTPUT = ['dist', 'build', 'out', 'coverage'];
+const SOURCES = { files: /(?<!\.d)\.([cm]?[jt]sx?|mdx?|markdown)$/, leaveOut: [...OUTPUT, 'public'] };
+const JSON_FILES = { files: /\.json$/, leaveOut: OUTPUT };
 const MAX_FILE_SIZE = 512 * 1024;
 const REFRESH_INTERVAL_MS = 300;
 
@@ -107,45 +111,54 @@ export class ProjectIndex implements Files {
     this.lastRefresh = now;
 
     const seen = new Set<string>();
-    const visit = (dir: string): void => {
-      let entries;
-      try {
-        entries = readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const entry of entries) {
-        if (entry.isDirectory()) {
-          if (!IGNORED_DIRS.has(entry.name)) visit(join(dir, entry.name));
-          continue;
-        }
-        if (!entry.isFile() || !SOURCE_FILE.test(entry.name) || entry.name.endsWith('.d.ts')) continue;
-        const absolute = join(dir, entry.name);
-        const file = relative(this.root, absolute).split(sep).join('/');
-        if (this.skip?.test(file)) continue;
-        seen.add(file);
-        let stat;
-        try {
-          stat = statSync(absolute);
-        } catch {
-          continue;
-        }
-        const cached = this.files.get(file);
-        if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) continue;
-        let analysis: FileAnalysis | null = null;
-        if (stat.size <= MAX_FILE_SIZE) {
-          try {
-            const code = readFileSync(absolute, 'utf8');
-            analysis = MARKDOWN_FILE.test(file) ? analyzeMarkdown(code, file) : analyzeSource(code, file);
-          } catch {
-            analysis = null;
-          }
-        }
-        this.files.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, analysis, reads: readsOf(analysis) });
-      }
-    };
-    visit(this.root);
+    for (const file of this.walk(SOURCES)) {
+      seen.add(file);
+      this.update(file);
+    }
     for (const file of this.files.keys()) if (!seen.has(file)) this.files.delete(file);
+  }
+
+  /** The project's files of a kind, by their path from the root. */
+  private *walk(kind: typeof SOURCES, dir = this.root): Generator<string> {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const ofPackage = dir === this.root || entries.some((entry) => entry.name === 'package.json');
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!IGNORED_DIRS.has(entry.name) && !(ofPackage && kind.leaveOut.includes(entry.name))) yield* this.walk(kind, path);
+      } else if (entry.isFile() && kind.files.test(entry.name)) {
+        const file = relative(this.root, path).split(sep).join('/');
+        if (!this.skip?.test(file)) yield file;
+      }
+    }
+  }
+
+  /** Reads a source file again if it changed. */
+  private update(file: string): void {
+    const path = join(this.root, file);
+    let stat;
+    try {
+      stat = statSync(path);
+    } catch {
+      return;
+    }
+    const cached = this.files.get(file);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return;
+    let analysis: FileAnalysis | null = null;
+    if (stat.size <= MAX_FILE_SIZE) {
+      try {
+        const code = readFileSync(path, 'utf8');
+        analysis = MARKDOWN_FILE.test(file) ? analyzeMarkdown(code, file) : analyzeSource(code, file);
+      } catch {
+        analysis = null;
+      }
+    }
+    this.files.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, analysis, reads: readsOf(analysis) });
   }
 
   /** The element a stamp points at, or null when the source has moved on. */
@@ -181,6 +194,11 @@ export class ProjectIndex implements Files {
 
   has(file: string): boolean {
     return this.files.has(file);
+  }
+
+  /** Whether what a file holds is known. It is not when the file is too large, does not parse, or is in an output folder. */
+  knows(file: string): boolean {
+    return !!this.files.get(file)?.analysis;
   }
 
   /** When a source file last changed, as of the last refresh, or undefined when it is no such file. */
@@ -219,6 +237,13 @@ export class ProjectIndex implements Files {
     this.refresh();
     const wanted = normalizeText(text);
     return wanted ? this.showing(wanted).length : 0;
+  }
+
+  /** Whether a JSON file of the project, such as a translation, holds this text. A page may show it, and no place in one is looked for. */
+  inJson(text: string): boolean {
+    const wanted = normalizeText(text);
+    for (const file of this.walk(JSON_FILES)) if (!secretLike(file) && jsonHolds(join(this.root, file), wanted)) return true;
+    return false;
   }
 
   /** Every piece of fixed text in the project that reads as `wanted`, which is already normalized. */
@@ -288,6 +313,19 @@ export class ProjectIndex implements Files {
 
     return { kind: 'data' };
   }
+}
+
+function jsonHolds(path: string, wanted: string): boolean {
+  let found = false;
+  try {
+    if (statSync(path).size > MAX_FILE_SIZE) return false;
+    JSON.parse(readFileSync(path, 'utf8'), (_, value) => {
+      found ||= typeof value === 'string' && normalizeText(value) === wanted;
+    });
+  } catch {
+    // Not JSON a page could read.
+  }
+  return found;
 }
 
 /** Props whose names a person reads as words on the page: `label`, `title`, `placeholder`, `emptyText`, `confirmLabel`. */
