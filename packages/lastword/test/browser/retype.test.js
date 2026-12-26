@@ -45,7 +45,7 @@ describe('retyping a text', () => {
     await page.keyboard.press('Escape');
   });
 
-  test('only the words can be changed: no formatting, no new line, and a text cannot be emptied', async (page) => {
+  test('takes words and nothing else: no formatting, no new line, no empty text', async (page) => {
     await click(page, page.locator('main h1'));
     await typed(page).waitFor();
     // The card beside the text has nothing to format with, or to delete and duplicate with.
@@ -78,7 +78,7 @@ describe('retyping a text', () => {
     assert.equal(await page.locator('main h1:visible').textContent(), HEADING);
   });
 
-  test('a long new text that does not fit its box in the card shows that there is more, at the edge where the rest is', async (page) => {
+  test('a new text too long for its box in the card shows that there is more', async (page) => {
     const body = page.locator('.card p').first();
     await retype(page, body, `${LONG} `.repeat(8).trim());
     await recorded();
@@ -114,7 +114,7 @@ describe('retyping a text', () => {
     assert.ok(end.top < end.bottom - 8, `more above: ${JSON.stringify(end)}`);
   });
 
-  test('the words a text had are shown in place while a button is held, before it is sent, while the agent has it and once it landed', async (page) => {
+  test('the old words are shown while a button is held, before and after it landed', async (page) => {
     plan({ mode: 'hang' });
     const body = page.locator('.card p').first();
     await body.evaluate((element) => element.scrollIntoView({ block: 'center' }));
@@ -171,7 +171,7 @@ describe('retyping a text', () => {
     assert.equal((await edits())[0].id, edit.id);
   });
 
-  test('a place in the code opens in the code editor, from the keyboard and mouse and from the card beside the text', async (page) => {
+  test('its place in the code opens in the code editor', async (page) => {
     const { x, y } = await point(page.locator('main h1'));
     await page.keyboard.down('Alt');
     await page.mouse.click(x, y);

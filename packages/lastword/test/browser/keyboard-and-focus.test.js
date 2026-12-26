@@ -37,7 +37,7 @@ describe('the keyboard and the pointer', () => {
     await page.evaluate(() => document.getElementById('tip-probe').remove());
   });
 
-  test('the Live switch is explained in the editor itself, on pointing and from the keyboard, and the explanation says which mode is on', async (page) => {
+  test('the Live switch is explained on pointing and from the keyboard', async (page) => {
     const tip = ui(page, '.tip');
     const said = async () => ({
       heading: await tip.locator('strong').textContent(),
@@ -110,7 +110,7 @@ describe('the keyboard and the pointer', () => {
     await tip.waitFor({ state: 'hidden' });
   });
 
-  test('Tab and Shift+Tab go round the editor from every card and box that takes the keyboard, and never into the page', async (page) => {
+  test('Tab goes round the editor from every card and box, never into the page', async (page) => {
     const round = async (...parts) => {
       for (const key of ['Shift+Tab', 'Tab']) wentRound(await goRound(page, key), ...parts);
     };
@@ -167,11 +167,11 @@ describe('the keyboard and the pointer', () => {
     }
   });
 
-  test('a button is explained when the pointer comes to it from elsewhere in the editor, on its card or on a pin, and the explanation goes when the pointer moves on', async (page) => {
+  test('a button is explained when the pointer comes to it from inside the editor', async (page) => {
     await explainedAcross(page, page.locator('main h1'));
   });
 
-  test('text in a dialog is retyped with its marker held to it, and markers behind the dialog do not show through', async (page) => {
+  test('text in a dialog is retyped, and markers behind the dialog do not show', async (page) => {
     await retype(page, page.locator('.invoices th').first(), 'Number');
     await recorded();
     await until(async () => (await markerOn(page, 'th'))?.drawn, 'the marker on the table heading');
@@ -222,7 +222,7 @@ describe('the keyboard and the pointer', () => {
     await page.keyboard.press('Escape');
   });
 
-  test("the editor's own fields take the typing on a page that traps focus and hides everything else", async (page) => {
+  test("the editor's fields take the typing on a page that traps focus", async (page) => {
     // What a modal from a UI library does to the rest of the page while it is open.
     await page.evaluate(() => {
       const inside = document.querySelector('.hero');
@@ -263,7 +263,7 @@ describe('the keyboard and the pointer', () => {
     assert.equal(edit.target.tag, 'p');
   });
 
-  test('the text being typed keeps the keyboard on a page where focus follows the pointer', async (page) => {
+  test('the text being typed keeps the keyboard where focus follows the pointer', async (page) => {
     // What a menu from a UI library does: the item under the pointer gets focus,
     // and the menu takes it back when the pointer leaves the item.
     await page.evaluate(() => {

@@ -29,7 +29,7 @@ const beginNote = async (page, locator, text) => {
 };
 
 describe('what a person began', () => {
-  test('a note being written is kept whatever takes the place of its box, and only Escape turns it away', async (page) => {
+  test('a note being written is kept until Escape turns it away', async (page) => {
     await retype(page, page.locator('.activity-list li').nth(1), 'We reminded Northwind');
     await recorded();
 
@@ -51,7 +51,7 @@ describe('what a person began', () => {
     assert.deepEqual((await notes()).sort(), ['Leave out the AI', 'Say it in fewer words']);
   });
 
-  test('a note being written outlasts its element, when new code puts another in its place', async (page) => {
+  test('a note being written outlasts its element, when new code replaces it', async (page) => {
     await beginNote(page, heading(page), 'Promise less');
     change(`<h2>${HEADING}</h2>`, `<h4>${HEADING}</h4>`);
     await page.locator('.features h4').waitFor();
@@ -61,7 +61,7 @@ describe('what a person began', () => {
     await until(async () => (await notes()).includes('Promise less'), 'the note to be kept');
   });
 
-  test('a page that is to be loaded again waits until nothing that is being written would be lost', { opens: false }, async () => {
+  test('a page is not loaded again while something is being written', { opens: false }, async () => {
     // The stand-in changes the first place that holds the words, which is not the one retyped: this page never shows it.
     change(
       '      <section className="activity" id="activity">',
@@ -90,16 +90,17 @@ describe('what a person began', () => {
     assert.equal(await loadedAgain(), false);
     assert.equal(await noteField(page).inputValue(), 'Not finished yet');
 
-    // A message that is being written holds it as well.
+    // A message that is being written holds it as well, once the note is given up.
     const message = ui(page, 'textarea[aria-label="Message for the agent"]');
     await click(page, message);
     await page.keyboard.type('And this');
-    await until(async () => (await notes()).includes('Not finished yet'), 'the note to be kept').catch(() => undefined);
+    await click(page, noteField(page));
+    await page.keyboard.press('Escape');
+    await noteField(page).waitFor({ state: 'detached' });
     await page.waitForTimeout(2000);
     assert.equal(await loadedAgain(), false);
+    assert.equal(await message.inputValue(), 'And this');
     await message.fill('');
-    await page.keyboard.press('Escape');
-    await page.keyboard.press('Escape');
     await until(loadedAgain, 'the page to be loaded again once nothing is being written');
   });
 
@@ -137,7 +138,7 @@ describe('what a person began', () => {
     assert.equal(await status(page), '1 with the agent');
   });
 
-  test('a text the app puts other words into is looked up again: data that takes the place of copy cannot be typed over', { opens: false }, async () => {
+  test('a text the app puts data into can no longer be typed over', { opens: false }, async () => {
     change("import { Button }", "import { useEffect, useState } from 'react';\nimport { Button }");
     change('export function App() {', "function Owner() {\n  const [name, setName] = useState('');\n  useEffect(() => {\n    window.arrive = setName;\n  }, []);\n  return <p className=\"owner\">{name || 'Looking up the owner'}</p>;\n}\n\nexport function App() {");
     change('<section className="activity" id="activity">', '<section className="activity" id="activity">\n        <Owner />');
@@ -154,7 +155,7 @@ describe('what a person began', () => {
     assert.equal(await typed(page).count(), 0);
   });
 
-  test('a click that is followed by Escape before the dev server answers starts nothing', async (page) => {
+  test('Escape before the dev server answers a click starts nothing', async (page) => {
     let answer;
     const held = new Promise((resolve) => (answer = resolve));
     let asked = 0;
@@ -172,7 +173,7 @@ describe('what a person began', () => {
     assert.equal(await typed(page).count(), 0);
   });
 
-  test('the picture of how an element was is asked for again when it did not come the first time', async (page) => {
+  test('the picture of how an element was is asked for again when it did not come', async (page) => {
     plan({ mode: 'apply', changes: [{ file: source, from: '<header className="hero">', to: '<header className="hero" style={{ background: "#fde68a" }}>' }] });
     const hero = page.locator('header.hero');
     await hero.evaluate((element) => element.scrollIntoView({ block: 'center' }));
@@ -193,7 +194,7 @@ describe('what a person began', () => {
     assert.equal(asked, 2);
   });
 
-  test('while a change that was asked for is waited for, the editor looks for it at one steady pace', { mode: 'off' }, async (page) => {
+  test('the editor looks for a change it waits for at one steady pace', { mode: 'off' }, async (page) => {
     const save = (id, after) => {
       const now = Date.now();
       const edit = { id, kind: 'text', page: '/', target: { parent: 'src/Gone.tsx:1:1', callers: [], tag: 'h6' }, before: 'Not on this page', after, reach: 0, status: 'pending', createdAt: now, updatedAt: now };
@@ -219,7 +220,7 @@ describe('what a person began', () => {
     assert.ok(waits > 0 && waits <= 8, `it waited ${waits} times in two seconds`);
   });
 
-  test('the button of a hidden editor is back at once when the page takes it out, as hydration may', { hidden: true }, async (page) => {
+  test('the button of a hidden editor is back at once when the page takes it out', { hidden: true }, async (page) => {
     await page.waitForTimeout(500);
     await page.evaluate(() => {
       document.querySelector('last-word-root').remove();

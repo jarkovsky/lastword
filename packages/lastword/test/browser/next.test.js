@@ -74,7 +74,7 @@ describe('on the Next.js demo', () => {
     }
   });
 
-  test('a label only a screen reader hears is kept when the words beside it are retyped, once React has the page', async (page) => {
+  test('a label only a screen reader hears is kept once React has the page', async (page) => {
     const line = page.locator('.hero .trial');
     const SEEN = 'Try every plan for 14 days before you pay.';
     assert.equal(await line.textContent(), `Trial: ${SEEN}`);
@@ -94,7 +94,7 @@ describe('on the Next.js demo', () => {
     assert.deepEqual(await line.evaluate((element) => [...element.children].map((child) => [child.className, child.textContent])), [['sr-only', 'Trial: ']]);
   });
 
-  test("what is sent from a server component's page is made in the code, and the page shows it without loading again", async (page) => {
+  test('what the agent makes shows without loading the page again', async (page) => {
     plan({ mode: 'apply', delay: 300 });
     await mark(page);
     await retype(page, page.locator('main h1'), 'Get paid sooner');
@@ -111,7 +111,7 @@ describe('on the Next.js demo', () => {
     assert.equal(await kept(page), true);
   });
 
-  test('a note on one of several cards a server component renders keeps its place when the agent rewrites them, and shows how the card was', async (page) => {
+  test('a note on one of several cards keeps its place when they are rewritten', async (page) => {
     // The change gives every card other words and moves the lines under it, so neither the words nor the place in the code finds the card again.
     const changes = [
       { file: card, from: '<h3>{plan.name}</h3>', to: '<h3\n        style={{ color: "crimson" }}\n      >\n        {plan.name} plan\n      </h3>' },
@@ -160,7 +160,7 @@ describe('on the Next.js demo', () => {
     assert.equal(await where(), true);
   });
 
-  test('a note pinned after a hot reload moved the lines around a server component is sent with the places in the code as it now is', async (page) => {
+  test('a note pinned after a hot reload is sent with the places as they now are', async (page) => {
     // A line above the section moves it and all in it down by one. React takes the server's new render in place, and keeps the old one beside it.
     const section = '<Section title=';
     const was = read(home);
@@ -189,7 +189,7 @@ describe('on the Next.js demo', () => {
     ]);
   });
 
-  test('a note on a card a server component renders is answered in its card, waits on a page that is loaded again, and is put back when it is rejected', async (page) => {
+  test('a note is answered in its card, outlasts a load, and is put back when rejected', async (page) => {
     const first = { file: card, from: '<p className="fine">No credit card required.</p>', to: '<p className="fine">Cancel whenever you like.</p>' };
     const second = { file: card, from: first.to, to: '<p className="fine">Cancel any time.</p>' };
     plan({ mode: 'apply', delay: 300, changes: [first] });
@@ -242,7 +242,7 @@ describe('on the Next.js demo', () => {
     await until(async () => (await ui(page, '.popover .item .head').textContent()).includes('Put back, says the agent'), 'the card to say so');
   });
 
-  test('words that come from data are not retyped: they take a note, or open where they are written', { path: 'dashboard' }, async (page) => {
+  test('words that come from data take a note, or open where they are written', { path: 'dashboard' }, async (page) => {
     const member = page.locator('.members li').first();
     const { x, y } = await point(member, 0.1, 0.5);
     await page.mouse.move(x, y, { steps: 3 });
@@ -261,7 +261,7 @@ describe('on the Next.js demo', () => {
     assert.equal(edit.before, 'Dana Whitfield');
   });
 
-  test('data beside the words is kept where it is, whatever is typed, pasted, cut or deleted next to it', { path: 'dashboard' }, async (page) => {
+  test('data beside the words is kept, whatever is typed or deleted next to it', { path: 'dashboard' }, async (page) => {
     await keepsData(demo, page, { line: page.locator('main h1:visible'), data: 'Dana', start: page.locator('.invite p.muted:visible'), first: '12', run: ' of ', typing: ' out of ' });
   });
 
@@ -285,7 +285,7 @@ describe('on the Next.js demo', () => {
     await page.keyboard.press('Escape');
   });
 
-  test('a button is explained when the pointer comes to it from elsewhere in the editor, on its card or on a pin, and the explanation goes when the pointer moves on', async (page) => {
+  test('a button is explained when the pointer comes to it from inside the editor', async (page) => {
     await explainedAcross(page, page.locator('main h1'));
   });
 
@@ -306,7 +306,7 @@ describe('on the Next.js demo', () => {
     await until(async () => (await page.locator('main h1').textContent()) === HEADING, 'the original to be back');
   });
 
-  test('going from page to page inside the app keeps every change, and a page written in Markdown is retyped like any other', { path: 'changelog' }, async (page) => {
+  test('changes are kept from page to page, and a Markdown page is retyped as well', { path: 'changelog' }, async (page) => {
     await mark(page);
     await retype(page, page.locator('main p').first(), 'All that is new, latest first.');
     const [first] = await recorded();
@@ -360,7 +360,7 @@ describe('on the Next.js demo', () => {
     assert.match(read(changelog), /^All that is new, latest first\.$/m);
   });
 
-  test('versions of a card a server component renders are pictured as the server sends each, flipped through with the keys, and kept across a load until the original is kept', async (page) => {
+  test('versions of a card are pictured as the server sends them, and outlast a load', async (page) => {
     const versions = [
       { says: 'The price in red', changes: [{ file: card, from: '<div className="price">', to: '<div className="price" style={{ color: "crimson" }}>' }] },
       { says: 'Says it can be cancelled', changes: [{ file: card, from: '<p className="fine">No credit card required.</p>', to: '<p className="fine">Cancel whenever you like.</p>' }] },

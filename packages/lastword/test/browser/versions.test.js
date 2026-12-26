@@ -164,7 +164,7 @@ const counted = (page, html) =>
   }, html);
 
 describe('versions of an element', () => {
-  test('versions of an element are made one after another and flipped through in place, by pointer and keys, and the one used is built for good', async (page) => {
+  test('are made one after another, flipped through in place, and one is built for good', async (page) => {
     // Slow enough that the first can be looked at well before the last is made.
     plan({ mode: 'apply', delay: 800, versions: VERSIONS });
     const features = page.locator('section.features');
@@ -279,7 +279,7 @@ describe('versions of an element', () => {
     await until(async () => (await edits()).length === 0, 'the note to be done');
   });
 
-  test('versions can be stopped while they are made, and keeping the original ends the note with the code as it was', async (page) => {
+  test('can be stopped while they are made, with the code as it was', async (page) => {
     // The second version never comes: its run hangs until it is stopped.
     plan({ mode: 'apply', delay: 300, versions: VERSIONS, hangAt: 2 });
     const features = page.locator('section.features');
@@ -309,7 +309,7 @@ describe('versions of an element', () => {
     await until(async () => !(await page.locator('last-word-pin').evaluateAll((pins) => pins.some((pin) => pin.shadowRoot.querySelector('.marker') && pin.style.display !== 'none'))), 'the marker to go');
   });
 
-  test('a picture of a version that did not come is asked for again when its tab is flipped to or the card is opened again, once each time', async (page) => {
+  test('a picture that did not come is asked for again when its tab is opened', async (page) => {
     plan({ mode: 'apply', delay: 100, versions: VERSIONS });
     const features = page.locator('section.features');
     await features.evaluate((element) => element.scrollIntoView({ block: 'start' }));
@@ -348,7 +348,7 @@ describe('versions of an element', () => {
     assert.deepEqual(asked, { 1: 2, 2: 2 });
   });
 
-  test('the card of versions keeps clear of the element, of the largest version and of the agent\'s card, and holds its place while they are flipped through', async (page) => {
+  test('their card keeps clear of the largest of them, and holds its place', async (page) => {
     plan({ mode: 'apply', delay: 100, versions: VERSIONS });
     await page.setViewportSize({ width: 1280, height: 800 });
     const features = page.locator('section.features');
@@ -389,7 +389,7 @@ describe('versions of an element', () => {
     assert.deepEqual([held.on, held.gaveWay, held.card], ['1', false, seen[0].card]);
   });
 
-  test('where the window has no room beside what is compared, the card makes way for it but for its tabs while an arrow key or a tab is held', async (page) => {
+  test('their card makes way for the page where the window has no room', async (page) => {
     plan({ mode: 'apply', delay: 100, versions: VERSIONS.slice(0, 2) });
     const features = page.locator('section.features');
     await features.evaluate((element) => element.scrollIntoView({ block: 'start' }));
@@ -435,7 +435,7 @@ describe('versions of an element', () => {
     assert.deepEqual(after.card, before.card);
   });
 
-  test('the picture of a version draws the numbers its CSS counters show, and leaves out one it cannot be sure of', async (page) => {
+  test('a picture draws the numbers its CSS counters show, or leaves them out', async (page) => {
     // The browser tells a script what `content` says, never the number it draws: the picture works it out from the page.
     // The counter of lists is one whose number differs between what the browser draws beside an item and what it gives `content`.
     plan({ mode: 'apply', delay: 100, versions: [numbered('Numbered cards', 'counter(feature)'), numbered('Cards numbered as items of a list', '"No. " counter(list-item)')] });
@@ -452,7 +452,7 @@ describe('versions of an element', () => {
     assert.deepEqual(await until(async () => (await look(page)).on === '2' && numbers(page), 'the second version on show'), ['', '', '']);
   });
 
-  test('a picture works out what each counter of the page draws, and draws nothing where it cannot be sure', { mode: 'off' }, async (page) => {
+  test('a picture works out every kind of counter, and leaves out what is not sure', { mode: 'off' }, async (page) => {
     assert.deepEqual(await counted(page, COUNTED), COUNTED_SHOWS);
     assert.deepEqual(await counted(page, DOUBTED), ['', '', '', '', 'c1']);
   });

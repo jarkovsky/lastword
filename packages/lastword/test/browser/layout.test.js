@@ -35,7 +35,7 @@ async function staged(page) {
 const tell = (page, state) => page.evaluate((one) => window.__tell(one), state);
 
 describe('the layout of the editor', () => {
-  test('a card goes beside a text that fills its line, under one that does not, and stays in sight on something taller than the window', async (page) => {
+  test('a card goes beside or under its text, and stays in sight on a tall element', async (page) => {
     const sheet = ui(page, '.sheet.edit');
 
     // A heading with room next to it: what stands under it can still be read.
@@ -81,7 +81,7 @@ describe('the layout of the editor', () => {
     await page.keyboard.press('Escape');
   });
 
-  test("a card low in the window keeps clear of the agent's card, in each of its three places", async (page) => {
+  test("a card low in the window keeps clear of the agent's card", async (page) => {
     /** Where a part is once it has stopped moving. */
     const still = (locator, what) =>
       until(async () => {
@@ -155,7 +155,7 @@ describe('the layout of the editor', () => {
     await page.keyboard.press('Escape');
   });
 
-  test("the head of the agent's card cuts no word, in any state, in each of its places and as narrow as a phone", { mode: 'off' }, async (page) => {
+  test("the head of the agent's card cuts no word, even as narrow as a phone", { mode: 'off' }, async (page) => {
     await staged(page);
     const base = await api('/api/state');
     let made = 0;
@@ -253,7 +253,7 @@ describe('the layout of the editor', () => {
     assert.deepEqual(await cutInHead(page), []);
   });
 
-  test('in a narrow window the tools move out of the way of the text that is being retyped', async (page) => {
+  test('in a narrow window the tools make way for the text being retyped', async (page) => {
     await page.setViewportSize({ width: 820, height: 620 });
     const rail = ui(page, '.rail');
     // On the right edge, half way between the top of the window and the agent's card, once they have followed it to its new size.

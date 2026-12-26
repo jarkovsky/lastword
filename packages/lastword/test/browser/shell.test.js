@@ -12,7 +12,7 @@ const { api, edits, lines, recorded, test } = viteDemo();
 const state = () => api('/api/state');
 
 describe('the editor', () => {
-  test('the editor waits behind one small button, and comes and goes with a click or a key', { hidden: true }, async (page) => {
+  test('waits behind one small button, and comes and goes with a click or a key', { hidden: true }, async (page) => {
     await untilShown(page, false);
     // Hidden, the page is used as it is: a link is followed.
     await page.locator('nav a[href="#activity"]').click();
@@ -41,7 +41,7 @@ describe('the editor', () => {
     await ui(page, '.rail .tool.on[data-mode="edit"]').waitFor();
   });
 
-  test('a browser that a program drives gets no editor unless it asks for one', { asked: false }, async (page) => {
+  test('stays out of a browser that a program drives, unless that asks for it', { asked: false }, async (page) => {
     // As an end-to-end test of the app itself would open it.
     // The editor's code has run, and has made its choice: an editor it starts is there in the same turn.
     assert.equal(await page.evaluate(() => window.__lastWordLoaded), true);
@@ -69,7 +69,7 @@ describe('the editor', () => {
     await untilShown(page, true);
   });
 
-  test("the agent's card says each thing once, and what opened a part of it closes it again", { mode: 'off' }, async (page) => {
+  test("the agent's card says each thing once, and its parts close as they open", { mode: 'off' }, async (page) => {
     const expanded = async () => [await ui(page, '.dock .changes').getAttribute('aria-expanded'), await ui(page, '.dock .agent').getAttribute('aria-expanded')];
     const closed = () => ui(page, '.dock.open').waitFor({ state: 'detached' });
     // At rest: where the changes stand, the agent, and the button that hides it all. Nothing else opens what the first two open.
@@ -126,7 +126,7 @@ describe('the editor', () => {
     assert.deepEqual(await ui(page, '.dock .top button').allTextContents(), ['Discard unsent', 'Clear landed']);
   });
 
-  test('hiding the editor keeps what was changed and takes every mark off the page', async (page) => {
+  test('hidden, it keeps what was changed and takes every mark off the page', async (page) => {
     await retype(page, page.locator('main h1'), 'Invoices that send themselves');
     await recorded();
     await pinNote(page, page.locator('.card').first(), 'Swap this card with the next one', 0.5, 0.04);
@@ -161,7 +161,7 @@ describe('the editor', () => {
     assert.equal(await status(page), '3 to send');
   });
 
-  test("the editor takes the page's tone, dark on a dark page and light again on a light one, and what it sets on the page itself changes nothing", async (page) => {
+  test("takes the page's tone, and changes nothing on the page itself", async (page) => {
     const dark = () => page.locator('last-word-root').evaluate((root) => root.hasAttribute('data-lw-dark'));
     /** How light the words of the agent's card are, 0 to 255. */
     const words = () => ui(page, '.dock .changes').evaluate((element) => Math.min(...getComputedStyle(element).color.match(/\d+/g).slice(0, 3).map(Number)));
@@ -207,7 +207,7 @@ describe('the editor', () => {
     assert.equal(await page.evaluate(() => window.__tones), 2);
   });
 
-  test('with more contrast asked for, the glass is solid and has no lit rim, on a light page and on a dark one', async (page) => {
+  test('has solid glass with no lit rim when more contrast is asked for', async (page) => {
     await page.emulateMedia({ contrast: 'more' });
     /** The glass behind the agent's card: its blur and its rim. */
     const glass = () =>
@@ -221,7 +221,7 @@ describe('the editor', () => {
     assert.deepEqual(await glass(), { blur: 'none', rim: false }, 'on a dark page');
   });
 
-  test('on a page that loads fast, the tools take their place half way above the agent\'s card at once, and keep it', { mode: 'off' }, async (page) => {
+  test("puts the tools half way above the agent's card at once, and keeps them there", { mode: 'off' }, async (page) => {
     // With nothing to follow on the page, the editor draws once and then waits: the tools must be in their place by then.
     /** The top of the tools, and where it belongs: half way between the top of the window and the agent's card. */
     const where = () =>
@@ -243,7 +243,7 @@ describe('the editor', () => {
     }
   });
 
-  test('one button picks the model and the effort, and they are what Claude Code is started with', { mode: 'off' }, async (page) => {
+  test('the model and the effort that are picked are what Claude Code starts with', { mode: 'off' }, async (page) => {
     const choice = ui(page, '.dock .choice');
     const menu = ui(page, '.dock .menu');
     const column = (title) => menu.locator(`.column[aria-label="${title}"] button`);

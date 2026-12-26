@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe } from 'node:test';
 import { until } from '../support.js';
 import { viteDemo } from './support/demo.js';
-import { click } from './support/input.js';
+import { click, pinNote, point, retype } from './support/input.js';
 import { noteField, shown, typed, ui, untilShown } from './support/ui.js';
 
 /** The keyboard shortcuts, in the page and in a field of the app. */
@@ -13,23 +13,22 @@ const app = 'src/App.tsx';
 const HEADING = 'Unlock the power of seamless invoicing';
 
 describe('the keyboard shortcuts', () => {
-  test('every keyboard shortcut does what it says', { mode: 'off' }, async (page) => {
-    const mode = (name) => ui(page, `.rail .tool.on[data-mode="${name}"]`).waitFor();
+  const mode = (page, name) => ui(page, `.rail .tool.on[data-mode="${name}"]`).waitFor();
 
-    // Alt+E and Alt+N switch a mode on, the same key switches it off again, Escape goes back to the page.
+  test('Alt+E and Alt+N switch a mode on and off, and Escape goes back to the page', { mode: 'off' }, async (page) => {
     await page.keyboard.press('Alt+E');
-    await mode('edit');
+    await mode(page, 'edit');
     await page.keyboard.press('Alt+N');
-    await mode('note');
+    await mode(page, 'note');
     await page.keyboard.press('Alt+N');
-    await mode('off');
+    await mode(page, 'off');
     await page.keyboard.press('Alt+E');
-    await mode('edit');
+    await mode(page, 'edit');
     await page.keyboard.press('Escape');
-    await mode('off');
+    await mode(page, 'off');
+  });
 
-    // Escape in a text that is being retyped throws away what was typed.
-    await page.keyboard.press('Alt+E');
+  test('in a text, Escape throws away what was typed, Tab goes on and Enter is done', async (page) => {
     await click(page, page.locator('main h1'));
     await typed(page).waitFor();
     await page.keyboard.press('ControlOrMeta+A');
@@ -39,7 +38,7 @@ describe('the keyboard shortcuts', () => {
     assert.equal(await shown(page, 'main h1'), HEADING);
     assert.equal((await edits()).length, 0);
 
-    // Tab goes on to the next text and keeps what was typed; Shift+Tab goes back.
+    // Tab keeps what was typed; Shift+Tab goes back.
     await click(page, page.locator('.activity-list li').nth(0));
     await typed(page).waitFor();
     await page.keyboard.press('ControlOrMeta+A');
@@ -48,48 +47,49 @@ describe('the keyboard shortcuts', () => {
     await until(async () => (await typed(page).textContent()) === 'A reminder went out to Northwind', 'the caret in the next text');
     await page.keyboard.press('Shift+Tab');
     await until(async () => (await typed(page).textContent()) === 'First line', 'the caret back in the first text');
-    // Enter is done with the text.
     await page.keyboard.press('Enter');
     assert.equal(await typed(page).count(), 0);
-    const [typedEdit] = await recorded();
-    assert.equal(typedEdit.after, 'First line');
+    const [edit] = await recorded();
+    assert.equal(edit.after, 'First line');
+  });
 
-    // Alt+click opens the code behind a text.
+  test('Alt+click opens the code behind a text', async (page) => {
     const opened = lines('editor.jsonl').length;
-    const at = await page.locator('.activity h2').boundingBox();
+    const at = await point(page.locator('.activity h2'), 0.1);
     await page.keyboard.down('Alt');
-    await page.mouse.click(at.x + 20, at.y + at.height / 2);
+    await page.mouse.click(at.x, at.y);
     await page.keyboard.up('Alt');
     await until(() => lines('editor.jsonl').length > opened, 'the code editor to be asked for the file');
     assert.equal(await typed(page).count(), 0);
+  });
 
-    // In a note: Escape leaves it unwritten, Enter keeps it, and Ctrl or ⌘ with Enter sends it at once.
-    await page.keyboard.press('Alt+N');
-    await click(page, page.locator('.activity h2'));
-    await noteField(page).waitFor();
-    await page.keyboard.type('Not kept');
-    await page.keyboard.press('Escape');
+  test('in a note, Escape leaves it unwritten, Enter keeps it and Ctrl+Enter sends it', { mode: 'note' }, async (page) => {
+    const write = async (selector, words, key) => {
+      await click(page, page.locator(selector));
+      await noteField(page).waitFor();
+      await page.keyboard.type(words);
+      await page.keyboard.press(key);
+    };
+    await write('.activity h2', 'Not kept', 'Escape');
     await noteField(page).waitFor({ state: 'detached' });
-    assert.equal((await edits()).length, 1);
-    await click(page, page.locator('.activity h2'));
-    await noteField(page).waitFor();
-    await page.keyboard.type('Kept for later');
-    await page.keyboard.press('Enter');
-    await recorded(2);
-    await click(page, page.locator('.features h2'));
-    await noteField(page).waitFor();
-    await page.keyboard.type('Sent at once');
-    await page.keyboard.press('ControlOrMeta+Enter');
+    assert.equal((await edits()).length, 0);
+    await write('.activity h2', 'Kept for later', 'Enter');
+    await recorded();
+    await write('.features h2', 'Sent at once', 'ControlOrMeta+Enter');
     await until(async () => (await edits()).find((edit) => edit.note === 'Sent at once')?.status === 'landed', 'the note that was sent to be done');
     assert.equal((await edits()).find((edit) => edit.note === 'Kept for later').status, 'pending');
+  });
 
-    // Ctrl or ⌘ with Enter, with the caret nowhere, sends everything that waits.
+  test('Ctrl+Enter sends everything that waits, and a text that is still being typed', async (page) => {
+    await retype(page, page.locator('.activity-list li').nth(0), 'First line');
+    await pinNote(page, page.locator('.activity h2'), 'Kept for later');
+    await recorded(2);
+    // With the caret nowhere.
     await page.keyboard.press('Escape');
     await page.keyboard.press('ControlOrMeta+Enter');
     await until(async () => (await edits()).every((edit) => edit.status === 'landed'), 'everything to land');
     assert.ok(read(app).includes('<li>First line</li>'));
 
-    // Ctrl or ⌘ with Enter while typing is done with the text and sends it too.
     await page.keyboard.press('Alt+E');
     await click(page, page.locator('.activity-list li').nth(2));
     await typed(page).waitFor();
@@ -97,15 +97,16 @@ describe('the keyboard shortcuts', () => {
     await page.keyboard.type('Third line');
     await page.keyboard.press('ControlOrMeta+Enter');
     await until(() => read(app).includes('<li>Third line</li>'), 'the text typed last to be in the file');
+  });
 
-    // Alt+L hides all of it, whatever is going on, and brings it back.
+  test("Alt+L hides the editor and brings it back, from the editor's own fields too", async (page) => {
     await page.keyboard.press('Alt+L');
     await untilShown(page, false);
     await page.keyboard.press('Alt+L');
     await untilShown(page, true);
-    await mode('off');
+    await mode(page, 'off');
 
-    // It hides from the editor's own fields too. After a message the caret is still in the box it was written in.
+    // After a message the caret is still in the box it was written in.
     const box = ui(page, 'textarea[aria-label="Message for the agent"]');
     await click(page, box);
     await page.keyboard.type('Half a thought');
@@ -114,14 +115,9 @@ describe('the keyboard shortcuts', () => {
     await page.keyboard.press('Alt+L');
     await untilShown(page, true);
     assert.equal(await box.inputValue(), 'Half a thought', 'what was typed is still there, and the key typed nothing');
-    await click(page, box);
-    await page.keyboard.press('ControlOrMeta+A');
-    await page.keyboard.press('Backspace');
+  });
 
-    // A note that was being written is kept when the editor is hidden, as when the person clicks on.
-    // (The caret is in a field of the editor's, where Alt+N types: the tool is clicked instead.)
-    await click(page, ui(page, '.rail .tool[data-mode="note"]'));
-    await mode('note');
+  test('a note being written is kept when the editor is hidden', { mode: 'note' }, async (page) => {
     await click(page, page.locator('.features h2'));
     await noteField(page).waitFor();
     await page.keyboard.type('Written, then hidden');
@@ -132,7 +128,7 @@ describe('the keyboard shortcuts', () => {
     await untilShown(page, true);
   });
 
-  test('in a field of the app the mode keys type, and the key that shows and hides the editor still works', { mode: 'off' }, async (page) => {
+  test('in a field of the app only the key that shows and hides the editor works', { mode: 'off' }, async (page) => {
     await page.evaluate(() => {
       const field = document.createElement('input');
       field.id = 'app-field';

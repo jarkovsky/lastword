@@ -42,7 +42,7 @@ async function tryFirst(page) {
 }
 
 describe('a page the server renders', () => {
-  test('on a page the server rendered, the hidden editor adds its button and nothing else', { opens: false }, async () => {
+  test('the hidden editor adds its button to the page and nothing else', { opens: false }, async () => {
     const sent = await (await fetch(demo.url)).text();
     assert.doesNotMatch(sent, /data-lw-pin|data-lw-clone|last-word-pin|data-lw-mode/);
 
@@ -61,7 +61,7 @@ describe('a page the server renders', () => {
     assert.deepEqual(problems, []);
   });
 
-  test("a text of a server component is written into its file, and the page shows it without loading again", async (page) => {
+  test('a retyped text is in its file, and on the page without loading it again', async (page) => {
     const runsBefore = lines('claude.jsonl').length;
     await page.evaluate(() => (window.__kept = true));
     await retype(page, page.locator('main h1'), 'Get paid sooner');
@@ -81,7 +81,7 @@ describe('a page the server renders', () => {
 });
 
 describe('a version of a server component', () => {
-  test('a version of a card a server component renders is tried in the code, the server sends it, and the original comes back when another is looked at', async (page) => {
+  test('is sent by the server when tried, and gone when another is looked at', async (page) => {
     plan({ mode: 'apply', delay: 300, versions: VERSIONS });
     await build(page);
     assert.deepEqual((await edits())[0].versions.list.map((version) => version.kept), [true, true]);
@@ -96,7 +96,7 @@ describe('a version of a server component', () => {
     assert.equal(read(card), demo.original[card]);
   });
 
-  test('a version of a server component stays in the code with its card closed, the marker carries the dot, the card opens on it again, and flipping puts the original back', async (page) => {
+  test('stays in the code with its card closed, and its marker carries the dot', async (page) => {
     plan({ mode: 'apply', delay: 300, versions: VERSIONS });
     await build(page);
     await tryFirst(page);
@@ -104,7 +104,7 @@ describe('a version of a server component', () => {
     // Escape closes the card, and the server goes on sending the version.
     await page.keyboard.press('Escape');
     await ui(page, '.popover .versions').waitFor({ state: 'detached' });
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(800);
     assert.match(read(card), /color: "crimson"/);
     assert.equal(await price(page), RED);
     const dot = await until(() => markerDot(page), 'the marker to carry the dot');

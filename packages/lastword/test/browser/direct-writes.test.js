@@ -16,7 +16,7 @@ const HEADING = 'Unlock the power of seamless invoicing';
 const state = () => api('/api/state');
 
 describe('a change that Last Word writes itself', () => {
-  test('a retyped text is written into the code at once, with no agent, and a dot tells that it was edited until it is cleared', async (page) => {
+  test('a retyped text is in the code at once, with no agent, and leaves a dot', async (page) => {
     const runsBefore = lines('claude.jsonl').length;
     await retype(page, page.locator('main h1'), 'Invoices that send themselves');
     await recorded();
@@ -74,7 +74,7 @@ describe('a change that Last Word writes itself', () => {
     await until(async () => (await status(page)) === 'No changes yet', 'the card to say so');
   });
 
-  test('a note that is rejected is put back by Last Word at once, with no agent, and the page shows it as it was', async (page) => {
+  test('a rejected note is put back at once, with no agent', async (page) => {
     const hero = '<header className="hero">';
     plan({ mode: 'apply', changes: [{ file: app, from: hero, to: '<header className="hero" style={{ background: "khaki" }}>' }] });
     const header = page.locator('header.hero');
@@ -110,7 +110,7 @@ describe('a change that Last Word writes itself', () => {
     assert.equal(await ui(page, '.popover .btn:has-text("Reload the page")').count(), 0);
   });
 
-  test('a text beside a label only a screen reader hears is retyped whole and written into the code, with the label kept', async (page) => {
+  test('a label only a screen reader hears is kept when its text is written', async (page) => {
     const runsBefore = lines('claude.jsonl').length;
     const line = page.locator('.hero .trial');
     // Every word that is seen is selected and typed over: the label for screen readers is not among them.
@@ -132,7 +132,7 @@ describe('a change that Last Word writes itself', () => {
     assert.equal(lines('claude.jsonl').length, runsBefore, 'Claude Code was not started');
   });
 
-  test('a text that comes from a data file is written there, and only what needs thought goes to the agent', async (page) => {
+  test('a text from a data file is written there, and the rest goes to the agent', async (page) => {
     const runsBefore = lines('claude.jsonl').length;
     const title = page.locator('.card h3').first();
     assert.equal(await title.textContent(), 'Seamless invoicing');
@@ -154,7 +154,7 @@ describe('a change that Last Word writes itself', () => {
     await until(async () => (await page.locator('.card h3').first().textContent()) === 'Invoices in one click', 'the page to show the new title');
   });
 
-  test('a text whose place is not certain goes to the agent, and its card and the activity say why in plain words', { opens: false }, async () => {
+  test('a text whose place is not certain goes to the agent, and its card says why', { opens: false }, async () => {
     plan({ mode: 'hang' });
     // The words of the first card's title stand in the code a second time.
     write(data, `${read(data)}export const again = 'Seamless invoicing';\n`);
@@ -194,7 +194,7 @@ describe('a change that Last Word writes itself', () => {
     assert.equal(lines('claude.jsonl').length, runsBefore);
   });
 
-  test('versions of a text stay until one is used: through Escape, a click elsewhere and a reload', async (page) => {
+  test('versions of a text stay until one is used, through Escape and a reload', async (page) => {
     const lead = page.locator('main .lead');
     const first = (await lead.textContent()).trim();
     await click(page, lead);

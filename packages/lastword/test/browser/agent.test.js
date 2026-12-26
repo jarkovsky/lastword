@@ -56,7 +56,7 @@ describe('the agent', () => {
     assert.match(feed[4], /^Finished in \d+ s\.$/);
   });
 
-  test('a change the agent made in another place that holds the same words is not landed: the page that never shows it calls it a mismatch', { opens: false }, async () => {
+  test('a page that never shows the new words calls the change a mismatch', { opens: false }, async () => {
     // The same words in two lists of the app's own data. The stand-in changes the first place it finds them,
     // which is not the one retyped, and the hub then finds the new words in the code.
     const lists = [
@@ -107,7 +107,7 @@ describe('the agent', () => {
     assert.equal(await tip.textContent(), 'Get paid on time');
   });
 
-  test('a change sent after its code was changed by hand is not counted as with the agent once the agent is done, and ends with a marker on its element', async (page) => {
+  test('an edit is still checked when its code was changed by hand before it was sent', async (page) => {
     const line = page.locator('.activity-list li').nth(1);
     await retype(page, line, 'A reminder was sent to Northwind');
     await recorded();
@@ -183,7 +183,7 @@ describe('the agent', () => {
     assert.equal(await ui(page, '.dock .send').count(), 0);
   });
 
-  test('a note whose agent is stopped after it changed the code stays on its element, says so, and offers Reject and Resolve, not Discard', async (page) => {
+  test('a note whose agent was stopped halfway stays, to be rejected or resolved', async (page) => {
     const changes = [{ file: source, from: '<header className="hero">', to: '<header className="hero" style={{ background: "#fde68a" }}>' }];
     plan({ mode: 'apply', changes, hangAfter: true });
     const hero = page.locator('header.hero');
@@ -206,7 +206,7 @@ describe('the agent', () => {
     await until(async () => !read(source).includes('#fde68a') && (await edits())[0].undo && (await edits())[0].status === 'landed', 'the change to be put back');
   });
 
-  test('the message box grows with what is typed, then stops and scrolls, and Send stays in view and takes the press', async (page) => {
+  test('the message box grows with what is typed, then scrolls, with Send in view', async (page) => {
     const runs = lines('claude.jsonl').length;
     const box = ui(page, '.dock .composer textarea[aria-label="Message for the agent"]');
     await click(page, box);
@@ -282,7 +282,7 @@ describe('the agent', () => {
     assert.match(code, /<h2>All in one place<\/h2>/);
   });
 
-  test('when the agent cannot make a change, the marker says so and the change can be sent again', async (page) => {
+  test('a change the agent cannot make says so, and can be sent again', async (page) => {
     plan({ mode: 'fail' });
     await retype(page, page.locator('main h1'), 'Invoices that send themselves');
     await recorded();

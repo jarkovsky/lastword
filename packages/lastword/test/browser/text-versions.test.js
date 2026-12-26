@@ -11,7 +11,7 @@ import { onShow, showing } from './support/versions.js';
 const { api, edits, plan, recorded, test } = viteDemo({ LASTWORD_DIRECT: 'off' });
 
 describe('versions of a text', () => {
-  test('the keyboard stays on a tab of the versions of a text while the editor draws again', async (page) => {
+  test('the keyboard stays on a tab while the editor draws again', async (page) => {
     await click(page, page.locator('main .lead'));
     await typed(page).waitFor();
     await click(page, tool(page, 'Ask for versions'));
@@ -37,7 +37,7 @@ describe('versions of a text', () => {
     await page.keyboard.press('Escape');
   });
 
-  test('versions of a text are tried on in the text itself, flipped through with the arrow keys, and asked for again', async (page) => {
+  test('are tried in the text itself, with the arrow keys, and asked for again', async (page) => {
     const lead = page.locator('main .lead');
     const first = (await lead.textContent()).trim();
     await click(page, lead);
@@ -76,7 +76,7 @@ describe('versions of a text', () => {
     assert.equal(await shown(), `shorter: ${first}, take 2`);
   });
 
-  test('the card of a text\'s versions holds still while they are flipped through, however long each is', async (page) => {
+  test('their card holds still while they are flipped through, however long each is', async (page) => {
     const long = 'A much longer way to say it, which goes on for several lines and pushes what is under it down the page, as a version that an agent writes well may do. '.repeat(3).trim();
     plan({ mode: 'apply', options: ['Short', long, 'Of a middling length, about a line'] });
     // A paragraph, which grows downwards, and a label that is as wide as its words.
@@ -111,7 +111,7 @@ describe('versions of a text', () => {
     }
   });
 
-  test('the original of a text is on show for as long as O, or its tab, is held, and the version is back after', async (page) => {
+  test('the original is on show for as long as O, or its tab, is held', async (page) => {
     const lead = page.locator('main .lead');
     const first = (await lead.textContent()).trim();
     const shown = () => page.locator('main .lead:visible').textContent();

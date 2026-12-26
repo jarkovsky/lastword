@@ -30,7 +30,7 @@ function framesProcess() {
 }
 
 describe('a marker', () => {
-  test('a marker stays on its element while the page scrolls, inside a scrolling panel, and hides under a header that sticks', async (page) => {
+  test('stays on its element while the page and its panels scroll', async (page) => {
     await retype(page, page.locator('main h1'), 'Invoices that send themselves');
     await recorded();
     const item = page.locator('.activity-list li').nth(1);
@@ -85,7 +85,7 @@ describe('a marker', () => {
     await until(async () => (await markerOn(page, 'li'))?.drawn, 'the marker to come back');
   });
 
-  test('a marker is clicked where it is drawn right after the page scrolled, when the browser draws its next frame late', async (page, t) => {
+  test('is clicked where it is drawn, even when the next frame is late', async (page, t) => {
     await pinNote(page, page.locator('main h1'), 'Say what it does');
     await recorded();
     await page.keyboard.press('Escape');
@@ -108,7 +108,7 @@ describe('a marker', () => {
     await ui(page, '.popover .item').waitFor();
   });
 
-  test('nothing the editor draws moves or grows under the pointer, and picking what is under it moves no outline', async (page) => {
+  test('nothing the editor draws moves or grows under the pointer', async (page) => {
     await retype(page, page.locator('main .trial'), 'Free for 30 days, then $12 a month.');
     await recorded();
     /** Where a part of the editor is, and whether the pointer is over it. */
@@ -159,7 +159,7 @@ describe('a marker', () => {
     }
   });
 
-  test('what the pointer is over follows the page when it scrolls under a pointer that stays still', async (page) => {
+  test('the outline follows the page when it scrolls under a still pointer', async (page) => {
     await page.evaluate(() => scrollTo(0, 0));
     const { x, y } = await point(page.locator('main .lead'));
     await page.mouse.move(x, y, { steps: 3 });

@@ -31,7 +31,7 @@ const drag = async (page, from, to) => {
 };
 
 describe('the place of the controls', () => {
-  test("the button steps aside for another tool's button in its corner, and the tools keep clear of the card", { hidden: true }, async (page) => {
+  test("the button steps aside for another tool's button in its corner", { hidden: true }, async (page) => {
     const box = (selector) => ui(page, selector).boundingBox();
     const home = await box('.launcher');
     // Another tool puts its own round button in the bottom right corner, as devtools do.
@@ -72,7 +72,7 @@ describe('the place of the controls', () => {
     await until(clear, 'the tools to make room for the open card');
   });
 
-  test('the tools are dragged to where they are wanted, at either side edge, and stay there', { mode: 'off' }, async (page) => {
+  test('the tools are dragged to either side edge, and stay there', { mode: 'off' }, async (page) => {
     const box = (selector) => ui(page, selector).boundingBox();
     const { width } = page.viewportSize();
     const mode = () => ui(page, '.rail .tool.on').getAttribute('data-mode');
@@ -110,7 +110,7 @@ describe('the place of the controls', () => {
     assert.equal(await page.evaluate(() => localStorage.getItem('lastword:tools')), null);
   });
 
-  test("the agent's card is dragged by its head to a corner or the middle of the bottom edge, and stays there", { mode: 'off' }, async (page) => {
+  test("the agent's card is dragged to a corner or the middle, and stays there", { mode: 'off' }, async (page) => {
     const box = (selector) => ui(page, selector).boundingBox();
     const { width, height } = page.viewportSize();
     // The middle of the window, without a scroll bar if it has one.
@@ -187,7 +187,7 @@ describe('the place of the controls', () => {
     assert.equal(await kept(), null);
   });
 
-  test("the button waits where the card is, and steps aside there for another tool's button, as in the bottom left corner of Next.js", { hidden: true }, async (page) => {
+  test('the button waits where the card is, and steps aside there as well', { hidden: true }, async (page) => {
     const box = (selector) => ui(page, selector).boundingBox();
     await page.evaluate(() => localStorage.setItem('lastword:card', 'left'));
     await page.reload();
@@ -219,7 +219,7 @@ describe('the place of the controls', () => {
     assert.ok(card.x < 20);
   });
 
-  test('in a window too narrow for three places, such as a phone, the card has one and is not dragged', { mode: 'off' }, async (page) => {
+  test('on a phone the card has one place and is not dragged', { mode: 'off' }, async (page) => {
     const box = (selector) => ui(page, selector).boundingBox();
     await page.evaluate(() => localStorage.setItem('lastword:card', 'left'));
     await page.setViewportSize({ width: 390, height: 844 });

@@ -10,7 +10,7 @@ const demo = viteDemo();
 const { api, read, test } = demo;
 
 describe('the stream of events', () => {
-  test('the page opens its stream with a ticket, never with the token in an address, and comes back by itself when the dev server does, with one stream', { mode: 'off' }, async (page) => {
+  test('is opened with a ticket, never the token, and once again when the server is back', { mode: 'off' }, async (page) => {
     const { token } = JSON.parse(read('.lastword/hub.json'));
     // Every address the page asks for, and every stream it opens with how it stands: 0 opening, 1 open, 2 closed.
     const addresses = [];

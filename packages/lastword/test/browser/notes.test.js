@@ -57,7 +57,7 @@ async function keptOnHeading(page, carryOut) {
 }
 
 describe('a note', () => {
-  test('a note that asks for versions and says nothing else is sent, and one that asks for nothing cannot be', async (page) => {
+  test('that only asks for versions is sent, and one that asks nothing cannot be', async (page) => {
     plan({ mode: 'hold' });
     await switchOn(page, 'note');
     await click(page, page.locator('.card').first(), 0.5, 0.04);
@@ -78,7 +78,7 @@ describe('a note', () => {
     assert.equal(note.note, 'Show me different versions of this.');
   });
 
-  test('a note is pinned to anything, and one marker shows a text change and a note together', async (page) => {
+  test('is pinned to anything, and shares one marker with a text change', async (page) => {
     await retype(page, page.locator('main h1'), 'Invoices that send themselves');
     await recorded();
     await pinNote(page, page.locator('main h1:visible'), 'Smaller on phones');
@@ -107,7 +107,7 @@ describe('a note', () => {
     assert.deepEqual(kinds, ['text: Invoices that send themselves', 'note: Swap this card with the next one']);
   });
 
-  test('a note is handed the heading near its element: its own, such as a section\'s or a card\'s, or else the one before it in its section', async (page) => {
+  test('is handed the heading near its element', async (page) => {
     // A whole section, clicked between its heading and its cards, where nothing else is.
     const features = await point(page.locator('section.features h2'), 0.5, 1);
     await switchOn(page, 'note');
@@ -134,7 +134,7 @@ describe('a note', () => {
     );
   });
 
-  test('a note pinned after a hot reload moved the lines of its element is sent with the places in the code as it now is, for the element and all around it', async (page) => {
+  test('is sent with the places in the code as they are after a hot reload', async (page) => {
     // A line above the section moves it and all in it down by one. React renders them again in place, and keeps the old render of each beside it.
     const section = '<section className="features" id="features">';
     write(source, read(source).replace(`      ${section}`, `      {/* What it does */}\n      ${section}`));
@@ -153,7 +153,7 @@ describe('a note', () => {
     ]);
   });
 
-  test('a note pinned after two renders, the second of which left its element alone, is sent with the places in the code as it now is', async (page) => {
+  test('is sent with those places when the last render left its element alone', async (page) => {
     const section = '<section className="features" id="features">';
     const moveSection = async (comment) => {
       write(source, read(source).replace(`      ${section}`, `      {/* ${comment} */}\n      ${section}`));
@@ -186,7 +186,7 @@ describe('a note', () => {
     ]);
   });
 
-  test('what the agent made of a note is seen against how it was: while a button is held, the element looks as it did before', async (page) => {
+  test('is seen against how the element was while a button is held', async (page) => {
     const changes = [{ file: source, from: '<header className="hero">', to: '<header className="hero" style={{ background: "#fde68a", padding: 48 }}>' }];
     plan({ mode: 'apply', delay: 300, changes, reply: 'The top of the page has a warm background now.' });
     const hero = page.locator('header.hero');
@@ -251,7 +251,7 @@ describe('a note', () => {
     assert.match(read(source), /className="hero" style=/);
   });
 
-  test('the note box keeps a note for later with Live off, and with Live on has one way on, to send it, which Enter takes', async (page) => {
+  test('is kept for later with Live off, and has one way on, to send it, with Live on', async (page) => {
     plan({ mode: 'hang' });
     // The ways on that are said in words. The box's small control for a clip has no words of its own.
     const ways = () => ui(page, '.sheet.note .under .btn').allTextContents();
@@ -294,7 +294,7 @@ describe('a note', () => {
     await page.keyboard.press('Escape');
   });
 
-  test('a picture taller than its element is held in sight for as long as the button is down, and nothing the editor drew moves meanwhile', async (page) => {
+  test('a picture taller than its element stays in sight, and nothing moves meanwhile', async (page) => {
     // Three lines before the agent's change, one after it.
     plan({ mode: 'apply', delay: 300, changes: [{ file: data, from: `body: '${LONG}'`, to: `body: '${SHORT}'` }], reply: 'Shorter now.' });
     const body = page.locator('.card p').first();
@@ -350,12 +350,12 @@ describe('a note', () => {
     await page.keyboard.up(' ');
   });
 
-  test("a note stays on its element when the hub's agent puts a line above it and changes its words, and on the page loaded again", async (page) => {
+  test("stays on its element when the hub's agent rewrites the lines around it", async (page) => {
     plan({ mode: 'apply', changes: BADGED, reply: 'The heading has a badge.' });
     await keptOnHeading(page, () => click(page, ui(page, '.dock .send')));
   });
 
-  test("a note stays on its element when an agent of the person's own, which leaves the hub no record, puts a line above it and changes its words", async (page) => {
+  test("stays on its element when an agent of the person's own does", async (page) => {
     const mine = (path, init) => api(`/agent/${path}${path.includes('?') ? '&' : '?'}agent=mine`, init);
     try {
       await keptOnHeading(page, async () => {
@@ -377,7 +377,7 @@ describe('a note', () => {
     }
   });
 
-  test('a note that is done while its element looks as it did says so, and offers to load the page again', async (page) => {
+  test('that changed nothing to see says so, and offers to load the page again', async (page) => {
     // The agent says it is done and the page shows nothing new: here because it changed nothing, elsewhere because the page missed the change.
     plan({ mode: 'apply', delay: 300, reply: 'Made it stand out.' });
     const hero = page.locator('header.hero');
@@ -404,7 +404,7 @@ describe('a note', () => {
     assert.equal(await page.evaluate(() => window.__kept), undefined);
   });
 
-  test('a note whose change does not show at rest says that it may be in how the element moves, and offers no reload', async (page) => {
+  test('whose change does not show at rest says it may be in how the element moves', async (page) => {
     // The agent gives the hero a transition. The page has it, and the hero looks at rest just as it did.
     const softer = { file: source, from: '<header className="hero">', to: '<header className="hero" style={{ transition: "opacity 300ms ease-out" }}>' };
     plan({ mode: 'apply', delay: 300, changes: [softer] });
@@ -424,7 +424,7 @@ describe('a note', () => {
     assert.equal(await cardButton(page, 'Hold to see original').count(), 0);
   });
 
-  test('a note is a conversation: the person answers what the agent made in its card, and a change that is rejected is put back by the agent', async (page) => {
+  test('is answered in its card, and put back by the agent when it is rejected', async (page) => {
     const first = { file: source, from: '<header className="hero">', to: '<header className="hero" style={{ background: "khaki" }}>' };
     const second = { file: source, from: first.to, to: '<header className="hero" style={{ background: "lightyellow" }}>' };
     plan({ mode: 'apply', delay: 300, changes: [first] });
@@ -534,7 +534,7 @@ describe('a note', () => {
     await until(async () => (await edits()).length === 0, 'the note to be cleared');
   });
 
-  test('a card opened again on an answer of three lines kept in its box has Resolve and Reject in sight', async (page) => {
+  test('a card opened on a long answer has Resolve and Reject in sight', async (page) => {
     plan({ mode: 'apply', delay: 100 });
     // A low window, where the card scrolls.
     await page.setViewportSize({ width: 1280, height: 400 });
