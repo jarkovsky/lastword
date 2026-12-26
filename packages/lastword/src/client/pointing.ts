@@ -83,12 +83,13 @@ export class Pointing implements Part {
   }
 
   private point(found: Target | null): void {
-    const { mode, session, textTool } = this.editor;
+    const { mode, session, stage, textTool } = this.editor;
     // Retyping is for text. Anything can carry a note.
     const target = found && mode === 'edit' && !isText(found) ? null : found;
     if (target?.block === this.target?.block && target?.node === this.target?.node) return;
     this.target = target;
     this.says = null;
+    stage.wake();
     if (mode === 'note') {
       this.showCursor('note');
       if (target) this.says = { text: `Note on ${nameOf(target.block)}`, locked: false };
@@ -102,6 +103,7 @@ export class Pointing implements Part {
       if (this.target?.node !== node || kind !== 'data') return;
       this.says = { text: 'Data, not written in your code', locked: true };
       this.showCursor('locked');
+      stage.wake();
     };
     const known = session.sources.known(node);
     if (known) tell(known.kind);
@@ -148,7 +150,7 @@ export class Pointing implements Part {
     if (cancelsDefault(event.type, !!this.editor.textTool.typedIn(event))) event.preventDefault();
   }
 
-  place(): boolean {
+  place(): void {
     const { on, popover, session, spots, stage, textTool } = this.editor;
     this.showCursor(this.cursor);
     const moving = !stage.pins.settled;
@@ -160,8 +162,7 @@ export class Pointing implements Part {
     const rect = this.outline.around(picked ? null : block);
     this.outline.el.classList.toggle('locked', !!this.says?.locked);
     if (!block || !rect || !this.says || session.typing.active) {
-      this.labelPin.show(false);
-      return on;
+      return this.labelPin.show(false);
     }
     const { text, locked } = this.says;
     if (this.label.dataset.text !== text) {
@@ -171,6 +172,5 @@ export class Pointing implements Part {
     }
     const above = spots.decide('tag', block, () => rect.top - 27 > 4);
     stage.pins.place(this.labelPin, block, Math.max(4, rect.left - 4), above ? rect.top - 27 : rect.bottom + 7);
-    return on;
   }
 }

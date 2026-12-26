@@ -40,6 +40,8 @@ export class Popover implements Part {
     // Over the agent's card, where the two meet.
     this.pin = editor.stage.pins.create(201);
     this.pin.root.append(this.el);
+    // It grows with what comes in late, such as the pictures of a clip.
+    new ResizeObserver(() => editor.stage.wake()).observe(this.el);
   }
 
   open(card: Card, look: string, ...content: Child[]): void {
@@ -77,14 +79,11 @@ export class Popover implements Part {
     this.card?.update?.();
   }
 
-  place(): boolean {
+  place(): void {
     const { card } = this;
-    if (!card) return false;
+    if (!card) return;
     const rect = card.rect();
-    if (!rect) {
-      this.close(card.element && !card.element.isConnected ? 'replaced' : 'left');
-      return false;
-    }
+    if (!rect) return this.close(card.element && !card.element.isConnected ? 'replaced' : 'left');
     const { spots, stage } = this.editor;
     this.pin.show(true);
     const element = card.element?.isConnected ? card.element : null;
@@ -96,6 +95,5 @@ export class Popover implements Part {
     const at = spots.beside('pop', card, rect, box, !!card.wide, around, (own && card.compared?.(own)) ?? undefined);
     stage.pins.place(this.pin, card.anchor?.() ?? element, Math.round(at.left), Math.round(at.top));
     arriveFrom(this.el, at, rect, box);
-    return true;
   }
 }

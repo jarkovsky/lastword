@@ -71,11 +71,10 @@ export class Pin {
   }
 
   /**
-   * Attaches the pin to a named element, at a point of the window. `settled` says the
+   * Attaches the pin to a named element, whose box is `box`, at a point of the window. `settled` says the
    * pin's own place can be trusted. Returns false when the browser did not attach it.
    */
-  attach(anchor: Element, name: string, x: number, y: number, settled: boolean): boolean {
-    const box = anchor.getBoundingClientRect();
+  attach(anchor: Element, name: string, box: DOMRect, x: number, y: number, settled: boolean): boolean {
     const rx = x - box.left;
     const ry = y - box.top;
     if (this.anchor !== anchor) {
@@ -120,6 +119,9 @@ export class Pins {
   private count = 0;
   /** Elements a pin was placed on since the last `sweep`. */
   private used = new Set<Element>();
+  /** Where each of them was when a pin was last placed on it, and whether one has moved since the last `sweep`. */
+  private readonly boxes = new WeakMap<Element, DOMRect>();
+  private moved = false;
   /** Elements the browser would not attach a pin to. */
   private loose = new WeakSet<Element>();
   /** The page's own sheet of rules that give each named element its anchor name. */
@@ -190,18 +192,25 @@ export class Pins {
   place(pin: Pin, anchor: Element | null, x: number, y: number): void {
     pin.show(true);
     const name = anchor && !this.loose.has(anchor) ? this.nameOf(anchor) : null;
-    if (!anchor || !name) {
-      pin.free(x, y);
-      return;
+    if (anchor && name) {
+      const box = anchor.getBoundingClientRect();
+      const was = this.boxes.get(anchor);
+      this.moved ||= !was || was.x !== box.x || was.y !== box.y || was.width !== box.width || was.height !== box.height;
+      this.boxes.set(anchor, box);
+      this.used.add(anchor);
+      if (pin.attach(anchor, name, box, x, y, this.settled)) return;
+      this.loose.add(anchor);
     }
-    this.used.add(anchor);
-    if (pin.attach(anchor, name, x, y, this.settled)) return;
-    this.loose.add(anchor);
     pin.free(x, y);
+    // One that the browser does not hold to its element is moved by the script alone, on every frame.
+    this.moved ||= !!anchor;
   }
 
-  /** Call once every frame after placing: elements that no pin holds on to any more lose their name. */
-  sweep(): void {
+  /**
+   * Call after placing: elements that no pin holds on to any more lose their name. Returns whether anything moved since the
+   * last time, so that it may be somewhere else on the next frame too.
+   */
+  sweep(): boolean {
     for (const [element, number] of this.names) {
       if (this.used.has(element) && element.isConnected && !this.loose.has(element)) continue;
       if (element.getAttribute(PIN_ATTR) === String(number)) element.removeAttribute(PIN_ATTR);
@@ -209,6 +218,15 @@ export class Pins {
       this.spare.push(number);
     }
     this.used.clear();
+    const { moved } = this;
+    this.moved = false;
+    return moved;
+  }
+
+  /** Whether an animation runs on something that holds an element with a pin, and may move it. */
+  get animated(): boolean {
+    const moving = document.getAnimations().flatMap(({ playState, effect }) => (playState === 'running' && effect instanceof KeyframeEffect && effect.target) || []);
+    return moving.length > 0 && [...this.names.keys()].some((element) => moving.some((target) => target.contains(element)));
   }
 
   private nameOf(element: Element): string | null {

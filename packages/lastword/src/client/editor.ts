@@ -74,7 +74,7 @@ export class Editor {
       notify: (message) => this.toast.show(message),
       mayReload: () => !this.unsaved,
     });
-    this.stage = new Stage(this.session, (name) => this.explain(name));
+    this.stage = new Stage(this);
     this.spots = new Spots(
       () => this.stage.pins.settled,
       () => this.agentCard.box,
@@ -180,7 +180,7 @@ export class Editor {
   }
 
   /** What is said about a button that asks for it by this name (`tip.ts`). */
-  private explain(name: string): Node | null {
+  explain(name: string): Node | null {
     return name === 'clip' ? this.clips.explain() : name === 'live' ? this.outbox.explain() : null;
   }
 }

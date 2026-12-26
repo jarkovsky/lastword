@@ -1,8 +1,9 @@
 import { h } from './build.js';
 import { DARK_ATTR, HOST_TAG, STYLE_ATTR, cloneOf, inUi } from './dom.js';
+import type { Editor } from './editor.js';
 import { HOVER_EVENTS } from './events.js';
+import { Movement } from './movement.js';
 import { Pins } from './pins.js';
-import type { Session } from './session.js';
 import { css, pageCss } from './styles.js';
 import { Tips } from './tip.js';
 import { watchTone } from './tone.js';
@@ -11,6 +12,10 @@ import { watchTone } from './tone.js';
 const SHUT_OUT = ['aria-hidden', 'data-aria-hidden', 'inert'];
 /** Events in the editor's own interface that the page is not to react to. */
 const KEPT_IN = ['keydown', 'keyup', 'keypress', 'input', 'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'wheel', 'focusin', ...HOVER_EVENTS];
+/** How long the parts are still placed on every frame after something moved. */
+const MOMENT_MS = 200;
+/** How often a page that is still is looked at, for what nothing tells of: a style sheet that a script changes, say. */
+const GLANCE_MS = 250;
 /** How many frames pass before the place of the editor's element in the page is looked at again. */
 const FRAMES_BETWEEN_LOOKS = 20;
 /** How often the editor's element is moved after a layer the page added. A page may add them without end. */
@@ -22,8 +27,8 @@ const LONGEST_PRESS_MS = 1500;
 export interface Part {
   /** Something changed: draws again what shows it. */
   update?(): void;
-  /** Puts what it drew in its place. Says whether there is something on the page to follow, frame by frame. */
-  place?(): boolean | void;
+  /** Puts what it drew in its place. */
+  place?(): void;
 }
 
 /** What keeps the editor still for as long as a button is held. */
@@ -45,8 +50,14 @@ export class Stage {
   /** While something holds the editor still, nothing is drawn again or put somewhere else. */
   hold: Hold | null = null;
 
-  /** Whether the parts are placed on every frame. */
-  private awake = false;
+  private readonly movement = new Movement(
+    () => this.wake(),
+    () => this.nextFrame(),
+  );
+  /** The frame the parts are placed on next, and until when they are placed on every one. */
+  private frame = 0;
+  private awakeUntil = 0;
+  private glance = 0;
   private frames = 0;
   private moves = 0;
   /** A press on the interface that is not let go yet, and whether something waits to be drawn until it is. */
@@ -54,10 +65,10 @@ export class Stage {
   private stale = false;
   private pressTimer = 0;
 
-  constructor(session: Session, explain: (name: string) => Node | null) {
-    this.tips = new Tips(this.root, explain);
+  constructor(private readonly editor: Editor) {
+    this.tips = new Tips(this.root, (name) => editor.explain(name));
     // An element the editor made is its own to name. One of the page's is, once React has it.
-    const mayName = (element: Element): boolean => !!cloneOf(element) || session.hydration.settledFor(element);
+    const mayName = (element: Element): boolean => !!cloneOf(element) || editor.session.hydration.settledFor(element);
     this.pins = new Pins(this.host, css, mayName, (root) => this.tips.watch(root));
     this.pins.style(this.root);
     document.head.append(h('style', { [STYLE_ATTR]: true }, pageCss));
@@ -82,31 +93,40 @@ export class Stage {
       this.place();
       this.tips.update();
     }
+    this.movement.listen(this.editor.open);
     this.wake();
   }
 
-  /** Places the parts on every frame, for as long as there is something on the page to follow. */
+  /** Places the parts on every frame, until nothing on the page has moved for a moment. Hidden, the editor follows nothing. */
   wake(): void {
-    if (this.awake) return;
-    this.awake = true;
-    const tick = (): void => {
-      this.awake = this.place();
-      if (this.awake) requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
+    this.awakeUntil = performance.now() + MOMENT_MS;
+    this.nextFrame();
   }
 
-  /** Puts everything the editor draws where it belongs now. Says whether that has to be done again on the next frame. */
+  private nextFrame(): void {
+    if (!this.editor.open) return;
+    window.clearTimeout(this.glance);
+    this.frame ||= requestAnimationFrame(() => this.tick());
+  }
+
+  private tick(): void {
+    this.frame = 0;
+    if (!this.editor.open) return;
+    if (this.place()) return this.wake();
+    if (performance.now() < this.awakeUntil || this.pins.animated) return this.nextFrame();
+    this.frames = 0;
+    this.glance = window.setTimeout(() => this.nextFrame(), GLANCE_MS);
+  }
+
+  /** Puts everything the editor draws where it belongs now. Returns whether anything it is attached to has moved. */
   place(): boolean {
     if (this.hold) {
       this.hold.place();
-      return true;
+      return false;
     }
     if (!this.host.isConnected || this.frames++ % FRAMES_BETWEEN_LOOKS === 0) this.mount();
-    let follows = false;
-    for (const part of this.parts) follows = !!part.place?.() || follows;
-    this.pins.sweep();
-    return follows;
+    for (const part of this.parts) part.place?.();
+    return this.pins.sweep();
   }
 
   /** Keeps the editor's element in the page: in the modal dialog that is open, if there is one, and after everything else. */

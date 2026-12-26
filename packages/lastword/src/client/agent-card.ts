@@ -97,9 +97,4 @@ export class AgentCard implements Part {
     const send = h('button', { class: 'send', type: 'button', title, onclick: () => void this.editor.outbox.send() }, glyph('send'), h('span', { class: 'label' }, 'Send'), h('kbd', null, `${MOD}↵`));
     this.send.replaceChildren(...solid([waiting && send]));
   }
-
-  /** While it is open the tools follow it as it grows. */
-  place(): boolean {
-    return !!this.panel;
-  }
 }
