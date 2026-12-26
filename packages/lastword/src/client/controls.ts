@@ -44,8 +44,12 @@ export class Controls {
       this.el.replaceChildren(...solid([own && this.picker(own.model, own.effort ?? ''), this.liveSwitch()]));
     }
     if (!this.focusOn) return;
-    this.el.querySelector<HTMLElement>(`[data-line="${CSS.escape(this.focusOn)}"]`)?.focus({ preventScroll: true });
+    this.focus(this.focusOn);
     this.focusOn = null;
+  }
+
+  private focus(line: string): void {
+    this.el.querySelector<HTMLElement>(`[data-line="${CSS.escape(line)}"]`)?.focus({ preventScroll: true });
   }
 
   private picker(model: string, effort: string): HTMLElement {
@@ -57,7 +61,9 @@ export class Controls {
       open: this.menuOpen,
       fresh,
       pick: (choice, line) => {
-        this.focusOn = line;
+        // At once, for a browser that gives no keyboard to a button that is clicked. By the time the choice is drawn, the
+        // person may have gone on to another line.
+        this.focus(line);
         const { api, session } = this.editor;
         void session.edits.ask(api.setAgent(choice), 'Could not change that.');
       },

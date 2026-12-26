@@ -50,7 +50,7 @@ Hold **Hold to see original**, or the <kbd>O</kbd> key, to see the old text in t
 
 A text that has landed keeps a small green dot, so you can tell which texts you edited. Click the dot to look at the change again or to **Revert** it. **Clear** on the agent's card removes the dots and leaves your code alone.
 
-The first line of the agent's card counts your changes. Click it for the whole list, page by page. Clicking an item that is on another page takes you there and opens it.
+The first line of the agent's card counts your changes. Click it for the whole list: first what waits for you to [decide](notes.md#go-through-what-waits), then the rest, page by page. Clicking an item that is on another page takes you there and opens it.
 
 ## Move things out of the way
 

@@ -93,6 +93,8 @@ export const css = `${baseCss}
 kbd { font: 11px ui-sans-serif, system-ui, sans-serif; color: var(--muted); }
 .key { display: inline-block; min-width: 16px; padding: 0 3px; border: 1px solid var(--line-strong); border-radius: 4px; font-size: 10px; line-height: 14px; text-align: center; }
 .primary kbd, .send kbd { color: inherit; opacity: .72; }
+/* The key is the button's for as long as it has the keyboard. */
+.item .btn:not(:focus) kbd { opacity: 0; }
 .dock.writing .send kbd { color: var(--soft); opacity: 1; }
 
 /* The tools, down a side edge. They start on the right, over the agent's card, since the left edge is where an app keeps its own navigation, and go where the person drags them.
@@ -120,7 +122,7 @@ kbd { font: 11px ui-sans-serif, system-ui, sans-serif; color: var(--muted); }
 .rail.left .tool::after { right: auto; left: calc(100% + 12px); }
 
 /* A card that belongs to a part of the page: a field to say what should change, then what can be done. */
-.sheet { width: 304px; padding: 4px; border-radius: 16px; animation: arrive .18s var(--ease) both; }
+.sheet { width: 304px; padding: 4px; border-radius: 16px; overflow: auto; overscroll-behavior: contain; animation: arrive .18s var(--ease) both; }
 .field {
   display: block; width: 100%; min-height: 40px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--paper);
   font: inherit; font-size: 13.5px; line-height: 1.4; color: var(--text); text-align: left; outline: none; resize: none;
@@ -155,6 +157,8 @@ button.field:hover { border-color: var(--edge-on); }
   font: inherit; font-size: 13.5px; line-height: 1.45; color: var(--text);
 }
 .card .under { display: flex; align-items: center; gap: 4px; padding: 4px 6px 6px; }
+/* In a card that has less room than it takes, and scrolls, the buttons stay in sight. */
+.sheet[data-short] .under { position: sticky; bottom: -4px; border-radius: 0 0 12px 12px; background: var(--well); }
 .card .quote { margin: 10px 12px 0; }
 .sheet.note { width: 324px; }
 
@@ -163,12 +167,12 @@ button.field:hover { border-color: var(--edge-on); }
 .wordings .versions .says.error { height: 40px; color: var(--bad); }
 .wordings .versions .actions { display: flex; align-items: center; margin-top: 6px; }
 
-/* Everything changed or noted on one element. */
-.popover { width: 324px; padding: 12px; border-radius: 16px; animation: arrive .18s var(--ease) both; }
+/* Everything changed or noted on one element. The list gives way where the card has less room than it takes (\`spots.ts\`). */
+.popover { display: flex; flex-direction: column; width: 324px; padding: 12px; border-radius: 16px; animation: arrive .18s var(--ease) both; }
 .popover .warn, .item .warn { color: var(--text); font-weight: 500; }
 .popover .error, .item .error { color: var(--bad); }
 .quote { margin: 0 0 8px; padding: 2px 0 2px 8px; border-left: 2px solid var(--line-strong); color: var(--muted); font-size: 12px; font-style: italic; }
-.items { display: flex; flex-direction: column; max-height: min(420px, 60vh); overflow: auto; margin: -4px; padding: 4px; }
+.items { display: flex; flex-direction: column; min-height: 0; max-height: min(420px, 60vh); overflow: auto; overscroll-behavior: contain; margin: -4px; padding: 4px; }
 .item + .item { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .item .head { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; margin-bottom: 7px; color: var(--tone); }
 .item .head svg { width: 14px; height: 14px; }
@@ -273,6 +277,7 @@ button.field:hover { border-color: var(--edge-on); }
 .item .meta .live { color: var(--text); padding-left: 12px; position: relative; }
 .item .meta .live::before { content: ''; position: absolute; left: 1px; top: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 18%, transparent); }
 .item .head .btn { height: 22px; margin: -2px -4px -2px auto; padding: 0 5px; }
+.item .head .btn + .btn { margin-left: 4px; }
 /* Held, the tabs are what is left of the card over the page: a strip of glass of their own, so that they read on anything. */
 .popover.peeking .tabs.held {
   background: var(--glass); -webkit-backdrop-filter: var(--blur-thin); backdrop-filter: var(--blur-thin); box-shadow: var(--rim), var(--shadow-small);
@@ -296,8 +301,10 @@ button.field:hover { border-color: var(--edge-on); }
 .btn[disabled] { opacity: .4; pointer-events: none; }
 .btn svg { width: 14px; height: 14px; }
 
-/* The agent, bottom right: what it is doing, what waits to be sent, and a place to write to it. Dragged by its head, it goes to the left corner or the middle of the bottom edge. */
-.dock { position: fixed; right: 12px; bottom: 12px; width: 372px; max-width: calc(100vw - 76px); padding: 4px; border-radius: 18px; display: none; flex-direction: column; gap: 4px; z-index: 100; }
+/* The agent, bottom right: what it is doing, what waits to be sent, and a place to write to it. Dragged by its head, it
+   goes to the left corner or the middle of the bottom edge. However much is said and written in it, it leaves the tools
+   their room over it: the conversation gives way first, then what is in the box for writing. */
+.dock { position: fixed; right: 12px; bottom: 12px; width: 372px; max-width: calc(100vw - 76px); max-height: calc(100vh - 156px); padding: 4px; border-radius: 18px; display: none; flex-direction: column; gap: 4px; z-index: 100; }
 .dock[data-at="left"] { right: auto; left: 12px; }
 .dock[data-at="middle"] { left: 0; right: 0; margin: 0 auto; }
 .dock[data-moves] > .head { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
@@ -329,7 +336,7 @@ button.field:hover { border-color: var(--edge-on); }
 .agent.idle .dot { background: none; box-shadow: inset 0 0 0 1.5px var(--muted); }
 .changes { font-variant-numeric: tabular-nums; }
 .dock > .head .tool { color: var(--muted); }
-.thread { display: none; flex-direction: column; min-height: 96px; max-height: min(420px, 58vh); background: var(--paper); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.thread { display: none; flex-direction: column; flex: 0 99 auto; min-height: clamp(0px, 100vh - 480px, 96px); max-height: min(420px, 58vh); background: var(--paper); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
 .dock.open .thread { display: flex; animation: arrive .18s var(--ease) both; transform-origin: 50% 100%; }
 .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .pane .top { display: flex; align-items: center; gap: 6px; padding: 8px 8px 8px 12px; font-size: 12.5px; color: var(--muted); border-bottom: 1px solid var(--line); min-height: 44px; }
@@ -344,6 +351,10 @@ button.field:hover { border-color: var(--edge-on); }
 .row .what div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .what small { color: var(--muted); font-size: 11.5px; }
 .row s { color: var(--muted); }
+/* Done with, and told apart from what is left at a glance. */
+.row.decided > svg { color: var(--done); }
+.row.decided .what div { color: var(--muted); }
+div.row.decided:hover { background: none; }
 .empty { padding: 26px 18px; color: var(--muted); text-align: center; font-size: 12.5px; line-height: 1.55; }
 .help { padding: 10px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.5; }
 .help code, .empty code { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: var(--fill); padding: 1px 5px; border-radius: 4px; }
@@ -365,13 +376,14 @@ button.field:hover { border-color: var(--edge-on); }
 .dock.writing .send { background: var(--fill-hover); color: var(--text); }
 .dock.writing .send:hover { background: var(--fill-strong); }
 /* The box for writing to the agent: two lines to start with, growing to about eight, then it scrolls. Its Send is always in its corner. */
-.composer { background: var(--paper); border: 1px solid var(--line-strong); border-radius: 14px; }
+.composer { display: flex; flex-direction: column; min-height: 0; background: var(--paper); border: 1px solid var(--line-strong); border-radius: 14px; }
 .composer:focus-within { border-color: var(--edge-on); }
 .composer textarea {
   display: block; width: 100%; height: 52px; min-height: 52px; max-height: 170px; padding: 10px 12px 2px; border: 0; background: none; outline: none; resize: none;
   font: inherit; font-size: 13.5px; line-height: 1.45; color: var(--text);
 }
-.composer .under { display: flex; align-items: center; gap: 2px; padding: 2px 6px 6px 4px; }
+.composer .clip-slot { min-height: 0; overflow: auto; }
+.composer .under { display: flex; flex: none; align-items: center; gap: 2px; padding: 2px 6px 6px 4px; }
 .controls { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; }
 /* One button for the model and how hard it thinks, and the menu it opens over the card. */
 .picker { position: relative; display: inline-flex; min-width: 0; }
@@ -379,7 +391,7 @@ button.field:hover { border-color: var(--edge-on); }
 .choice:hover, .choice.on { background: var(--fill-hover); }
 .choice .effort { color: var(--muted); }
 .choice svg { width: 12px; height: 12px; color: var(--muted); }
-.menu { position: absolute; left: -5px; bottom: calc(100% + 10px); display: flex; gap: 4px; padding: 4px; border-radius: 14px; z-index: 5; }
+.menu { position: absolute; left: -5px; bottom: calc(100% + 10px); max-height: calc(100vh - 72px); overflow: auto; display: flex; gap: 4px; padding: 4px; border-radius: 14px; z-index: 5; }
 .menu.fresh { animation: arrive .16s var(--ease) both; transform-origin: 0 100%; }
 .menu .column { display: flex; flex-direction: column; gap: 1px; min-width: 128px; }
 .menu .column + .column { border-left: 1px solid var(--line); padding-left: 4px; }
@@ -399,7 +411,7 @@ button.field:hover { border-color: var(--edge-on); }
 .plane.ready { background: var(--ink); color: var(--ink-text); }
 .plane.ready:hover { background: var(--ink-hover); }
 
-.toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); padding: 9px 14px; border-radius: 14px; font-size: 12.5px; max-width: 440px; display: none; z-index: 101; }
+.toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); padding: 9px 14px; border-radius: 14px; font-size: 12.5px; width: max-content; max-width: min(440px, 100vw - 24px); display: none; z-index: 101; }
 .toast.on { display: block; animation: arrive .18s var(--ease) both; transform-origin: 0 100%; }
 /* An explanation of one of the editor's buttons. It takes no click and no focus. */
 .tip { position: fixed; z-index: 300; width: max-content; max-width: 288px; padding: 9px 11px; color: var(--text); font-size: 12px; line-height: 1.45; pointer-events: none; }

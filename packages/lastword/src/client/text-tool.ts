@@ -1,11 +1,10 @@
 import { ALT, type Child, glyph, h, keepCaret, line, solid } from './build.js';
 import { askLine } from './choices.js';
-import { blockFor, cloneOf, fillsLine, inUi, placeCaret, textAt, textNodesIn } from './dom.js';
+import { blockFor, cloneOf, fillsLine, inUi, linesOf, placeCaret, textAt, textNodesIn } from './dom.js';
 import { Drawn } from './drawn.js';
 import type { Editor } from './editor.js';
 import { Outline } from './outline.js';
 import type { Pin } from './pins.js';
-import { arriveFrom } from './spots.js';
 import type { Part } from './stage.js';
 import { type Target, isText } from './target.js';
 import type { ActiveEdit } from './typing.js';
@@ -160,17 +159,11 @@ export class TextTool implements Part {
   }
 
   place(): void {
-    const { on, popover, session, spots, stage } = this.editor;
+    const { on, popover, session, spots } = this.editor;
     const about = session.typing.active?.clone ?? popover.subject('wordings') ?? (on ? (this.picked ?? popover.subject('note')) : null);
     this.subject = this.outline.around(about);
     // While another card is open for the same text, this one makes way for it.
-    const shown = !!about && !!this.subject && !popover.card && this.sheet.hasChildNodes();
-    this.sheetPin.show(shown);
-    if (shown) {
-      const box = this.sheetPin.el.getBoundingClientRect();
-      const at = spots.beside('sheet', about, this.subject!, box, fillsLine(about));
-      stage.pins.place(this.sheetPin, about, Math.round(at.left), Math.round(at.top));
-      arriveFrom(this.sheet, at, this.subject!, box);
-    }
+    if (!about || !this.subject || popover.card || !this.sheet.hasChildNodes()) return this.sheetPin.show(false);
+    spots.put('sheet', this.sheetPin, this.sheet, { subject: about, anchor: about, rect: this.subject, wide: fillsLine(about), words: () => linesOf(about) });
   }
 }

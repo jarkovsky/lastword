@@ -24,12 +24,13 @@ export class Elsewhere implements Part {
 
   update(): void {
     if (!this.asked) return;
-    const { elementCards, popover, session, wordings } = this.editor;
+    const { decisions, elementCards, popover, session, wordings } = this.editor;
     const edit = session.edits.get(this.asked);
     const request = session.state.variations.find((one) => one.id === this.asked);
     const text = request && session.finder.textFor(request);
     // The card of versions writes the first of them into its text, which React has to have by then.
-    const here = edit ? session.finder.anchors(edit).length > 0 : !!text && session.hydration.settledFor(text.parentElement);
+    // A page that led to another one is not waited for.
+    const here = edit ? edit.page !== session.page || session.finder.anchors(edit).length > 0 : !!text && session.hydration.settledFor(text.parentElement);
     const left = this.until - Date.now();
     // What the person opens meanwhile comes first.
     const busy = !!popover.card || !!session.typing.active;
@@ -38,9 +39,11 @@ export class Elsewhere implements Part {
       this.timer = window.setTimeout(() => this.editor.stage.render(), Math.min(left, LOOK_EVERY_MS));
       return;
     }
+    const { asked } = this;
     this.asked = null;
-    if (busy) return;
-    if (edit?.page === session.page) elementCards.reveal(edit);
-    else if (here && request?.page === session.page) wordings.reveal(request);
+    if (busy || (request && !(here && request.page === session.page))) return;
+    if (decisions.waiting.some((one) => one.id === asked)) decisions.show(asked);
+    else if (edit) elementCards.show(edit);
+    else if (request) wordings.reveal(request);
   }
 }

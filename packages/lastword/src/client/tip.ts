@@ -1,3 +1,5 @@
+import { shiftInto } from './bounds.js';
+
 export const EXPLAIN_ATTR = 'data-explain';
 /** How long the pointer rests on a button before it is explained. */
 const WAIT_MS = 350;
@@ -145,9 +147,10 @@ export class Tips {
     this.el.style.left = this.el.style.top = '0px';
     const at = button.getBoundingClientRect();
     const own = this.el.getBoundingClientRect();
-    const left = Math.min(Math.max(GAP, at.left + at.width / 2 - own.width / 2), window.innerWidth - own.width - GAP);
+    const left = at.left + at.width / 2 - own.width / 2;
     const top = at.top - own.height - GAP >= GAP ? at.top - own.height - GAP : at.bottom + GAP;
-    this.el.style.left = `${Math.round(left - own.left)}px`;
-    this.el.style.top = `${Math.round(top - own.top)}px`;
+    const shift = shiftInto(new DOMRect(left, top, own.width, own.height), GAP);
+    this.el.style.left = `${Math.round(left + shift.x - own.left)}px`;
+    this.el.style.top = `${Math.round(top + shift.y - own.top)}px`;
   }
 }

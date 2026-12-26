@@ -1,5 +1,6 @@
 import type { Edit } from '../shared/protocol.js';
 import { Answers } from './answers.js';
+import { bringInSight } from './bounds.js';
 import { type Child, button, glyph, h, solid } from './build.js';
 import { blockFor, cloneOf } from './dom.js';
 import type { Editor } from './editor.js';
@@ -32,12 +33,19 @@ export class ElementCards {
 
   /** Shows where a change is: on this page, or by going to the page it was made on. */
   reveal(edit: Edit): void {
-    const { agentCard, elsewhere, markers, session, stage } = this.editor;
-    if (edit.page !== session.page) return elsewhere.goTo(edit.page, edit.id);
+    const { elsewhere, session } = this.editor;
+    if (edit.page === session.page) this.show(edit);
+    else elsewhere.goTo(edit.page, edit.id);
+  }
+
+  /** Opens the card of a change on this page: at its element, or above the agent's card when that is not here. */
+  show(edit: Edit): void {
+    const { agentCard, markers, stage } = this.editor;
     agentCard.leaveList();
     this.revealed.add(edit.id);
     markers.update();
-    markers.of(edit.id)?.element.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    const element = markers.of(edit.id)?.element;
+    if (element) bringInSight(element, agentCard.box);
     if (!this.openMarked(edit.id)) this.open([edit.id], null, () => agentCard.el.getBoundingClientRect());
     stage.render();
   }
@@ -154,6 +162,7 @@ class ElementCard {
     }
     // Taken out and put back, a box loses the keyboard.
     if (typing instanceof HTMLTextAreaElement && typing.isConnected) typing.focus({ preventScroll: true });
+    else if (typing instanceof HTMLButtonElement) sameButton(popover.el, typing)?.focus({ preventScroll: true });
     list.scrollTop = toEnd ? list.scrollHeight : top;
     stayAtEnd(list, toEnd);
   }
@@ -176,17 +185,34 @@ class ElementCard {
   }
 }
 
+/** The button of a card that was drawn anew which stands for one it had: with the same words, on the same change. */
+function sameButton(card: HTMLElement, was: HTMLButtonElement): HTMLButtonElement | undefined {
+  const about = (button: Element): string | undefined => button.closest<HTMLElement>('.item')?.dataset.id;
+  return [...card.querySelectorAll('button')].find((button) => button.textContent === was.textContent && about(button) === about(was));
+}
+
 /** Whether a list is scrolled to its end, were it `height` tall. */
 const atEnd = (list: Element, height = list.scrollHeight): boolean => height - list.scrollTop - list.clientHeight < 8;
 
-/** Keeps a list that is read at its end there as what it holds grows: the pictures of a clip come a moment after it is drawn. */
+/**
+ * Keeps a list that is read at its end there as what it holds grows, or as it gets less room itself: the pictures of a clip
+ * come a moment after it is drawn, and a card is fitted into the window once it is placed. Any other list keeps what has
+ * the keyboard in view.
+ */
 function stayAtEnd(list: HTMLElement, stays: boolean): void {
   // A scroll is told of a frame late. What the list holds may have grown in that frame, which would make the end look left.
   let height = list.scrollHeight;
   list.addEventListener('scroll', () => (stays = atEnd(list, height)), { passive: true });
   const growth = new ResizeObserver(() => {
     if (stays && list.isConnected) list.scrollTop = list.scrollHeight;
+    else showFocused(list);
     height = list.scrollHeight;
   });
-  for (const item of list.children) growth.observe(item);
+  for (const item of [list, ...list.children]) growth.observe(item);
+}
+
+/** Scrolls a list down to the button in it that has the keyboard. */
+export function showFocused(list: Element): void {
+  const { activeElement: focused } = list.getRootNode() as ShadowRoot;
+  if (focused instanceof HTMLButtonElement && list.contains(focused)) list.scrollTop += Math.max(0, focused.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom + 8);
 }

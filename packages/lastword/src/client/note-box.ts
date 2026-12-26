@@ -72,6 +72,8 @@ export class NoteBox {
       this.card,
     );
     this.ready();
+    // On the page first: words that are in it already have no height before that.
+    stage.place();
     this.fit();
     stage.place();
     this.input.focus({ preventScroll: true });

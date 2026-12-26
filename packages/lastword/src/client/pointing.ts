@@ -171,6 +171,6 @@ export class Pointing implements Part {
       this.label.replaceChildren(...solid([locked && glyph('lock'), text]));
     }
     const above = spots.decide('tag', block, () => rect.top - 27 > 4);
-    stage.pins.place(this.labelPin, block, Math.max(4, rect.left - 4), above ? rect.top - 27 : rect.bottom + 7);
+    stage.pins.place(this.labelPin, block, rect.left - 4, above ? rect.top - 27 : rect.bottom + 7);
   }
 }

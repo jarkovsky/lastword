@@ -7,21 +7,28 @@ const WIDE_MARKER = 38;
 /** How far a marker keeps from the words before it and from the edges of the window. */
 const GAP = 4;
 
-interface Point {
+/** A place for a marker: past the end of the last line, over the end of the first, under the end of the last, or on an edge of a box. */
+export interface Spot {
+  at: 'after' | 'over' | 'under' | 'top' | 'bottom' | 'corner';
   left: number;
   top: number;
 }
 
 /**
- * Where a marker `wide` pixels wide hides none of the words it marks: past the end of their last line, or over the end of
- * the first where there is no room; on the top edge of a box of blocks.
+ * Where a marker `wide` pixels wide hides none of the words it marks, the best place first: past the end of their last
+ * line where there is room, over the end of the first, under the end of the last. On a box of blocks: its top edge, its
+ * bottom one, or the other end of that.
  */
-export function markerSpot(element: Element, nodes: Node[], wide: number): Point | null {
-  const width = window.innerWidth;
-  const held = (left: number, top: number): Point => ({ left: Math.round(Math.max(GAP, Math.min(left, width - wide - GAP))), top: Math.round(top) });
+export function markerSpots(element: Element, nodes: Node[], wide: number): Spot[] {
+  const width = document.documentElement.clientWidth;
+  const spot = (at: Spot['at'], left: number, top: number): Spot => ({ at, left: Math.round(Math.max(GAP, Math.min(left, width - wide - GAP))), top: Math.round(top) });
   const block = element.isConnected ? element.getBoundingClientRect() : null;
-  const onEdge = block?.width ? held(block.right - wide - 10, block.top - MARKER_SIZE / 2) : null;
-  if (onEdge && nodes.some((node) => node instanceof HTMLElement && holdsBlocks(node))) return onEdge;
+  const onEdge = (box: DOMRect): Spot[] => {
+    const end = box.right - wide - 10;
+    const low = box.bottom - MARKER_SIZE / 2;
+    return [spot('top', end, box.top - MARKER_SIZE / 2), spot('bottom', end, low), spot('corner', box.left + 10, low)];
+  };
+  if (block?.width && nodes.some((node) => node instanceof HTMLElement && holdsBlocks(node))) return onEdge(block);
   const range = document.createRange();
   const rects = nodes.flatMap((node) => {
     if (!node.isConnected) return [];
@@ -29,20 +36,38 @@ export function markerSpot(element: Element, nodes: Node[], wide: number): Point
     return [...range.getClientRects()].filter((rect) => rect.width && rect.height);
   });
   // Nothing of it is drawn as text, such as an image: it is marked like a box.
-  if (!rects.length) return onEdge;
+  if (!rects.length) return block?.width ? onEdge(block) : [];
 
   const last = lineOf(rects, rects.reduce((low, rect) => (rect.bottom > low.bottom + 0.5 ? rect : low)));
-  // Beside its block there is room up to the edge of the block it is in: a card's padding, or a column's margin.
-  const around = block && element.parentElement?.getBoundingClientRect();
-  const room = Math.min(width - GAP, Math.max(block?.right ?? 0, around?.right ?? 0) || width);
-  // Room is kept for the spinner or the tick beside its glyph, so that it stays put when it widens.
-  if (last.right + GAP + Math.max(wide, WIDE_MARKER) <= room) return held(last.right + GAP, (last.top + last.bottom) / 2 - MARKER_SIZE / 2);
   const first = lineOf(rects, rects.reduce((upper, rect) => (rect.top < upper.top - 0.5 ? rect : upper)));
-  return held(first.right - wide, first.top - MARKER_SIZE - 2);
+  const spots = [spot('over', first.right - wide, first.top - MARKER_SIZE - 2), spot('under', last.right - wide, last.bottom + 2)];
+  // Room is kept for the spinner or the tick beside its glyph, so that it stays put when it widens.
+  if (last.right + GAP + Math.max(wide, WIDE_MARKER) <= roomAfter(element, block, last)) {
+    // Beside its line it hides nothing, wherever it is held: a line at the very top of the window keeps it.
+    const seen = last.bottom > 0 && last.top < window.innerHeight;
+    const level = (last.top + last.bottom) / 2 - MARKER_SIZE / 2;
+    spots.unshift(spot('after', last.right + GAP, seen ? Math.max(GAP, Math.min(level, window.innerHeight - MARKER_SIZE - GAP)) : level));
+  }
+  return spots;
+}
+
+/** How far there is room past a line: to the edge of what the element is in, a card's padding or a column's margin, or to what comes next on that line. */
+function roomAfter(element: Element, block: DOMRect | null, line: Line): number {
+  const width = document.documentElement.clientWidth;
+  const around = block && element.parentElement?.getBoundingClientRect();
+  const next = element.nextElementSibling?.getBoundingClientRect();
+  const beside = !!next?.width && next.left >= line.right && next.top < line.bottom && next.bottom > line.top;
+  return Math.min(width - GAP, Math.max(block?.right ?? 0, around?.right ?? 0) || width, beside ? next.left : Infinity);
+}
+
+interface Line {
+  right: number;
+  top: number;
+  bottom: number;
 }
 
 /** The line that a box of text is on: the boxes whose middle lies within its height. */
-function lineOf(rects: DOMRect[], of: DOMRect): { right: number; top: number; bottom: number } {
+function lineOf(rects: DOMRect[], of: DOMRect): Line {
   const on = rects.filter((rect) => rect.top + rect.height / 2 > of.top && rect.top + rect.height / 2 < of.bottom);
   return { right: Math.max(...on.map((rect) => rect.right)), top: Math.min(...on.map((rect) => rect.top)), bottom: Math.max(...on.map((rect) => rect.bottom)) };
 }
