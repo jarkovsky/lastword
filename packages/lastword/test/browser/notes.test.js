@@ -404,6 +404,25 @@ describe('a note', () => {
     assert.equal(await page.evaluate(() => window.__kept), undefined);
   });
 
+  test('that moved its element, which looks as it did, says so', async (page) => {
+    plan({ mode: 'apply', changes: [{ file: 'src/styles.css', from: '.actions { display: flex;', to: '.actions { display: flex; justify-content: center;' }] });
+    const button = page.locator('.hero .actions button').first();
+    const left = () => button.evaluate((element) => element.getBoundingClientRect().left);
+    const before = await left();
+    await pinNote(page, button, 'Center these');
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await left()) > before + 100, 'the button to move');
+    await until(async () => (await edits())[0].status === 'landed', 'the note to be answered');
+    await clickMarker(page, button, 'A note. Done');
+    const meta = () => ui(page, '.popover .meta').textContent();
+    await until(async () => /This looks as it did, in another place\./.test(await meta()), 'the card to say that it moved');
+    // After the time in which nothing is said yet, it still does not say that nothing changed.
+    await page.waitForTimeout(5000);
+    assert.doesNotMatch(await meta(), /looks the same/);
+    assert.equal(await cardButton(page, 'Reload the page').count(), 0);
+  });
+
   test('whose change does not show at rest says it may be in how the element moves', async (page) => {
     // The agent gives the hero a transition. The page has it, and the hero looks at rest just as it did.
     const softer = { file: source, from: '<header className="hero">', to: '<header className="hero" style={{ transition: "opacity 300ms ease-out" }}>' };
