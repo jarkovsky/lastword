@@ -28,6 +28,8 @@ export interface Before extends Pictured {
 interface Kept {
   look: Look | null;
   asking?: boolean;
+  /** Whether it was wanted again while it was on its way: when it does not come, it is asked for once more. */
+  again?: boolean;
   /** For a version: when it was made. The same number may be made again. */
   at?: number;
 }
@@ -89,8 +91,9 @@ export class Looks {
     void this.session.api.look(id, number).then((look) => {
       asked.asking = false;
       // One taken here in the meantime is the newer.
-      if (!look || this.kept.get(key) !== asked) return;
-      asked.look = look;
+      if (this.kept.get(key) !== asked || !(look || asked.again)) return;
+      if (look) asked.look = look;
+      else this.kept.delete(key);
       this.session.hooks.changed();
     });
     return null;
@@ -98,9 +101,11 @@ export class Looks {
 
   /** Has the pictures that did not come asked for again: of every note, of one, or of one version of it, 0 being the original. */
   askAgain(id?: string, number?: number): void {
-    for (const [key, { look, asking }] of this.kept) {
+    for (const [key, kept] of this.kept) {
       const wanted = !id || (number === undefined ? key.startsWith(`${id}:`) : key === keyOf(id, number));
-      if (wanted && !look && !asking) this.kept.delete(key);
+      if (!wanted || kept.look) continue;
+      if (kept.asking) kept.again = true;
+      else this.kept.delete(key);
     }
   }
 
