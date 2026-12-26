@@ -41,7 +41,7 @@ pnpm --filter lastword exec playwright-core install --no-shell chromium
 
 Without a browser they are skipped. With `LASTWORD_REQUIRE_BROWSER=1` they fail instead.
 
-Stop a demo's dev server before you run them. They start their own, and skip a demo that is already running.
+A demo you are running can stay up: each test file starts its own copy, in the git-ignored `.demos`.
 
 No test starts the real Claude Code or a real code editor. Please keep it that way.
 

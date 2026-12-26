@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { after, test } from 'node:test';
 import { Census } from '../dist/hub/census.js';
 import { recordTurn } from '../dist/hub/record.js';
 import { planBack } from '../dist/hub/restore.js';
-import { startHub } from '../dist/hub/server.js';
-import { folder, pause, runsIn, talkTo, until, workOf, writeFiles } from './support.js';
+import { agentHub, folder, pause, until, workOf, writeFiles } from './support.js';
 
 /**
  * The census the hub takes of a project before a run of its own agent on a note, so that it can put back what the
@@ -30,12 +28,12 @@ async function gathered(root) {
   return census;
 }
 
-test('a census tells files it keeps from files seen and not read, not there, and not looked at, and lets other work run', async () => {
+test('a census tells kept, unread, missing and ignored files apart', async () => {
   const root = writeFiles(folder('census-same'), {
     'src/App.tsx': 'export const App = () => <div className="card">Hi</div>;\n',
     'src/parts/Badge.tsx': 'export const Badge = () => <b />;\n',
     'src/logo.png': 'not text',
-    '.env': 'API_KEY=sk-live-4f9a1c7e2b\n',
+    '.env': 'API_KEY=not-a-real-key\n',
     '.env.example': 'API_KEY=\n',
     'node_modules/lib/index.js': 'x\n',
     'dist/app.js': 'x\n',
@@ -87,7 +85,7 @@ test('a census keeps to its limits: 32 MB read, and 20,000 files seen', async ()
   rmSync(many, { recursive: true, force: true });
 });
 
-test('a file that changes while the census is taken is not taken for what it held before, and what the agent writes over it is not kept', async () => {
+test('a file that changes while the census is taken is not known to it', async () => {
   const files = { 'src/a.tsx': 'const a = "warm";\n', 'src/b.tsx': 'const b = "warm";\n' };
   const write = (root, file, content) => {
     writeFileSync(join(root, file), content);
@@ -134,24 +132,12 @@ test('a file that changes while the census is taken is not taken for what it hel
 
 // ---- The hub takes it before a run, and answers meanwhile ----
 
-const claude = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const CARD = 'export const Card = () => <div className="card warm">Hi</div>;\n';
-let hub;
-let root;
-let log;
-let planFile;
+const root = writeFiles(folder('census-hub'), { 'src/Card.tsx': CARD });
+const agent = await agentHub(root, { direct: true });
+const { call, state, editOf, plan, runs, settled, activity } = agent;
+after(agent.close);
 
-const call = (method, path, body) => talkTo(hub)(method, path, body);
-const state = () => call('GET', '/api/state');
-const runs = () => runsIn(log);
-const plan = (value) => writeFileSync(planFile, JSON.stringify(value));
-const editOf = async (id) => (await state()).edits.find((edit) => edit.id === id);
-const settled = (id) =>
-  until(async () => {
-    const now = await state();
-    return ['landed', 'failed'].includes(now.edits.find((edit) => edit.id === id)?.status) && !now.agent.own.running;
-  }, `${id} to be done`);
-const lines = async () => (await state()).activity.map((line) => `${line.kind}: ${line.text}`);
 const note = (id, tag = 'div') => ({
   id,
   kind: 'note',
@@ -193,23 +179,7 @@ function holdCensus() {
   return held;
 }
 
-before(async () => {
-  root = writeFiles(folder('census-hub'), { 'src/Card.tsx': CARD, '.lastword/.keep': '' });
-  log = join(root, '.lastword', 'runs.jsonl');
-  planFile = join(root, '.lastword', 'plan.json');
-  process.env.FAKE_CLAUDE_LOG = log;
-  process.env.FAKE_CLAUDE_PLAN = planFile;
-  hub = await startHub(root, { agent: { command: claude }, direct: true });
-  await until(async () => (await state()).agent.own?.available, 'the stand-in to be found');
-});
-
-after(async () => {
-  await hub.close();
-  delete process.env.FAKE_CLAUDE_LOG;
-  delete process.env.FAKE_CLAUDE_PLAN;
-});
-
-test('while the census is taken the hub answers, Claude Code waits for it, and a note sent meanwhile waits for the run', async () => {
+test('the hub answers while the census is taken, and Claude Code waits for it', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), CARD);
   const from = runs().length;
   const held = holdCensus();
@@ -242,7 +212,7 @@ test('while the census is taken the hub answers, Claude Code waits for it, and a
   }
 });
 
-test('a run stopped while its census is taken never starts Claude Code, and what it had waits on the page again', async () => {
+test('a run stopped while its census is taken never starts Claude Code', async () => {
   const from = runs().length;
   const held = holdCensus();
   try {
@@ -254,14 +224,14 @@ test('a run stopped while its census is taken never starts Claude Code, and what
     await until(async () => !(await state()).agent.own.running, 'the run to end');
     assert.equal((await editOf('c3')).status, 'pending');
     assert.equal(runs().length, from);
-    assert.equal((await lines()).at(-1), 'stopped: Stopped before it began. What it had is waiting on the page again.');
+    assert.equal((await activity()).at(-1), 'stopped: Stopped before it began. What it had is waiting on the page again.');
   } finally {
     held.restore();
     await call('DELETE', '/api/edits/c3');
   }
 });
 
-test('what Last Word put back itself, handed to a run that was stopped while its census was taken, is told to the next run', async () => {
+test('what Last Word put back is told to the next run when this one never starts', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), CARD);
   try {
     plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
@@ -293,7 +263,7 @@ test('what Last Word put back itself, handed to a run that was stopped while its
   }
 });
 
-test('an edit taken back while the census is taken is left out of the run, and the run goes on with the rest', async () => {
+test('an edit taken back while the census is taken is left out of the run', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), CARD);
   const from = runs().length;
   const held = holdCensus();
@@ -319,7 +289,7 @@ test('an edit taken back while the census is taken is left out of the run, and t
     await until(async () => !(await state()).agent.own.running, 'the run to end');
     second.restore();
     assert.equal(runs().length, again);
-    assert.equal((await lines()).at(-1), 'stopped: What it had was taken back before it began.');
+    assert.equal((await activity()).at(-1), 'stopped: What it had was taken back before it began.');
   } finally {
     held.restore();
     await call('DELETE', '/api/edits/c4');
@@ -327,7 +297,7 @@ test('an edit taken back while the census is taken is left out of the run, and t
   }
 });
 
-test('a dev server stopped while the census is taken starts nothing, and the note is run when it starts again', async () => {
+test('a dev server stopped during the census runs the note when it starts again', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), CARD);
   const from = runs().length;
   const held = holdCensus();
@@ -336,7 +306,7 @@ test('a dev server stopped while the census is taken starts nothing, and the not
     await call('POST', '/api/edits', note('c6'));
     await call('POST', '/api/send', { ids: ['c6'] });
     await until(() => held.started === 1, 'the census to begin');
-    await hub.close();
+    await agent.close();
     held.release();
     await pause(300);
     assert.equal(runs().length, from);
@@ -344,7 +314,7 @@ test('a dev server stopped while the census is taken starts nothing, and the not
   } finally {
     held.restore();
   }
-  hub = await startHub(root, { agent: { command: claude }, direct: true });
+  await agent.start();
   await settled('c6');
   assert.equal(runs().length, from + 1);
   assert.match(readFileSync(join(root, 'src/Card.tsx'), 'utf8'), /card light/);
@@ -353,7 +323,7 @@ test('a dev server stopped while the census is taken starts nothing, and the not
   await call('POST', '/api/dismiss', { ids: ['c6'] });
 });
 
-test('a run that breaks off in the hub gives back what it had, says so, and does not keep the next one from starting', async () => {
+test('a run that breaks off in the hub says so, and the next one still starts', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), CARD);
   const gather = Census.gather;
   Census.gather = () => Promise.reject(new Error('the disk went away'));

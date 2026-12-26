@@ -1,19 +1,15 @@
 import assert from 'node:assert/strict';
 import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { startHub } from '../dist/hub/server.js';
-import { TRIAL_GONE_MS } from '../dist/hub/trial.js';
+import { after, test } from 'node:test';
 import { CLIP_FRAMES } from '../dist/shared/protocol.js';
 import { describeEdit } from '../dist/agent/describe.js';
 import { stepsFor } from '../dist/agent/steps.js';
 import { agentWhy, tryWhy } from '../dist/shared/why.js';
-import { FILM, clipOf, folder, openStream, talkTo, writeFiles } from './support.js';
+import { FILM, agentHub, clipOf, folder, openStream, pause, until, workOf, writeFiles } from './support.js';
 
 // Versions of a note that the hub takes out of the code itself, and puts in again for the person to try, from what
 // its own agent wrote for each. A script stands in for Claude Code, and the test takes the place of the page.
-const claude = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const ORIGINAL = 'export function App() {\n  return <section className="cards"><h2>Plans</h2></section>;\n}\n';
 const STYLES = '.cards { display: block; }\n';
 const VERSIONS = [
@@ -28,35 +24,13 @@ const VERSIONS = [
   { says: 'A heading that says more', changes: [{ file: 'src/App.tsx', from: '<h2>Plans</h2>', to: '<h2>Our plans</h2>' }] },
 ];
 
-let hub;
-let root;
-let log;
-let planFile;
-let tab;
-
-const call = (method, path, body) => talkTo(hub)(method, path, body);
-const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const state = () => call('GET', '/api/state');
-const until = async (check, what, ms = 10_000) => {
-  for (const end = Date.now() + ms; Date.now() < end; await pause(40)) {
-    const found = await check();
-    if (found) return found;
-  }
-  assert.fail(`timed out waiting for ${what}`);
-};
-const runs = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
-const workOf = (run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1));
+const root = writeFiles(folder('trial'), { 'src/App.tsx': ORIGINAL, 'src/styles.css': STYLES });
+const agent = await agentHub(root, { direct: true });
+const { call, state, editOf, plan, runs, settled } = agent;
 const turnsSince = (from) => runs().slice(from).map((run) => workOf(run).edits[0].versions);
-const plan = (value) => writeFileSync(planFile, JSON.stringify(value));
-const editOf = async (id) => (await state()).edits.find((edit) => edit.id === id);
 const source = () => readFileSync(join(root, 'src/App.tsx'), 'utf8');
 const styles = () => readFileSync(join(root, 'src/styles.css'), 'utf8');
 const look = (mark) => ({ html: `<section>${mark}</section>`, width: 300, height: 120, mark });
-const settled = (id, check = (edit) => ['landed', 'failed'].includes(edit.status)) =>
-  until(async () => {
-    const edit = await editOf(id);
-    return edit && check(edit) && !(await state()).agent.own.running && edit;
-  }, `${id} to settle`);
 const asOriginal = () => {
   assert.equal(source(), ORIGINAL);
   assert.equal(styles(), STYLES);
@@ -78,7 +52,9 @@ const note = (id, count) => ({
 });
 
 /** Opens a page's stream of the state, as an open tab does: `name` is the tab's, which a reload keeps. */
-const openTab = (name = 'tab-a', page = '/') => openStream(hub, `tab=${name}&page=${encodeURIComponent(page)}`);
+const openTab = (name = 'tab-a', page = '/') => openStream(agent.hub, `tab=${name}&page=${encodeURIComponent(page)}`);
+
+let tab = await openTab();
 
 /** Does what the page does: once the code holds version `number`, it takes its picture. */
 async function shoot(id, number, mark, shows) {
@@ -110,29 +86,18 @@ async function clear() {
   writeFileSync(join(root, 'src/styles.css'), STYLES);
 }
 
+/** Starts the hub again, and the tab. */
 async function start() {
-  hub = await startHub(root, { agent: { command: claude }, direct: true });
-  await until(async () => (await state()).agent.own?.available, 'the stand-in to be found');
+  await agent.start();
   tab = await openTab();
 }
 
-before(async () => {
-  root = writeFiles(folder('trial'), { 'src/App.tsx': ORIGINAL, 'src/styles.css': STYLES, '.lastword/.keep': '' });
-  log = join(root, '.lastword', 'runs.jsonl');
-  planFile = join(root, '.lastword', 'plan.json');
-  process.env.FAKE_CLAUDE_LOG = log;
-  process.env.FAKE_CLAUDE_PLAN = planFile;
-  await start();
-});
-
 after(async () => {
   tab.abort();
-  await hub.close();
-  delete process.env.FAKE_CLAUDE_LOG;
-  delete process.env.FAKE_CLAUDE_PLAN;
+  await agent.close();
 });
 
-test('each version is taken out by the hub once it is pictured: the agent only builds, and the files are as they were after each', async () => {
+test('each version is taken out by the hub once it is pictured', async () => {
   const from = runs().length;
   plan({ versions: VERSIONS });
   await call('POST', '/api/edits', note('n1', 3));
@@ -165,7 +130,7 @@ test('each version is taken out by the hub once it is pictured: the agent only b
   assert.deepEqual(record.versions[1].wrote.files.map((one) => one.file).sort(), ['src/App.tsx', 'src/styles.css']);
 });
 
-test('trying a version puts its code in, trying another swaps it, and 0 takes it out, with no agent', async () => {
+test('trying a version puts its code in, and trying another swaps it', async () => {
   const from = runs().length;
   const tried = await tryIt('n1', 2);
   assert.deepEqual([tried.versions.live, tried.versions.liveIn, tried.status], [2, 'tab-a', 'landed']);
@@ -186,7 +151,7 @@ test('trying a version puts its code in, trying another swaps it, and 0 takes it
   assert.ok((await tryIt('n1', 7)).error);
 });
 
-test('a text in a file that holds the version being tried waits for the agent, so that the version can still be taken out; one in another file is written', async () => {
+test('a text in the file of the version being tried waits, and others do not', async () => {
   const text = (id, tag, was, is) => ({ ...note(id), kind: 'text', target: { callers: [], tag }, before: was, after: is, note: undefined, versions: undefined });
   writeFiles(root, { 'src/Other.tsx': 'export const Other = () => <p>Elsewhere</p>;\n' });
   plan({ mode: 'apply' });
@@ -206,7 +171,7 @@ test('a text in a file that holds the version being tried waits for the agent, s
   rmSync(join(root, 'src/Other.tsx'));
 });
 
-test('keeping the original takes a version being tried out of the code, and the note goes', async () => {
+test('keeping the original takes the version out, and the note goes', async () => {
   await tryIt('n1', 3);
   assert.match(source(), /Our plans/);
   assert.deepEqual(await call('POST', '/api/versions/keep', { id: 'n1' }), { gone: true });
@@ -215,7 +180,7 @@ test('keeping the original takes a version being tried out of the code, and the 
   assert.equal(existsSync(join(root, '.lastword/wrote/n1.json')), false);
 });
 
-test('"Use this one" on a version being tried leaves exactly that code, and a rejection then puts it back', async () => {
+test('"Use this one" leaves exactly the code that was tried', async () => {
   await built('n2');
   await tryIt('n2', 2);
   const tried = source() + styles();
@@ -244,7 +209,7 @@ test('"Use this one" from a picture has the hub put that version in, with no age
   await clear();
 });
 
-test('a file changed underneath a version being tried is left alone: the note says which, and an agent puts it back when asked', async () => {
+test('a file changed under a version is left alone, and the note says which', async () => {
   await built('n4');
   await tryIt('n4', 1);
   // The person saves the file in their editor meanwhile.
@@ -285,15 +250,16 @@ test('trying is refused while an agent is at work in the code', async () => {
   await clear();
 });
 
-test('a page that leaves for good takes the version out, and one that is loaded again keeps it', async () => {
+test('a page that leaves takes the version out, and one loaded again keeps it', async () => {
   await built('n7', 2);
+  agent.hub.trial.goneMs = 1500;
   const other = await openTab('tab-b');
   await tryIt('n7', 1, 'tab-b');
   // A reload: the stream closes, and opens again in the same tab on the same page.
   other.abort();
   await pause(300);
   const again = await openTab('tab-b');
-  await pause(TRIAL_GONE_MS + 500);
+  await pause(2000);
   assert.equal((await editOf('n7')).versions.live, 1);
   assert.match(source(), /cards grid/);
   // Loaded on another page of the app, the tab has left the version.
@@ -305,10 +271,11 @@ test('a page that leaves for good takes the version out, and one that is loaded 
   await tryIt('n7', 1, 'tab-b');
   assert.match(source(), /cards grid/);
   again.abort();
-  await pause(TRIAL_GONE_MS - 2000);
+  await pause(700);
   assert.match(source(), /cards grid/);
   await until(async () => !(await editOf('n7')).versions.live, 'the version to come out', 5000);
   asOriginal();
+  agent.hub.trial.goneMs = 8000;
   await clear();
 });
 
@@ -317,7 +284,7 @@ test('a hub that stops takes a version being tried out of the code on its way do
   await tryIt('n8', 1);
   assert.match(source(), /cards grid/);
   tab.abort();
-  await hub.close();
+  await agent.close();
   asOriginal();
   const saved = JSON.parse(readFileSync(join(root, '.lastword/state.json'), 'utf8'));
   assert.equal(saved.edits.find((edit) => edit.id === 'n8').versions.live, undefined);
@@ -331,14 +298,14 @@ async function killedWhileTrying(id) {
   await tryIt(id, 2);
   const left = { state: readFileSync(join(root, '.lastword/state.json'), 'utf8'), app: source(), styles: styles() };
   tab.abort();
-  await hub.close();
+  await agent.close();
   writeFileSync(join(root, '.lastword/state.json'), left.state);
   writeFileSync(join(root, 'src/App.tsx'), left.app);
   writeFileSync(join(root, 'src/styles.css'), left.styles);
   assert.match(source(), /cards row/);
 }
 
-test('a hub started again after it was killed in the middle of a trial takes the version out first thing', async () => {
+test('a hub that was killed takes the version out when it starts again', async () => {
   await killedWhileTrying('n9');
   await start();
   asOriginal();
@@ -348,7 +315,7 @@ test('a hub started again after it was killed in the middle of a trial takes the
   await clear();
 });
 
-test('a hub started again finds a file of the version changed since: it writes nothing, and says which version and which file', async () => {
+test('a hub started again leaves a file that changed since, and says which', async () => {
   await killedWhileTrying('n10');
   writeFileSync(join(root, 'src/styles.css'), `${styles()}/* saved meanwhile */\n`);
   const app = source();
@@ -367,7 +334,7 @@ test('a hub started again finds a file of the version changed since: it writes n
   await clear();
 });
 
-test('versions an agent of the person own built stay pictures: it puts each back, nothing can be tried, and it builds the one used again', async () => {
+test("versions an agent of the person's own built cannot be tried, only used", async () => {
   const bridge = (method, path, body) => call(method, `${path}${path.includes('?') ? '&' : '?'}agent=bridge`, body);
   /** Waits for work as an agent of the person's own does, so that the hub's own agent leaves it alone. */
   const work = async () => {
@@ -410,7 +377,7 @@ test('versions an agent of the person own built stay pictures: it puts each back
   await clear();
 });
 
-test('two tabs that press "Try it" on two versions of one note close together: the later wins, the other is told by the note, and the code holds one version at a time', async () => {
+test('of two tabs that press "Try it" close together, the later wins', async () => {
   await built('n12', 3);
   // What the code is in each state it may be in: as it was, or one version whole.
   const states = [
@@ -480,8 +447,9 @@ test('two tabs that press "Try it" on two versions of one note close together: t
 
   // The tab that lost goes for good: that leaves the other's trial as it is.
   await tryIt('n12', 2, 'tab-d');
+  agent.hub.trial.goneMs = 500;
   first.abort();
-  await pause(TRIAL_GONE_MS + 500);
+  await pause(1000);
   assert.deepEqual([(await editOf('n12')).versions.live, holding()], [2, 2]);
   // The tab that tries it takes it out.
   await tryIt('n12', 0, 'tab-d');
@@ -513,7 +481,7 @@ const toldIn = (run) => ({ told: run.prompt.slice(0, run.prompt.lastIndexOf('\n{
 const times = (text, words) => text.split(words).length - 1;
 const CLIP_SAID = 'A "clip" is what the person recorded of the page';
 
-test('a note that asks for versions with a clip: each turn that builds has the clip with the request, told once, and the turn that builds the one used has it with what was asked', async () => {
+test('each turn that builds a version gets the clip, and is told of it once', async () => {
   const from = runs().length;
   const { ready, clip } = await builtWithClip('n13');
   assert.equal(ready.status, 'landed');
@@ -564,7 +532,7 @@ test('a note that asks for versions with a clip: each turn that builds has the c
   await clear();
 });
 
-test('a turn of a note with a clip that puts a version back is handed neither the request nor the clip, and is not told what a clip is', async () => {
+test('a turn that puts a version back gets neither the request nor the clip', async () => {
   const bridge = (method, path, body) => call(method, `${path}${path.includes('?') ? '&' : '?'}agent=bridge`, body);
   /** What an agent of the person's own reads for its next work: as the bridge describes it. */
   const work = async () => {
@@ -609,7 +577,7 @@ test('a turn of a note with a clip that puts a version back is handed neither th
   await clear();
 });
 
-test('keeping the original, or clearing a note whose versions are done, leaves no clip, picture or record of it in .lastword', async () => {
+test('a note that is done leaves no clip, picture or record behind', async () => {
   await builtWithClip('n15');
   const before = keptFor('n15');
   assert.ok(['clips/n15', 'looks/n15.1.json', 'looks/n15.2.json', 'wrote/n15.json'].every((file) => before.includes(file)), before.join(', '));
@@ -629,7 +597,7 @@ test('keeping the original, or clearing a note whose versions are done, leaves n
   await clear();
 });
 
-test('a message about the page with a clip, sent while a version is tried, waits, and is handed over with its clip once the version is out', async () => {
+test('a message sent while a version is tried waits until it is out', async () => {
   await built('n17', 2);
   assert.equal((await tryIt('n17', 1)).versions.live, 1);
   const from = runs().length;
@@ -657,7 +625,7 @@ test('a message about the page with a clip, sent while a version is tried, waits
   await clear();
 });
 
-test('a version that is not put in leaves the code as it is, and why it was not lasts until the page tries again or looks at another', async () => {
+test('why a version was not put in is said until something else is looked at', async () => {
   await built('n18', 2);
   // The person saves the file in their editor after the versions were built.
   writeFileSync(join(root, 'src/App.tsx'), ORIGINAL.replace('<h2>Plans</h2>', '<h2>Plans!</h2>'));
@@ -678,8 +646,8 @@ test('a version that is not put in leaves the code as it is, and why it was not 
   await clear();
 });
 
-test('a version whose build changed a file that may hold secrets is not put in, and "Try it" says why; the other versions are', async () => {
-  const secret = 'API_KEY=sk-live-4f9a1c7e2b';
+test('a version whose build changed an .env cannot be tried, and says why', async () => {
+  const secret = 'API_KEY=not-a-real-key';
   const env = `${secret}\nPORT=3000\n`;
   writeFileSync(join(root, '.env'), env);
   try {

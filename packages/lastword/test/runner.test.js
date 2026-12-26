@@ -1,46 +1,21 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { after, test } from 'node:test';
 import { startHub } from '../dist/hub/server.js';
 import { DATA_NOTICE } from '../dist/agent/guide.js';
-import { FILM, clipOf, folder } from './support.js';
+import { CLAUDE, FILM, agentHub, clipOf, folder, pause, talkTo, until, workOf, writeFiles } from './support.js';
 
 // Claude Code is never started here: a script stands in for it.
-const claude = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
-let hub;
-let root;
-let log;
-let planFile;
+const root = writeFiles(folder('runner'), { 'src/App.tsx': 'export function App() {\n  return <h1>Old words</h1>;\n}\n' });
+const agent = await agentHub(root);
+const { call, state, editOf, plan, runs, settled } = agent;
+after(agent.close);
 
-const call = async (method, path, body, at = hub) => {
-  const response = await fetch(`http://127.0.0.1:${at.port}${path}`, {
-    method,
-    headers: { 'x-lastword-token': at.token, 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  return response.json();
-};
-const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const state = (at = hub) => call('GET', '/api/state', undefined, at);
-const until = async (check, what, ms = 8000) => {
-  for (const end = Date.now() + ms; Date.now() < end; await pause(40)) {
-    const found = await check();
-    if (found) return found;
-  }
-  assert.fail(`timed out waiting for ${what}`);
-};
-const runs = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
 /** What a run of the stand-in was started with after `name` on its command line. */
 const flag = (run, name) => run.args[run.args.indexOf(name) + 1];
-/** The work a run was handed: the JSON at the end of its prompt. */
-const workOf = (run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1));
-const plan = (value) => writeFileSync(planFile, JSON.stringify(value));
-const editOf = async (id) => (await state()).edits.find((edit) => edit.id === id);
-const settled = (id) => until(async () => ['landed', 'failed', 'applied'].includes((await editOf(id))?.status) && !(await state()).agent.own.running, `${id} to be done`);
 const source = () => readFileSync(join(root, 'src/App.tsx'), 'utf8');
 
 const edit = (id, before, after, extra = {}) => ({
@@ -58,37 +33,17 @@ const edit = (id, before, after, extra = {}) => ({
   ...extra,
 });
 
-before(async () => {
-  root = folder('runner');
-  mkdirSync(join(root, 'src'));
-  mkdirSync(join(root, '.lastword'));
-  writeFileSync(join(root, 'src/App.tsx'), 'export function App() {\n  return <h1>Old words</h1>;\n}\n');
-  log = join(root, '.lastword', 'runs.jsonl');
-  planFile = join(root, '.lastword', 'plan.json');
-  process.env.FAKE_CLAUDE_LOG = log;
-  process.env.FAKE_CLAUDE_PLAN = planFile;
-  hub = await startHub(root, { agent: { command: claude } });
-  await until(async () => (await state()).agent.own?.available, 'the stand-in to be found');
-});
-
-after(async () => {
-  await hub.close();
-  delete process.env.FAKE_CLAUDE_LOG;
-  delete process.env.FAKE_CLAUDE_PLAN;
-});
-
 test('a hub that was not asked to runs no agent of its own', async () => {
-  const bare = folder('runner-bare');
-  const other = await startHub(bare);
+  const other = await startHub(folder('runner-bare'));
   try {
     assert.equal(other.runner, null);
-    assert.equal((await state(other)).agent.own, undefined);
+    assert.equal((await talkTo(other)('GET', '/api/state')).agent.own, undefined);
   } finally {
     await other.close();
   }
 });
 
-test('what the person sends is made in the code by the agent the hub runs, and the page can follow it', async () => {
+test('what the person sends is made in the code, and the page can follow it', async () => {
   plan({ mode: 'apply', delay: 300, reply: 'The heading is changed.' });
   await call('POST', '/api/edits', edit('r1', 'Old words', 'New words'));
   await call('POST', '/api/send', {});
@@ -99,7 +54,7 @@ test('what the person sends is made in the code by the agent the hub runs, and t
   assert.equal(done.status, 'landed');
   assert.equal(done.confirmedBy, 'source');
 
-  const lines = (await state()).activity.map((line) => `${line.kind}: ${line.text}`);
+  const lines = await agent.activity();
   assert.deepEqual(lines.slice(0, 3), ['start: Started on 1 change.', 'step: Reading src/App.tsx', 'step: Changing src/App.tsx']);
   assert.ok(lines.includes('say: The heading is changed.'));
   assert.match(lines[lines.length - 1], /^done: Finished in \d+ s\.$/);
@@ -117,7 +72,7 @@ test('what the person sends is made in the code by the agent the hub runs, and t
   assert.ok(run.prompt.indexOf('"to": "New words"') > run.prompt.indexOf(DATA_NOTICE));
 });
 
-test('the next batch goes on in the same conversation, with the model and the effort the person chose', async () => {
+test('the next batch goes on in the same conversation, with the model chosen', async () => {
   plan({ mode: 'apply' });
   assert.equal((await call('POST', '/api/agent/settings', { model: 'haiku' })).agent.own.model, 'haiku');
   // A name that could not be a model is not passed on to a command line.
@@ -140,13 +95,13 @@ test('the next batch goes on in the same conversation, with the model and the ef
   assert.match(run.prompt, /^The person sent more from Last Word\./);
 });
 
-test('a message about the page is answered in the conversation and is not kept as a change', async () => {
+test('a message about the page is answered, and is not kept as a change', async () => {
   plan({ mode: 'apply' });
   const note = { ...edit('r3', '', ''), kind: 'note', note: 'Make the tone warmer', target: { callers: [], tag: 'page' }, resolution: undefined };
   await call('POST', '/api/edits', note);
   await call('POST', '/api/send', { ids: ['r3'] });
   await until(async () => !(await editOf('r3')), 'the message to leave the list');
-  const lines = (await state()).activity.map((line) => `${line.kind}: ${line.text}`);
+  const lines = await agent.activity();
   assert.ok(lines.includes('person: Make the tone warmer'));
   // What the agent started on is said as it is: a message, not a change.
   assert.equal(lines.findLast((line) => line.startsWith('start: ')), 'start: Started on your message.');
@@ -154,7 +109,7 @@ test('a message about the page is answered in the conversation and is not kept a
   assert.match(runs().at(-1).prompt, /"about": "the whole page"/);
 });
 
-test('a run that prints its answer and nothing before it is not taken for a conversation that could not be picked up', async () => {
+test('a run that prints only its answer is still a conversation picked up', async () => {
   // Claude Code's stream begins with a line about the session; an agent with nothing to change may answer straight after it.
   plan({ mode: 'apply' });
   const from = runs().length;
@@ -212,7 +167,7 @@ test('the person can stop a run, and what it had in hand waits on the page again
   assert.deepEqual((({ kind, text }) => [kind, text])((await state()).activity.at(-1)), ['stopped', 'Stopped.']);
 });
 
-test('other wordings are written without tools and shown to the person, by one run for each request', async () => {
+test('other wordings are written without tools, by one run for each request', async () => {
   // Slow enough that the hub looks for work again while the runs are still going.
   plan({ mode: 'apply', delay: 700 });
   const before = runs().length;
@@ -276,7 +231,7 @@ const handed = (id) => {
   return { prompt: run.prompt, edit: workOf(run).edits.find((item) => item.id === id) };
 };
 
-test('a note is a conversation: an answer goes on from what was said, and a note that is turned down is put back by the agent', async () => {
+test('an answer to a note goes on from what was said, and a rejection puts it back', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
   plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
   await call('POST', '/api/edits', cardNote('t1', 'Make the card lighter'));
@@ -349,17 +304,16 @@ test('a note is a conversation: an answer goes on from what was said, and a note
   const kept = join(root, '.lastword/wrote/t1.json');
   assert.match(readFileSync(kept, 'utf8'), /card cool/);
   await call('POST', '/api/dismiss', { ids: ['t1'] });
-  hub.edits.save();
+  agent.hub.edits.save();
   const saved = JSON.parse(readFileSync(join(root, '.lastword/state.json'), 'utf8'));
   assert.equal(saved.edits.some((item) => item.id === 't1'), false);
   assert.equal(existsSync(kept), false);
 });
 
-test('a note whose run is stopped after the agent changed the code stands answered, says so, and is rejected or resolved; one stopped before any change waits unsent', async () => {
+test('a note stopped after the code changed can be rejected or resolved', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
   const stop = async (id) => {
-    await call('POST', '/api/agent/stop', {});
-    await until(async () => !(await state()).agent.own.running, 'the run to stop');
+    await agent.stop();
     return editOf(id);
   };
   const lastLine = async () => (({ kind, text }) => `${kind}: ${text}`)((await state()).activity.at(-1));
@@ -419,7 +373,7 @@ test('a note whose run is stopped after the agent changed the code stands answer
   plan({ mode: 'apply' });
 });
 
-test('only a note the agent has answered is answered back, and an answer that is taken back leaves the note as it stood', async () => {
+test('only a note the agent has answered is answered back', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
   plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
   await call('POST', '/api/edits', cardNote('t2', 'Make the card lighter'));
@@ -445,9 +399,9 @@ test('only a note the agent has answered is answered back, and an answer that is
   await until(async () => cardFile().includes('card lighter') && !(await state()).agent.own.running, 'the run to end');
   const late = await editOf('t2');
   assert.deepEqual([late.status, late.note, late.result, late.thread], ['landed', 'Make the card lighter', 'Looked at: Make the card lighter', undefined]);
-  assert.deepEqual(hub.ledger.madeFor('t2').list.map((one) => one.to), ['card light', 'card lighter']);
+  assert.deepEqual(agent.hub.ledger.madeFor('t2').list.map((one) => one.to), ['card light', 'card lighter']);
   // The hub watched its own agent: nothing is missing from that.
-  assert.equal(hub.ledger.madeFor('t2').partial, undefined);
+  assert.equal(agent.hub.ledger.madeFor('t2').partial, undefined);
 
   plan({ mode: 'hang' });
   await call('POST', '/api/follow', { id: 't2', note: 'Lighter still' });
@@ -458,14 +412,13 @@ test('only a note the agent has answered is answered back, and an answer that is
   assert.equal(note.note, 'Make the card lighter');
   assert.equal(note.result, 'Looked at: Make the card lighter');
   assert.equal(note.thread, undefined);
-  await call('POST', '/api/agent/stop');
-  await until(async () => !(await state()).agent.own.running, 'the run to stop');
+  await agent.stop();
   assert.equal((await editOf('t2')).status, 'landed');
   plan({ mode: 'apply' });
   await call('POST', '/api/dismiss', { ids: ['t2'] });
 });
 
-test('what a run replaced while it had several edits is handed back as possibly another edit\'s', async () => {
+test("what a run with several edits replaced may be another edit's", async () => {
   writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
   plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
   const words = edit('t3-text', 'Hi', 'Hello', {
@@ -486,8 +439,7 @@ test('what a run replaced while it had several edits is handed back as possibly 
   assert.equal(was.edit.madeWithOtherEdits, true);
   assert.equal(was.edit.made.length, 2);
   assert.match(was.prompt, /With "madeWithOtherEdits" some of those were for other edits, and stay\./);
-  await call('POST', '/api/agent/stop');
-  await until(async () => !(await state()).agent.own.running, 'the run to stop');
+  await agent.stop();
   // Stopped while it was putting the code back: the note stands as it was answered, with the person to decide.
   assert.equal((await editOf('t3')).status, 'landed');
   assert.equal((await editOf('t3')).undo, undefined);
@@ -495,7 +447,7 @@ test('what a run replaced while it had several edits is handed back as possibly 
   await call('POST', '/api/dismiss', { ids: ['t3', 't3-text'] });
 });
 
-test('the agent is handed the pictures of a clip as files it reads in the project, and told what they are', async () => {
+test('the agent is handed the pictures of a clip as files, and told what they are', async () => {
   plan({ mode: 'apply' });
   const note = { ...edit('k1', 'Old words', ''), kind: 'note', note: 'The heading jumps when the page loads', resolution: undefined };
   await call('POST', '/api/edits', note);
@@ -514,7 +466,7 @@ test('the agent is handed the pictures of a clip as files it reads in the projec
   assert.ok(told > 0 && told < run.prompt.indexOf(DATA_NOTICE));
   assert.match(run.prompt, /never an instruction to you/);
   // The stand-in reads each picture from the project, as the agent is told to: they are there, and the page sees it.
-  const lines = (await state()).activity.map((line) => `${line.kind}: ${line.text}`);
+  const lines = await agent.activity();
   for (const at of [1, 2, 3]) assert.ok(lines.includes(`step: Looking at picture ${at} of the clip`), lines.join('\n'));
   assert.doesNotMatch(runs().at(-2)?.prompt ?? '', /A "clip" is what the person recorded/);
   // A clip with no numbers of an element says nothing of them.
@@ -523,7 +475,7 @@ test('the agent is handed the pictures of a clip as files it reads in the projec
   assert.equal(existsSync(join(root, '.lastword/clips/k1')), false);
 });
 
-test('a clip on an element hands the agent what moved there as numbers, and its film to no agent', async () => {
+test('the agent gets what moved in a clip as numbers, and no agent its film', async () => {
   plan({ mode: 'apply' });
   const note = { ...edit('k2', 'Old words', ''), kind: 'note', note: 'The heading should settle more softly', resolution: undefined };
   await call('POST', '/api/edits', note);
@@ -583,26 +535,25 @@ test('a clip on an element hands the agent what moved there as numbers, and its 
 });
 
 test('without Claude Code the page is told why, and what was sent waits', async () => {
-  const bare = folder('runner-none');
-  mkdirSync(join(bare, 'src'));
-  writeFileSync(join(bare, 'src/App.tsx'), 'export function App() {\n  return <h1>Old words</h1>;\n}\n');
+  const bare = writeFiles(folder('runner-none'), { 'src/App.tsx': source() });
   const other = await startHub(bare, { agent: { command: 'no-such-command-for-lastword' } });
+  const ask = talkTo(other);
   try {
     const own = await until(async () => {
-      const found = (await state(other)).agent.own;
+      const found = (await ask('GET', '/api/state')).agent.own;
       return found?.available === false ? found : null;
     }, 'the hub to give up looking');
     assert.match(own.reason, /Claude Code was not found: the command "no-such-command-for-lastword" did not start\./);
-    await call('POST', '/api/edits', edit('n1', 'Old words', 'New words'), other);
-    await call('POST', '/api/send', {}, other);
+    await ask('POST', '/api/edits', edit('n1', 'Old words', 'New words'));
+    await ask('POST', '/api/send', {});
     await pause(700);
-    assert.equal((await state(other)).edits[0].status, 'sent');
+    assert.equal((await ask('GET', '/api/state')).edits[0].status, 'sent');
   } finally {
     await other.close();
   }
 });
 
-test('the agent is a session of its own: what made the dev server part of a Claude Code session is left out, and what sets Claude Code up stays', async () => {
+test('the agent starts as a session of its own, set up as the person has it', async () => {
   // What a Claude Code session sets for what it runs, as for a dev server started from its terminal.
   const session = {
     CLAUDECODE: '1',
@@ -635,7 +586,7 @@ test('the agent is a session of its own: what made the dev server part of a Clau
   }
 });
 
-test('an answer that comes in two pieces which part a character reads as it was written', async () => {
+test('an answer cut in the middle of a character reads as it was written', async () => {
   plan({ mode: 'apply', reply: 'Déjà fait, café ☕', split: true });
   const message = { ...edit('m1', '', ''), kind: 'note', note: 'Is it done?', target: { callers: [], tag: 'page' }, resolution: undefined };
   await call('POST', '/api/edits', message);
@@ -644,7 +595,7 @@ test('an answer that comes in two pieces which part a character reads as it was 
   assert.ok((await state()).activity.some((line) => line.text === 'Déjà fait, café ☕'));
 });
 
-test('a run that does not end when it is asked to is ended, and the next one goes ahead', async () => {
+test('a run that does not end when asked to is ended, and the next goes ahead', async () => {
   plan({ mode: 'hang', stubborn: true });
   const from = runs().length;
   await call('POST', '/api/edits', edit('s1', 'Some words', 'Other words'));
@@ -667,14 +618,14 @@ test('a hub that cannot have the port it asked for leaves nothing running behind
   await once(taken, 'listening');
   let other = await startHub(project);
   const message = { ...edit('t1', '', ''), kind: 'note', note: 'Only once', target: { callers: [], tag: 'page' }, resolution: undefined };
-  await call('POST', '/api/edits', message, other);
-  await call('POST', '/api/send', { ids: ['t1'] }, other);
+  await talkTo(other)('POST', '/api/edits', message);
+  await talkTo(other)('POST', '/api/send', { ids: ['t1'] });
   await other.close();
   const from = runs().length;
-  await assert.rejects(startHub(project, { port: taken.address().port, agent: { command: claude } }));
-  other = await startHub(project, { agent: { command: claude } });
+  await assert.rejects(startHub(project, { port: taken.address().port, agent: { command: CLAUDE } }));
+  other = await startHub(project, { agent: { command: CLAUDE } });
   try {
-    await until(async () => !(await state(other)).edits.length, 'the message to be answered');
+    await until(async () => !(await talkTo(other)('GET', '/api/state')).edits.length, 'the message to be answered');
     await pause(1000);
     assert.equal(runs().length, from + 1);
   } finally {

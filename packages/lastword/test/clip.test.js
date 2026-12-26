@@ -64,7 +64,7 @@ after(async () => {
   await hub.close();
 });
 
-test('a clip is kept as pictures the hub names, in the project, for a note that waits to be sent, and goes with the note', async () => {
+test('a clip is kept as pictures the hub names, and goes with its note', async () => {
   await call('POST', '/api/edits', note('c1'));
   const first = (await call('PUT', '/api/edits/c1/clip', clipOf(3))).body.clip;
   assert.deepEqual(first, {
@@ -112,7 +112,7 @@ test('a clip is kept as pictures the hub names, in the project, for a note that 
   assert.equal(existsSync(at('.lastword/clips/c1')), false);
 });
 
-test('the hub writes only pictures of the kinds and sizes a clip has, for a note that waits', async () => {
+test('only pictures of the kinds and sizes a clip has are written', async () => {
   await call('POST', '/api/edits', note('c2'));
   const refused = async (body, id = 'c2') => assert.equal((await call('PUT', `/api/edits/${encodeURIComponent(id)}/clip`, body)).status, 400, JSON.stringify(body).slice(0, 120));
   const png = (width, height) => {
@@ -149,7 +149,7 @@ test('the hub writes only pictures of the kinds and sizes a clip has, for a note
   for (const id of ['c2', 'c3']) await call('DELETE', `/api/edits/${id}`);
 });
 
-test('a clip belongs to the turn it was sent with: answers bring their own, and earlier ones stay until the note is put back', async () => {
+test('a clip belongs to the turn it was sent with, until the note is put back', async () => {
   await call('POST', '/api/edits', note('c4'));
   const asked = (await call('PUT', '/api/edits/c4/clip', clipOf(2))).body.clip;
   await call('POST', '/api/send', { ids: ['c4'] });
@@ -190,7 +190,7 @@ test('a clip belongs to the turn it was sent with: answers bring their own, and 
   await call('DELETE', '/api/edits/c4');
 });
 
-test('a message about the page lets its clip go once it is answered, and a hub that starts again keeps none of a note that is gone', async () => {
+test('a clip goes once its message is answered, or when its note is gone at a start', async () => {
   await call('POST', '/api/edits', note('c5', { target: { callers: [], tag: 'page' }, before: '' }));
   await call('PUT', '/api/edits/c5/clip', clipOf(2));
   await call('POST', '/api/send', { ids: ['c5'] });
@@ -206,7 +206,7 @@ test('a message about the page lets its clip go once it is answered, and a hub t
   assert.equal(existsSync(join(other, '.lastword/clips/gone')), false);
 });
 
-test('the film of a clip is kept beside its pictures, opened by an address without the token, served as a video in which nothing can run, and goes with the note', async (t) => {
+test('a film is a video that runs nothing, at an address without the token', async (t) => {
   await call('POST', '/api/edits', note('c6'));
   const clip = (await call('PUT', '/api/edits/c6/clip', { ...clipOf(2), film: FILM })).body.clip;
   assert.equal(clip.film, '.lastword/clips/c6/1/film.webm');
@@ -249,7 +249,7 @@ test('the film of a clip is kept beside its pictures, opened by an address witho
   assert.equal((await fetch(again)).status, 404);
 });
 
-test('a film over the limit, or one that is not a WebM video, is refused with its clip, and nothing of it is written', async () => {
+test('a film that is too large, or not a WebM video, is refused with its clip', async () => {
   await call('POST', '/api/edits', note('c7'));
   const webm = (bytes) => `data:video/webm;base64,${bytes.toString('base64')}`;
   const refused = async (film, why) => {
@@ -269,7 +269,7 @@ test('a film over the limit, or one that is not a WebM video, is refused with it
   await call('DELETE', '/api/edits/c7');
 });
 
-test('what moved is kept as numbers within the limits of a clip, and each picture keeps where the element stood', async () => {
+test('what moved is kept as numbers, within the limits of a clip', async () => {
   await call('POST', '/api/edits', note('c8'));
   const long = 'x'.repeat(500);
   const movement = (index) => ({

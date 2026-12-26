@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { startHub } from '../dist/hub/server.js';
-import { folder, openStream, talkTo, writeFiles } from './support.js';
+import { after, test } from 'node:test';
+import { agentHub, folder, openStream, pause, until, workOf, writeFiles } from './support.js';
 
 // Versions of a note, made by the agent the hub runs. Claude Code is never started here: a script stands in for it,
 // and the test takes the place of the page, which takes the picture of each version.
-const claude = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const ORIGINAL = 'export function App() {\n  return <section className="cards"><h2>Plans</h2></section>;\n}\n';
 const VERSIONS = [
   { says: 'Cards in a 2×2 grid', changes: [{ file: 'src/App.tsx', from: 'className="cards"', to: 'className="cards grid"' }] },
@@ -16,37 +13,13 @@ const VERSIONS = [
   { says: 'A heading that says more', changes: [{ file: 'src/App.tsx', from: '<h2>Plans</h2>', to: '<h2>Our plans</h2>' }] },
 ];
 
-let hub;
-let root;
-let log;
-let planFile;
-/** Stands for an open page: while it is there, the hub waits for its pictures. */
-let tab;
-
-const call = (method, path, body) => talkTo(hub)(method, path, body);
-const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const state = () => call('GET', '/api/state');
-const until = async (check, what, ms = 10_000) => {
-  for (const end = Date.now() + ms; Date.now() < end; await pause(40)) {
-    const found = await check();
-    if (found) return found;
-  }
-  assert.fail(`timed out waiting for ${what}`);
-};
-const runs = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
-const workOf = (run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1));
+const root = writeFiles(folder('versions'), { 'src/App.tsx': ORIGINAL });
+const agent = await agentHub(root);
+const { call, state, editOf, plan, runs, settled } = agent;
 /** What each run since `from` was asked to do with a note's versions. */
 const turnsSince = (from) => runs().slice(from).map((run) => workOf(run).edits[0].versions);
-const plan = (value) => writeFileSync(planFile, JSON.stringify(value));
-const editOf = async (id) => (await state()).edits.find((edit) => edit.id === id);
 const source = () => readFileSync(join(root, 'src/App.tsx'), 'utf8');
 const look = (mark) => ({ html: `<section>${mark}</section>`, width: 300, height: 120, mark });
-/** Waits until no run is going and the note is as `check` says. */
-const settled = (id, check = (edit) => ['landed', 'failed'].includes(edit.status)) =>
-  until(async () => {
-    const edit = await editOf(id);
-    return edit && check(edit) && !(await state()).agent.own.running && edit;
-  }, `${id} to settle`);
 
 const note = (id, count) => ({
   id,
@@ -64,7 +37,7 @@ const note = (id, count) => ({
 });
 
 /** Opens a page's stream of the state, as an open tab does. */
-const openTab = () => openStream(hub);
+const openTab = () => openStream(agent.hub);
 
 /** Does what the page does: once the code holds version `number`, which `shows` finds in the source, it looks at it. */
 async function shoot(id, number, seen, shows) {
@@ -73,25 +46,15 @@ async function shoot(id, number, seen, shows) {
   assert.deepEqual(await call('PUT', `/api/edits/${id}/versions/${number}`, seen), { ok: true });
 }
 
-before(async () => {
-  root = writeFiles(folder('versions'), { 'src/App.tsx': ORIGINAL, '.lastword/.keep': '' });
-  log = join(root, '.lastword', 'runs.jsonl');
-  planFile = join(root, '.lastword', 'plan.json');
-  process.env.FAKE_CLAUDE_LOG = log;
-  process.env.FAKE_CLAUDE_PLAN = planFile;
-  hub = await startHub(root, { agent: { command: claude } });
-  await until(async () => (await state()).agent.own?.available, 'the stand-in to be found');
-  tab = await openTab();
-});
+/** Stands for an open page: while it is there, the hub waits for its pictures. */
+let tab = await openTab();
 
 after(async () => {
   tab.abort();
-  await hub.close();
-  delete process.env.FAKE_CLAUDE_LOG;
-  delete process.env.FAKE_CLAUDE_PLAN;
+  await agent.close();
 });
 
-test('versions are built, pictured and put back one at a time, and when they are ready the code is as it was', async () => {
+test('versions are built, pictured and put back one at a time', async () => {
   plan({ versions: VERSIONS });
   const from = runs().length;
   await call('POST', '/api/edits', note('n1', 3));
@@ -137,14 +100,14 @@ test('versions are built, pictured and put back one at a time, and when they are
 
   assert.deepEqual((await call('GET', '/api/edits/n1/versions/1')).look, look('grid'));
   assert.equal((await call('GET', '/api/edits/n1/versions/2')).look, null);
-  const lines = (await state()).activity.map((line) => `${line.kind}: ${line.text}`);
+  const lines = await agent.activity();
   assert.ok(lines.includes('start: Building version 2 of 3.'));
   assert.ok(lines.includes('start: Putting the code back as it was before the note.'));
   // Versions leave nothing to turn down: the person keeps the original instead.
   assert.ok((await call('POST', '/api/reject', { id: 'n1' })).error);
 });
 
-test('the version the person uses is built again for good, and then goes on like any note', async () => {
+test('the version the person uses is built again for good', async () => {
   // The one that looked as before is not offered.
   assert.ok((await call('POST', '/api/versions/use', { id: 'n1', version: 2 })).error);
   const from = runs().length;
@@ -166,7 +129,7 @@ test('the version the person uses is built again for good, and then goes on like
   await call('POST', '/api/dismiss', { ids: ['n1'] });
 });
 
-test('keeping the original ends the note with nothing changed, and its pictures go with it', async () => {
+test('keeping the original ends the note, and its pictures go with it', async () => {
   plan({ versions: VERSIONS });
   await call('POST', '/api/edits', note('n2', 2));
   await call('POST', '/api/send', {});
@@ -180,7 +143,7 @@ test('keeping the original ends the note with nothing changed, and its pictures 
   assert.equal(source(), ORIGINAL);
 });
 
-test('a version that cannot be built is put back before anything else, and what was pictured is kept', async () => {
+test('a version that cannot be built is put back, and the others are kept', async () => {
   plan({ versions: VERSIONS, breakAt: 2 });
   const from = runs().length;
   await call('POST', '/api/edits', note('n3', 3));
@@ -197,7 +160,7 @@ test('a version that cannot be built is put back before anything else, and what 
   await call('POST', '/api/dismiss', { ids: ['n3'] });
 });
 
-test('a version that cannot be put back leaves the note failed and in the way of nothing else, until it is put back on request', async () => {
+test('a version that cannot be put back fails the note, and holds up nothing else', async () => {
   plan({ versions: VERSIONS, failBack: true });
   const from = runs().length;
   await call('POST', '/api/edits', note('n8', 3));
@@ -223,7 +186,7 @@ test('a version that cannot be put back leaves the note failed and in the way of
   assert.equal(await editOf('n8'), undefined);
 });
 
-test('stopping the agent while it builds a version has the code put back, and nothing is offered', async () => {
+test('stopping the agent has the code put back, and nothing is offered', async () => {
   plan({ versions: VERSIONS, hangAt: 1 });
   const from = runs().length;
   await call('POST', '/api/edits', note('n4', 2));
@@ -239,7 +202,7 @@ test('stopping the agent while it builds a version has the code put back, and no
   assert.equal(source(), ORIGINAL);
   assert.deepEqual(turnsSince(from), [{ count: 2, build: 1 }, { putBack: true }]);
   assert.deepEqual([done.status, done.result], ['failed', 'Stopped by you. The code is as it was.']);
-  const lines = (await state()).activity.map((line) => `${line.kind}: ${line.text}`);
+  const lines = await agent.activity();
   assert.ok(lines.includes('stopped: Stopped.'));
   // Sent again, the versions are made anew.
   plan({ versions: VERSIONS });
@@ -251,8 +214,9 @@ test('stopping the agent while it builds a version has the code put back, and no
   await call('POST', '/api/dismiss', { ids: ['n4'] });
 });
 
-test('with no page open there are no pictures: the person is told so, and the code is as it was', async () => {
+test('with no page open there are no pictures, and the person is told so', async () => {
   tab.abort();
+  agent.hub.rounds.noPageMs = 500;
   try {
     plan({ versions: VERSIONS });
     await call('POST', '/api/edits', note('n5', 3));
@@ -268,18 +232,18 @@ test('with no page open there are no pictures: the person is told so, and the co
   }
 });
 
-test('a dev server that starts again while a version is in the code has an agent put it back first', async () => {
+test('a dev server that starts again has a version in the code put back first', async () => {
   plan({ versions: VERSIONS, hangAt: 1 });
   await call('POST', '/api/edits', note('n6', 2));
   await call('POST', '/api/send', {});
   await until(() => /cards grid/.test(source()), 'the first version to be in the code');
   tab.abort();
-  await hub.close();
+  await agent.close();
   // What the closing hub still had to write is written.
   await pause(500);
   plan({ versions: VERSIONS });
   const from = runs().length;
-  hub = await startHub(root, { agent: { command: claude } });
+  await agent.start();
   tab = await openTab();
   await shoot('n6', 1, { look: look('grid') }, /cards grid/);
   await shoot('n6', 2, { look: look('row') }, /cards row/);
@@ -296,7 +260,7 @@ test('a dev server that starts again while a version is in the code has an agent
   assert.equal(done.status, 'landed');
 });
 
-test('while a version is in the code, nothing else is handed out, and versions are not answered with a second round', async () => {
+test('while a version is in the code, nothing else is handed out', async () => {
   plan({ versions: VERSIONS });
   await call('POST', '/api/edits', note('n7', 2));
   await call('POST', '/api/send', {});
