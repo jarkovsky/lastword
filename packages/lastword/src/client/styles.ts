@@ -11,8 +11,9 @@ ${HOST_TAG}[${PEEK_ATTR}] > ${PIN_TAG}:not([${STAYS_ATTR}]) { opacity: 0 !import
   background: repeating-linear-gradient(135deg, rgba(128,128,128,.22) 0 4px, rgba(128,128,128,.1) 4px 8px);
   border-radius: 3px;
   cursor: not-allowed !important;
-  user-select: none;
-  -webkit-user-select: none;
+  /* Not "none": on Linux, Chrome then lets go of the whole selection when a drag from the words beside it ends here. */
+  user-select: text;
+  -webkit-user-select: text;
 }
 html[${MODE_ATTR}] a, html[${MODE_ATTR}] button, html[${MODE_ATTR}] [role="button"] { cursor: default; }
 html[${MODE_ATTR}="text"], html[${MODE_ATTR}="text"] * { cursor: text !important; }

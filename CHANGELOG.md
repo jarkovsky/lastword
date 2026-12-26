@@ -36,6 +36,8 @@ After an update, restart your dev server.
 - Labels for screen readers are kept when the text beside them is retyped.
 - What you are writing is not lost when the page reloads or an element is replaced.
 - Dev servers that start at the same moment share one local server.
+- <kbd>⌘</kbd><kbd>Enter</kbd> (<kbd>Ctrl</kbd><kbd>Enter</kbd>) also sends right after you close a card.
+- On Linux, words stay selected when you drag on over the data beside them.
 
 ### Security
 
