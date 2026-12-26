@@ -4,7 +4,7 @@ Read this before you change `src/agent`, `src/mcp`, or `runner.ts`, `claude.ts`,
 
 ## Start two programs for the person, and no others
 
-They are Claude Code (`src/hub/claude.ts`) and the person's code editor (`src/hub/open.ts`). Claude Code gets the tools to read, search and change files, and no others.
+They are Claude Code (`src/hub/claude.ts`) and the person's code editor (`src/hub/open.ts`). Claude Code gets the tools to read, search and change files, and no others. For the versions of a note it gets only those that read and search (`Runner.sayVersions`): it says the versions, and the hub writes the one on show.
 
 Besides these, the dev server starts the hub itself (`src/hub/ensure.ts`), asks `claude` for its version, and runs `ps` to see which editor is open.
 

@@ -44,6 +44,6 @@ The agent puts the note back instead when:
 
 It keeps copies up to 8 MB for a note and 32 MB in all. When there are more, the oldest notes lose theirs.
 
-[Versions of an element](versions.md#versions-of-an-element) are put in and taken out in the same way, with the same checks.
+[Versions of an element](versions.md#versions-of-an-element) are put in and taken out in the same way, with the same checks. The agent changes no file for them: it says each version as replacements, and Last Word writes the one you look at. A version is written only if each text it replaces stands in its file exactly once, and the file is in your project, is text, and holds no secrets.
 
 If a write was cut short and a file changed before Last Word could undo it, it puts nothing back until you delete `.lastword/writing.json`. The copies it made then stay beside your files, named `.<file>.lastword-…`.

@@ -34,10 +34,10 @@ When a retyped text goes to the agent, its card says why in one line, such as "t
 
 | It says | It means |
 |---|---|
-| Building version 2 of 3 | The agent is at work in your code. |
-| Taking a picture of version 2 of 3 | Keep the page open. |
-| Putting the code back | The agent takes the version out, because Last Word was not certain it could. |
+| Making 3 versions | The agent is working them out. It changes no file. |
+| 1 of 3 versions to compare. Making the others | The first is there to look at. |
+| Version 1 is in the code now. Making the others | You are looking at it while the others come. |
 | 3 versions to compare | They are ready, and your code is as it was. |
-| Version 2 is in the code now | You are trying it. |
+| Version 2 is in the code now | It is the one your page shows. |
 | Version 2 is still in the code | A file changed since, so Last Word did not take the version out. The card names the file. |
-| The code may still hold a version | The agent could not put it back, or was stopped. **Put the code back** asks again. |
+| Putting the code back | The agent takes that version out, because Last Word was not certain it could. |

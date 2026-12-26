@@ -1,6 +1,6 @@
 # Notes and versions
 
-Read this before you change `notes.ts`, `rounds.ts`, `trial.ts` or `work.ts` in `src/hub`, or the files in `src/client` that draw a note, its markers, its pictures or its versions. Paths are in `packages/lastword`. For the user's side, see [Notes](../notes.md) and [Versions](../versions.md).
+Read this before you change `notes.ts`, `rounds.ts`, `trial.ts`, `said.ts`, `told.ts` or `work.ts` in `src/hub`, or the files in `src/client` that draw a note, its markers, its pictures or its versions. Paths are in `packages/lastword`. For the user's side, see [Notes](../notes.md) and [Versions](../versions.md).
 
 ## A note is a conversation, and the hub holds it
 
@@ -47,7 +47,7 @@ An element often takes more or less room in its original form. A card that follo
 
 ## Ask for versions of a text and of an element in the same way
 
-Both use `src/client/choices.ts`: one line that asks, one row of tabs, the arrow keys, and <kbd>O</kbd> held for the original. Holding <kbd>O</kbd> never takes a version that is being tried out of the code.
+Both use `src/client/choices.ts`: one line that asks, one row of tabs, the arrow keys, and <kbd>O</kbd> held for the original. For an element the original is the code as it was: holding <kbd>O</kbd> puts it back for as long as the key is held.
 
 ## Keep the versions of a text until the person decides
 
@@ -57,33 +57,53 @@ The hub saves them with the edits. Closing their card removes nothing. Using one
 
 Each version is written into the text itself, so the text changes its size. `measureRoom` in `src/client/room.ts` measures the longest before anything is painted, and finds an element that none of them moves. The card keeps clear of that room and is pinned to that element. Never place it by the text as it reads now.
 
-## Versions of an element leave the code as it was
+## Versions of an element are said, and put in the code one at a time
 
 A note can ask for two to four versions (`Edit.versions`). There is no second round.
 
-**Build, picture, take out.** The hub's own agent builds each version in a run of its own. The page pictures it (`src/client/shots.ts`), and the hub keeps the picture for the page only. Then the hub takes the version out from the record of that build (`VersionKept` in `src/hub/ledger.ts`), as it does [for a rejection](writing-code.md#check-every-file-before-writing-any). Only when that record is not certain does an agent put the code back, from the note's `Made` record (`Rounds.nextTurn` and `Rounds.report` in `src/hub/rounds.ts`). That is so when an agent of the person's own built it, `direct` is off, the build was cut off, or a file changed.
+**Said, not built.** The agent names the changes that make each version and changes no file: `{ says, changes: [{ file, from, to }] }`, where `from` stands in the file exactly once and an empty `from` makes a new file (`VERSIONS` in `src/agent/steps.ts`). The hub's own agent gets one run for all of them, with tools that only read and with the files it is likely to need in its prompt (`Runner.sayVersions`, `src/hub/handed.ts`). An agent of the person's own gives them in `report_edits`. A version is never built in the code by an agent, so no picture is needed, and no page has to be open.
 
-**No other work meanwhile.** While a version may be in the code (`versions.dirty`, or `live` while it is tried), no other work is handed out. The page cannot dismiss or overwrite that note.
+**Worked out by the hub.** `filesOf` in `src/hub/said.ts` applies a version's changes in memory to the files as they are and gets whole files, before and after (`VersionKept` in `src/hub/ledger.ts`). That is the same record as that of a run, with the same limits: inside the project, text, no secrets. A change that does not fit exactly gives a version that is not offered, and its tab says why (`Version.notKept`). Every version is made from the code without any of them: one said while another is in the code is worked out on what was under it.
 
-**Use this one** keeps the version that was tried, or puts it in from its record, without an agent. If the record is not certain, an agent builds it again. After that the note is like any other.
+**As the answer is written.** Claude Code streams its answer. `saidSoFar` reads the versions that stand whole in it so far, and `Rounds.said` offers each at once. The page shows the first as soon as it is there, if the note's card is open (`Flip.first`).
 
-### Trying a version
+**No other work while a version is in the code** (`versions.live`). The page cannot dismiss or overwrite that note. Work that is sent meanwhile waits (`Work.offered`).
 
-`Trial` in `src/hub/trial.ts` puts the code of one version in, if its record is certain. It takes it out when the person:
+**Use this one** leaves the version in the code, or puts it in. No agent is needed. After that the note is like any other, and a rejection puts the code back from the same record.
 
-- flips to another version or keeps the original;
+### The version on show is the code
+
+`Trial` in `src/hub/trial.ts` puts one version in the code, in place of the one that is there: `planSwap` in `src/hub/restore.ts` makes one plan of both, and it is written all or nothing, [as a rejection is](writing-code.md#check-every-file-before-writing-any). A flip is one write. Then the hub [tells the dev server](#the-dev-server-is-told-of-each-write) and the page shows the version itself.
+
+- **A file changed since the version was made.** The swap is refused. If the file belongs only to the version going in, that version is made again from its changes and the code as it is (`Ledger.remade`), and written if it still fits. If it belongs to the version in the code, nothing is written: the note says which version is in the code and which file changed, and an agent puts it back when the person asks (`Trial.stuck`).
+- **The state says which version is in before the files do.** `live` is saved before a version is first put in and cleared after it is taken out. A hub that was killed in between looks at the files when it starts, finds the version that stands in them whole, and takes it out (`Trial.leftLive`).
+
+The version comes out when the person:
+
+- flips to the original or keeps the original;
 - hides the editor;
 - leaves the page (`Trial.pageLinked`, after `Trial.goneMs`, so that a reload keeps it);
-- stops the hub (`Trial.close`). A hub that was killed does it first thing when it starts again (`Trial.leftLive`).
+- stops the hub (`Trial.close`).
 
-It does so only when every file is as it put it in. Otherwise it writes nothing, the note says which version is in the code and which file changed, and an agent puts it back when the person asks.
+More rules:
 
-- **A trial outlives its card.** The marker carries the dot of the version's tab for as long as a version is in the code (`versionInCode` in `src/client/status.ts`). Opened again, the card shows that version. A page that is loaded again opens the card only if it was open (`Trials` in `src/client/trials.ts`).
-- **A trial belongs to the tab that pressed "Try it" last** (`liveIn`). Only that tab takes its version out. The card in another tab says so.
+- **A version outlives its card.** The marker carries the dot of the version's tab for as long as a version is in the code (`versionInCode` in `src/client/status.ts`). Opened again, the card shows that version. A page that is loaded again opens the card only if it was open (`Trials` in `src/client/trials.ts`).
+- **A version belongs to the tab that flipped to it last** (`liveIn`). Only that tab takes it out. Every tab shows it, since it is the code.
+- **The card outlives its element.** A version that does not run can take the element off the page. The card of a note whose version is in the code stays where it was (`ElementCard.placed`), since its keys are the way back. When the element is drawn anew, the card moves over to it.
+- **The page is the person's while a version is on show.** The editor's tools step back (`VersionsCard.show`), and the card stays open over clicks on the page.
 - **Recording a clip is not hiding the editor.** The version stays in, to be recorded, and its card comes back afterwards.
+- **A flip is not news.** It is no line of the activity and is not told to agents. Only **Use this one** is (`Ledger.tellAgents`).
 
 ### Comparing versions
 
-A version is shown as its picture, in a pin over the element at its own size (`src/client/flip.ts`). The page is not changed, and flipping moves nothing of the editor's. The version being tried is the element itself.
+`Flip` in `src/client/flip.ts` knows which version is on show: the one in the code, or the one asked for while the hub has not answered. Keys pressed meanwhile are answered with the last of them only. <kbd>O</kbd> held puts the original in the code and the version back at the release.
 
-The card first keeps clear of the element and of its largest picture (`keep` in `Spots.beside`), and is kept short for that. Where the window has no such room, the card steps back to its tabs while a tab or an arrow key is held (`Peek.hold`).
+The card keeps clear of the most room the element has taken so far (`Flip.room`). Where the window has no such room, the card steps back to its tabs while a tab or an arrow key is held (`Peek.hold`).
+
+## The dev server is told of each write
+
+A dev server serves a file from memory until its watcher says the file changed, and on some machines the system tells the watcher late or never. So the hub tells the dev server itself, the moment it has written (`DevServers` in `src/hub/told.ts`, from `Ledger.write`). The Vite plugin keeps a stream open to the hub (`src/follow.ts`) and hands each file to Vite as its watcher would. A file that was taken away is only let go of, since an update for it would fail in the page.
+
+Writes are numbered. A dev server that was not listening asks for those it missed: a hub puts code back as it starts, before any dev server has found it.
+
+Next.js has no such call. There a flip waits for its watcher.

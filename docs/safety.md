@@ -16,7 +16,7 @@ Whatever it holds of your project is behind a secret token. The page sends the t
 
 Only what [What Last Word writes](what-it-writes.md) describes, only inside your project, and never into a file that may hold secrets. It never commits.
 
-**A version you try is in your files.** Someone who commits meanwhile commits that version. See [While you try a version](versions.md#while-you-try-a-version).
+**The version you look at is in your files.** Someone who commits meanwhile commits that version. See [While a version is on show](versions.md#while-a-version-is-on-show). The agent that makes versions gets no tool that writes a file or runs a command.
 
 ## What it starts
 

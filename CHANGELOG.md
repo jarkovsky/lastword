@@ -6,6 +6,9 @@ After an update, restart your dev server.
 
 ## Unreleased
 
+- **Versions of an element are the real thing.** Flipping puts each version into your code, and your running page shows it: hover it, click it, resize it. No pictures are taken, and no page has to stay open while versions are made. The agent says all of them in one run and changes no file. **Try it** is gone, since flipping is trying. An agent session of your own makes versions the same way.
+- Vite hears of a file that Last Word wrote from Last Word itself, without waiting for the file watcher.
+
 - An editor that you left open is there sooner on the first load after an update. The browser asks for all of its scripts at once.
 
 ## 0.6.0 (2026-12-26)

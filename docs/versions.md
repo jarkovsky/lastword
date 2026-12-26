@@ -2,7 +2,7 @@
 
 Ask for a few versions, compare them in the page, and keep one. This works for the words of a text and for the look of an element.
 
-Both work the same way: one tab for each version, <kbd>←</kbd> and <kbd>→</kbd> to flip through them, and <kbd>O</kbd> held to see the original. They wait under a marker until you decide, through reloads too.
+Both work the same way: one tab for each version, <kbd>←</kbd> and <kbd>→</kbd> to flip through them, and <kbd>O</kbd> held to see the original. They wait under a marker until you decide, through reloads too. Every version is the real thing in your running page, never a picture of it.
 
 ## Versions of a text
 
@@ -14,25 +14,38 @@ Each version is shown in the text itself. <kbd>Enter</kbd> takes the one you see
 
 In the box of a note, switch on **Ask for versions**. You get three; choose from two to four. Say what they should try, or leave the note empty and let the agent decide.
 
-The agent builds the versions in your code one after another. After each one the page takes a picture and the code is put back. When all are ready, your code is as it was before the note. Keep a page with the element open meanwhile, since that page takes the pictures.
+The agent works the versions out in one go and changes none of your files. Each version is real code. Last Word puts one at a time into your source files while you look at it, and your running page shows it. Nothing is a picture: hover it, click it, open its menus, resize the window.
 
-Flipping through versions shows their pictures and writes nothing.
+- The first version shows by itself as soon as it is there, if the note's card is open. The others follow.
+- <kbd>←</kbd> and <kbd>→</kbd> flip. Each press swaps the version in your files for the next one, and the page follows without loading again. The first tab, or <kbd>O</kbd> held, is your code as it was.
+- **Use this one** keeps the version you see. It is already in your code, so nothing more is written. The note then waits for you to answer, resolve or reject it like any other.
+- **Keep the original** ends the note with your code as it was, byte for byte.
 
-- **Try it** puts a version into your code, so that you can use it for real. Flip to another and it comes out again.
-- **Use this one** keeps a version. The note then waits for you to answer, resolve or reject it like any other.
-- **Keep the original** ends the note with your code as it was.
+What the rest of your page holds stays where the framework keeps it: a form you filled in, a dialog that is open. What is inside the element you compare starts anew when its code changes.
 
-### While you try a version
+### While a version is on show
 
 The version is in your source files. **If you commit now, you commit it.**
 
 It stays there when you close the card, and the note's marker shows a dot meanwhile. It comes out when you:
 
-- flip to another version or keep the original;
+- flip to the original or keep the original;
 - hide the editor;
 - leave the page or close it (a reload is fine);
 - stop the dev server. If the dev server was killed, the version comes out when it starts again.
 
-Last Word takes a version out only if every file it changed is still exactly as it put it in. If you saved one of them meanwhile, it writes nothing, and the card names the file. **Use this one** then keeps the code as it is, and **Put the code back** asks the agent to undo the version.
+Last Word swaps or takes out a version only if every file it changed is still exactly as it put it in. If you saved one of them meanwhile, it writes nothing, and the card names the file. **Use this one** then keeps the code as it is, and **Put the code back** asks the agent to undo the version.
 
-**Try it** is offered only for versions built by the Claude Code that the dev server runs. Versions built by an [agent session of your own](agents.md#use-your-own-session) stay pictures.
+Nothing else is sent to the agent while a version is in your code. It goes out once the version is out.
+
+### When a version does not fit or does not run
+
+A version is made from your code as it was when you asked. If you change a file afterwards, a version that touches it is made again from your new code, where what it replaces still stands there. Where it does not, its tab is struck through and says why.
+
+A version can be wrong code: it may not compile, or break the page. Flip to another, or to the original, and the page is right again. The card stays open for that, even when the element it belongs to is gone from the page.
+
+### Other agents
+
+An [agent session of your own](agents.md#use-your-own-session) says the versions in the same way, and they are put in your code in the same way. With `direct: false` Last Word writes no code itself, so it cannot show versions.
+
+In Next.js the page follows as fast as Next.js notices a changed file. See [Limits](limits.md).
