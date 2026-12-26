@@ -3,7 +3,11 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { demoCopy } from './support.js';
+
+/** Where this repository is. Next.js writes it into what it builds, and the folder may well be called lastword. */
+const here = fileURLToPath(new URL('../../..', import.meta.url)).replace(/\/$/, '');
 
 /** Builds a copy of a demo as its `build` script does, and gives the files it made in `output` by their path. */
 function build(name, [tool, ...args], output) {
@@ -16,7 +20,7 @@ function build(name, [tool, ...args], output) {
     .map((entry) => join(entry.parentPath, entry.name).slice(root.length + 1))
     // What the type check keeps for the next build names the types of the config file, and is not part of the app.
     .filter((path) => !path.startsWith('.next/cache/'))
-    .map((path) => [path, readFileSync(join(root, path), 'utf8')]);
+    .map((path) => [path, readFileSync(join(root, path), 'utf8').replaceAll(here, '')]);
 }
 
 /** Checks that some file holds the words of the page, and that none holds anything of Last Word. */
