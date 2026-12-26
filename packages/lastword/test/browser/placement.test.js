@@ -3,7 +3,7 @@ import { describe } from 'node:test';
 import { until } from '../support.js';
 import { viteDemo } from './support/demo.js';
 import { click, switchOn } from './support/input.js';
-import { typed, ui, untilShown } from './support/ui.js';
+import { atRest, typed, ui, untilShown } from './support/ui.js';
 
 /** Where the button, the tools and the agent's card are, and where a person can drag them to. */
 
@@ -170,6 +170,7 @@ describe('the place of the controls', () => {
     await page.keyboard.press('Enter');
     const said = ui(page, '.toast:has-text("Nothing was changed")');
     await said.waitFor();
+    await atRest(said);
     const toast = await said.boundingBox();
     assert.ok(toast.y + toast.height <= centre.y, 'the message is over the card');
     await page.keyboard.press('Escape');

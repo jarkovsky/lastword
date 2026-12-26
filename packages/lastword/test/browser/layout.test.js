@@ -3,7 +3,7 @@ import { describe } from 'node:test';
 import { until } from '../support.js';
 import { viteDemo } from './support/demo.js';
 import { click, switchOn } from './support/input.js';
-import { apart, cutInHead, noteField, rect, tool, typed, ui } from './support/ui.js';
+import { apart, atRest, cutInHead, noteField, rect, tool, typed, ui } from './support/ui.js';
 
 /** Where the editor puts its cards and tools, and how it fits what they say into them. */
 
@@ -42,6 +42,7 @@ describe('the layout of the editor', () => {
     await click(page, page.locator('main h1'));
     await typed(page).waitFor();
     await tool(page, 'Ask for versions').waitFor();
+    await atRest(sheet);
     let text = await rect(typed(page));
     let card = await until(async () => {
       const now = await rect(sheet);
@@ -54,6 +55,7 @@ describe('the layout of the editor', () => {
     await click(page, page.locator('a[href="#docs"]'));
     await typed(page).waitFor();
     await tool(page, 'Ask for versions').waitFor();
+    await atRest(sheet);
     text = await rect(typed(page));
     card = await until(async () => {
       const now = await rect(sheet);
@@ -70,6 +72,7 @@ describe('the layout of the editor', () => {
     // Its left padding, where no text is.
     await page.mouse.click(main.left + 4, 450);
     await noteField(page).waitFor();
+    await atRest(ui(page, '.sheet.note'));
     const note = await until(async () => {
       const now = await rect(ui(page, '.sheet.note'));
       return now.width > 0 ? now : null;

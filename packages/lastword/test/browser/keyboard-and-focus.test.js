@@ -5,7 +5,7 @@ import { explainedAcross } from './checks/explained-across.js';
 import { goRound, wentRound } from './checks/go-round.js';
 import { viteDemo } from './support/demo.js';
 import { click, clickMarker, holdDown, point, retype, switchOn } from './support/input.js';
-import { cardButton, markerOn, noteField, tool, typed, ui } from './support/ui.js';
+import { atRest, cardButton, markerOn, noteField, tool, typed, ui } from './support/ui.js';
 import { showing } from './support/versions.js';
 
 /** Who has the keyboard and hears the pointer: the editor, the text being typed, or the page. */
@@ -57,6 +57,7 @@ describe('the keyboard and the pointer', () => {
     // This dev server is told to write nothing itself, and the explanation says so.
     assert.match(off.text, /every change goes to the agent: this dev server writes nothing itself/);
     // Its own box, above the switch, and nothing to click.
+    await atRest(tip);
     const box = await tip.boundingBox();
     assert.ok(box.y + box.height <= at.y, 'above the switch');
     assert.equal(await tip.evaluate((element) => getComputedStyle(element).pointerEvents), 'none');

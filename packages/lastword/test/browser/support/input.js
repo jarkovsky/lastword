@@ -1,4 +1,4 @@
-import { until } from '../../support.js';
+import { pause, until } from '../../support.js';
 import { noteField, typed, ui } from './ui.js';
 
 /** A point of an element, given as fractions of its box, once the element is in view. */
@@ -18,7 +18,8 @@ export async function point(locator, fx = 0.5, fy = 0.5) {
       })
       .catch(() => {});
     const now = await locator.boundingBox().catch(() => null);
-    // Twice in the same place: it is not on its way somewhere.
+    // Twice in the same place, a moment apart: it is not on its way somewhere.
+    await pause(60);
     const still = !!now && JSON.stringify(now) === last;
     last = JSON.stringify(now);
     return still ? now : null;

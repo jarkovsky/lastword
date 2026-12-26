@@ -12,6 +12,12 @@ export const noteField = (page) => ui(page, 'textarea[aria-label="Note for the a
 
 /** Where an element is in the window, as the browser reports it. */
 export const rect = (locator) => locator.evaluate((element) => element.getBoundingClientRect().toJSON());
+/** Waits until something the editor opened has come in. Until then its box is on its way: smaller, or not yet in its place. */
+export const atRest = (locator) =>
+  locator.evaluate((element) => {
+    const ending = element.getAnimations({ subtree: true }).filter((one) => one.effect.getTiming().iterations !== Infinity);
+    return Promise.all(ending.map((one) => one.finished.catch(() => {})));
+  });
 /** Whether two boxes, each with its place and size, have no part in common. */
 export const apart = (one, other) => one.top + one.height <= other.top || one.top >= other.top + other.height || one.left + one.width <= other.left || one.left >= other.left + other.width;
 

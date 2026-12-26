@@ -5,7 +5,7 @@ import { describe } from 'node:test';
 import { until } from '../support.js';
 import { viteDemo } from './support/demo.js';
 import { click, clickMarker, point, switchOn } from './support/input.js';
-import { noteField, pictures, ui } from './support/ui.js';
+import { atRest, noteField, pictures, ui } from './support/ui.js';
 
 /**
  * A clip of the page for the agent. The browser here answers its own question about recording the tab
@@ -61,6 +61,21 @@ const lightAt = (page, within, at) =>
     }
     return light;
   }, at);
+
+/** The note box and its buttons that are shown, by what each says or is named, measured in one go: the box may move between two questions. */
+async function noteBox(page) {
+  const sheet = ui(page, '.sheet.note');
+  await atRest(sheet);
+  return sheet.evaluate((element) => {
+    const placeOf = (one) => one.getBoundingClientRect().toJSON();
+    const buttons = [...element.querySelectorAll('button')].filter((button) => button.checkVisibility() && button.getClientRects().length);
+    return { box: placeOf(element), buttons: buttons.map((button) => ({ name: button.innerText || button.ariaLabel || button.title || '?', at: placeOf(button) })) };
+  });
+}
+
+/** The names of the buttons that do not lie inside a box, give or take `slack` pixels on its far edges. */
+const namesOutside = (box, buttons, slack = 0) =>
+  buttons.filter(({ at }) => at.left < box.left || at.top < box.top || at.right > box.right + slack || at.bottom > box.bottom + slack).map(({ name }) => name);
 
 describe('a clip', () => {
   test('a clip is recorded from a note while the page is used as it is, and the agent gets the pictures that are shown', async (page) => {
@@ -524,16 +539,9 @@ describe('a clip', () => {
   });
 
   test('the note box holds every one of its buttons, with a clip and without, with Live off and on; and the control that records is quiet, and named on the agent card', async (page) => {
-    /** The buttons of the note box that are shown, and whether each lies inside the box. */
     const outside = async () => {
-      const box = await ui(page, '.sheet.note').boundingBox();
-      const buttons = await ui(page, '.sheet.note button:visible').all();
-      const out = [];
-      for (const button of buttons) {
-        const at = await button.boundingBox();
-        if (at.x < box.x || at.y < box.y || at.x + at.width > box.x + box.width || at.y + at.height > box.y + box.height) out.push(await button.innerText());
-      }
-      return { count: buttons.length, out };
+      const { box, buttons } = await noteBox(page);
+      return { count: buttons.length, out: namesOutside(box, buttons) };
     };
     const control = ui(page, '.sheet.note .rec');
     for (const live of [false, true]) {
@@ -597,15 +605,6 @@ describe('a clip', () => {
     /** The height of each picture of the strip. */
     const heightsOf = () => ui(page, '.sheet.note .clip .shots figure').evaluateAll((figures) => figures.map((figure) => figure.getBoundingClientRect().height));
     let wide = 0;
-    /** Where each button of the note box that is shown lies, by what it says or is named. */
-    const buttons = async () => {
-      const found = [];
-      for (const button of await ui(page, '.sheet.note button:visible').all()) {
-        const name = (await button.innerText()) || (await button.getAttribute('aria-label')) || (await button.getAttribute('title')) || '?';
-        found.push({ name, at: await button.boundingBox() });
-      }
-      return found;
-    };
     for (const [width, dark] of [[1280, false], [1280, true], [375, false], [375, true]]) {
       const shown = `${width} px, ${dark ? 'dark' : 'light'}`;
       await page.setViewportSize({ width, height: 800 });
@@ -627,17 +626,15 @@ describe('a clip', () => {
       let last = '';
       await until(async () => {
         await page.waitForTimeout(150);
-        const now = JSON.stringify(await buttons());
+        const now = JSON.stringify(await noteBox(page));
         const still = now === last;
         last = now;
         return still;
       }, 'the box to settle');
-      const box = await ui(page, '.sheet.note').boundingBox();
+      const { box, buttons: before } = await noteBox(page);
       assert.ok(box.x >= 0 && box.x + box.width <= width, `the box lies in the window at ${shown}: ${JSON.stringify(box)}`);
-      const before = await buttons();
       for (const one of ['Ask for versions', 'Record again', 'Remove the clip', 'Cancel']) assert.ok(before.some((button) => button.name.includes(one)), `${one} at ${shown}: ${before.map((button) => button.name)}`);
-      const out = before.filter(({ at }) => at.x < box.x || at.y < box.y || at.x + at.width > box.x + box.width + 0.5 || at.y + at.height > box.y + box.height + 0.5);
-      assert.deepEqual(out.map((button) => button.name), [], `buttons outside the box at ${shown}`);
+      assert.deepEqual(namesOutside(box, before, 0.5), [], `buttons outside the box at ${shown}`);
       // A picture of a phone's window is shown no taller than one of a wide window, so that a strip of them stays low.
       await pictures(page, '.sheet.note');
       const heights = await heightsOf();
@@ -647,7 +644,7 @@ describe('a clip', () => {
       for (const { at } of before) {
         await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2, { steps: 2 });
         await page.waitForTimeout(150);
-        assert.deepEqual((await buttons()).map((button) => button.at), before.map((button) => button.at), `nothing moves under the pointer at ${shown}`);
+        assert.deepEqual((await noteBox(page)).buttons.map((button) => button.at), before.map((button) => button.at), `nothing moves under the pointer at ${shown}`);
       }
       await click(page, ui(page, '.sheet.note .btn:has-text("Cancel")'));
       await noteField(page).waitFor({ state: 'detached' });
