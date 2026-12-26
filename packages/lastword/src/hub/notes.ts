@@ -1,9 +1,9 @@
 import { type Edit, type Look, inRound } from '../shared/protocol.js';
-import type { BackReason, Refusal } from '../shared/why.js';
 import { Clips, type Recorded, fewerClips, forgetClips } from './clips.js';
 import { type Edits, asWas, listOf, pinned } from './edits.js';
 import type { Ledger } from './ledger.js';
 import { Looks } from './looks.js';
+import type { Trial } from './trial.js';
 
 /** How many turns of a note's conversation are kept, and how long a request may be. */
 const MAX_TURNS = 40;
@@ -29,6 +29,7 @@ export class Notes {
   constructor(
     private readonly edits: Edits,
     private readonly ledger: Ledger,
+    private readonly trial: Trial,
   ) {
     this.looks = new Looks(edits.root);
     this.clips = new Clips(edits.root);
@@ -44,12 +45,12 @@ export class Notes {
 
   /** Keeps how a note's element looked when the note was sent. */
   saveLook(id: string, look: Look): boolean {
-    return this.edits.get(id)?.kind === 'note' && this.looks.write(id, 0, look);
+    return this.edits.get(id)?.kind === 'note' && this.looks.write(id, look);
   }
 
-  /** How a note's element looked before the note, or how `version` of it looked. */
-  look(id: string, version = 0): Look | null {
-    return this.edits.get(id) ? this.looks.read(id, version) : null;
+  /** How a note's element looked before the note. */
+  look(id: string): Look | null {
+    return this.edits.get(id) ? this.looks.read(id) : null;
   }
 
   /** Gives a note that is not sent yet what the person recorded for it, or takes it off with null. */
@@ -87,20 +88,26 @@ export class Notes {
   reject(id: string): Edit | null {
     const edit = this.answered(id);
     if (!edit || edit.undo || inRound(edit) || (edit.status === 'failed' && !edit.thread?.length && !edit.stopped)) return null;
+    // The code first: when the hub is killed meanwhile, the note stands as it did and can be rejected once more. A version
+    // that is on show steps aside, as it is no change to go on from.
+    const back = this.ledger.direct ? this.trial.aside(() => this.ledger.putBack(edit)) : undefined;
     this.turnOver(edit);
     edit.undo = true;
-    const why = this.ledger.direct ? this.putBack(edit) : undefined;
-    if (edit.status !== 'landed') this.edits.handOver(edit, why);
+    if (back?.ok) this.isBack(edit, back);
+    else this.edits.handOver(edit, back?.why);
     this.edits.changed();
     return edit;
   }
 
-  /** The hub puts the code of a rejected note back itself. Gives why not when it is not certain that it can. */
-  putBack(edit: Edit): Refusal<BackReason> | undefined {
-    const back = this.ledger.putBack(edit, 'put the code back as it was before a note, which the person rejected');
-    if (!back.ok) return back.why;
-    const { files, changed, others } = back;
-    forgetClips(edit);
+  /** Has the hub put back a rejected note that waits for an agent to do so, if it can by now. Says whether it did. */
+  putBack(edit: Edit): boolean {
+    const back = this.ledger.putBack(edit);
+    if (back.ok) this.isBack(edit, back);
+    return back.ok;
+  }
+
+  /** The hub took what was changed for a rejected note out of the code. */
+  private isBack(edit: Edit, { files, changed, others, rest }: Extract<ReturnType<Ledger['putBack']>, { ok: true }>): void {
     const list = listOf(files);
     if (!files.length && changed.length) {
       this.done(edit, `What was changed for this note is not in the code any more: ${listOf(changed)}. There was nothing left to put back.`);
@@ -115,10 +122,13 @@ export class Notes {
       this.done(edit, `Last Word put the code back as it was before this note: ${list}.`);
       this.edits.log('done', `Put back ${list} as ${asWas(files)} before the note.`);
     }
-    return undefined;
+    // The state says so before the record goes, which a second rejection would need.
+    this.edits.save();
+    this.ledger.tookOut(edit.id, rest);
+    forgetClips(edit);
   }
 
-  /** The code is as it was before the note: nothing is left to put back, and what was recorded for it shows what is gone. */
+  /** An agent put the code back as it was before the note: nothing is left to do that with, and what was recorded for it shows what is gone. */
   atBefore(edit: Edit): void {
     this.ledger.forget(edit.id);
     forgetClips(edit);

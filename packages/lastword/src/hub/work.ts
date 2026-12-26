@@ -8,6 +8,7 @@ import type { Ledger } from './ledger.js';
 import type { Notes } from './notes.js';
 import { type Rounds, askedVersions } from './rounds.js';
 import type { Texts } from './texts.js';
+import type { Trial } from './trial.js';
 
 const MAX_VARIATIONS = 40;
 
@@ -31,6 +32,7 @@ export class Work {
     private readonly edits: Edits,
     private readonly index: ProjectIndex,
     private readonly ledger: Ledger,
+    private readonly trial: Trial,
     private readonly texts: Texts,
     private readonly notes: Notes,
     private readonly rounds: Rounds,
@@ -50,7 +52,11 @@ export class Work {
     // Only the hub says which clips there are: an agent is pointed at their files.
     saved.clip = existing?.clip;
     saved.thread = edit.thread?.map(({ clip: _, ...turn }) => turn);
-    if (saved.kind !== 'text' && !saved.target.parent && !saved.resolution) {
+    if (saved.kind === 'text') {
+      // The page may have asked before the code last changed. A version that goes in or out moves this place along.
+      const found = this.index.resolve({ text: saved.before, parent: saved.target.parent, callers: saved.target.callers });
+      saved.resolution = found.kind === 'data' ? undefined : found;
+    } else if (!saved.target.parent && !saved.resolution) {
       // An element with no place of its own, as a Markdown file renders them: it is found by its first words.
       const words = firstWords(saved.beforeHtml ?? '') || saved.before;
       const found = words ? this.index.resolve({ text: words, callers: saved.target.callers }) : undefined;
@@ -71,6 +77,8 @@ export class Work {
    * page's stamps last named the code, for an edit that puts another back.
    */
   send(ids?: string[], stampsFrom?: number): number {
+    // Nothing is to wait for a version that the person's own tools have put back.
+    this.trial.notice();
     const sent = this.edits.all().filter((edit) => ['pending', 'failed', 'mismatch'].includes(edit.status) && (!ids || ids.includes(edit.id)));
     // Only a text sent for the first time is written directly: one that did not hold needs someone who can look around.
     const first = this.ledger.direct ? sent.filter((edit) => edit.kind === 'text' && edit.status === 'pending') : [];
@@ -170,6 +178,8 @@ export class Work {
   /** Hands an agent all that waits for it, and what it took before and never reported: it would not ask if it were still on it. */
   take(agent: string): AgentWork {
     const again = [...this.offered(agent), ...this.askedFor(agent)].filter((item) => this.leftBy(agent, item)).map((item) => item.id);
+    // Versions it was to say once more, and did not: the others are there to compare.
+    for (const id of this.heldBy(agent)) this.leftOff(id);
     const edits = this.begin(this.offered(agent), agent);
     const variations = this.takeVariations(agent, Infinity, true);
     const made = Object.fromEntries(edits.map((edit) => [edit.id, this.ledger.madeFor(edit.id)] as const).filter((one): one is [string, MadeLog] => !!one[1]));
@@ -190,7 +200,7 @@ export class Work {
    */
   takeRun(): Edit[] {
     // What kept Last Word from putting a note back itself may be over by now, as when a version was in the code.
-    const undone = this.ledger.direct ? this.offered().filter((edit) => edit.undo && !this.notes.putBack(edit)) : [];
+    const undone = this.ledger.direct ? this.offered().filter((edit) => edit.undo && this.notes.putBack(edit)) : [];
     if (undone.length) this.edits.changed();
     const ready = this.offered();
     const first = ready.find((edit) => edit.undo) ?? ready[0];
@@ -204,8 +214,8 @@ export class Work {
       edit.status = 'working';
       edit.updatedAt = Date.now();
       this.taken.set(edit.id, agent);
-      if (inRound(edit)) this.rounds.begin(edit);
-      if (agent !== OWN_AGENT) this.ledger.unseen(edit.id);
+      if (inRound(edit)) this.rounds.begin(edit, agent === OWN_AGENT);
+      else if (agent !== OWN_AGENT) this.ledger.unseen(edit.id);
     }
     if (fresh.length) this.edits.changed();
     return edits;
@@ -224,15 +234,15 @@ export class Work {
   }
 
   /**
-   * The edits that can go out now. A turn of a note's versions goes alone, and nothing else goes while a version may be
+   * The edits that can go out now. A turn of a note's versions goes alone, and nothing else goes while a version is
    * in the code: what another change did there could not be told apart from it.
    */
   private offered(agent?: string): Edit[] {
     const all = this.edits.all();
     const open = (edit: Edit): boolean => edit.status === 'sent' || this.leftBy(agent, edit);
-    const holding = all.find((edit) => holdsVersion(edit) && withAgent(edit));
-    if (holding) return open(holding) ? [holding] : [];
-    if (all.some((edit) => edit.versions?.live && edit.status === 'landed')) return [];
+    const holding = all.find((edit) => holdsVersion(edit));
+    // The one whose version the hub could not take out is put back by an agent, before anything else.
+    if (holding) return withAgent(holding) && open(holding) ? [holding] : [];
     const ready = all.filter(open);
     if (ready[0] && inRound(ready[0])) return [ready[0]];
     return ready.filter((edit) => !inRound(edit));
@@ -261,6 +271,7 @@ export class Work {
   /** Offers again what an agent took and will not finish. */
   giveBack(agent: string): void {
     for (const id of this.heldBy(agent)) {
+      if (this.leftOff(id)) continue;
       this.taken.delete(id);
       const edit = this.edits.get(id);
       if (edit?.status === 'working') Object.assign(edit, { status: 'sent', updatedAt: Date.now() } satisfies Partial<Edit>);
@@ -268,6 +279,11 @@ export class Work {
       if (request?.status === 'working') request.status = 'waiting';
     }
     this.edits.changed();
+  }
+
+  private leftOff(id: string): boolean {
+    const edit = this.edits.get(id);
+    return !!edit && inRound(edit) && this.rounds.leftOff(edit) && this.taken.delete(id);
   }
 
   /**
@@ -341,19 +357,26 @@ export class Work {
       const edit = this.edits.get(result.id);
       if (!edit) return { id: result.id, status: 'unknown' };
       if (write) edit.code = write;
-      const version = this.reportOne(edit, result, wrote);
-      return { id: edit.id, status: edit.status, ...(version ? { version } : {}) };
+      const versions = this.reportOne(edit, result, wrote);
+      return { id: edit.id, status: edit.status, ...versions };
     });
     this.edits.changed();
     return reported;
   }
 
-  private reportOne(edit: Edit, result: EditResult, wrote?: string[]): Reported['version'] {
-    const held = this.taken.delete(edit.id);
+  private reportOne(edit: Edit, result: EditResult, wrote?: string[]): Partial<Reported> | undefined {
+    const holder = this.taken.get(edit.id);
+    this.taken.delete(edit.id);
     const failed = result.status === 'failed';
     // One the person took back meanwhile, or that is finished, stays as it is.
     if (!['working', 'sent', 'landed'].includes(edit.status)) return undefined;
-    if (inRound(edit)) return held && edit.status === 'working' && edit.versions.turn ? this.rounds.report(edit, result, !!wrote) : undefined;
+    if (inRound(edit)) {
+      if (!holder || edit.status !== 'working' || !edit.versions.turn) return undefined;
+      const told = this.rounds.report(edit, result, !!wrote);
+      // It may say some of them once more.
+      if (told.missed) this.taken.set(edit.id, holder);
+      return told;
+    }
     if (edit.kind === 'note' && edit.status === 'landed') return undefined;
     if (messageOnPage(edit)) {
       // It lives on in the activity, not in the list of changes.
@@ -364,7 +387,6 @@ export class Work {
       return undefined;
     }
     Object.assign(edit, { result: result.note, updatedAt: Date.now() } satisfies Partial<Edit>);
-    if (edit.versions) edit.versions.turn = undefined;
     this.notes.settled(edit.id);
     if (edit.kind === 'note') {
       if (edit.undo && !failed) this.notes.atBefore(edit);

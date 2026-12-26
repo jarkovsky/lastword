@@ -3,19 +3,23 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { noteOf, wordingsOf } from '../agent/answers.js';
 import { describeEdit, describeSelfWrites, describeVariation } from '../agent/describe.js';
-import { runPrompt, wordingsPrompt } from '../agent/guide.js';
-import { stepsFor } from '../agent/steps.js';
-import { type AgentActivity, type Edit, type EditResult, type SelfWrite, type VariationRequest, aboutPage, lastAsked } from '../shared/protocol.js';
+import { runPrompt, versionsPrompt, wordingsPrompt } from '../agent/guide.js';
+import { VERSIONS, VERSIONS_AGAIN, stepsFor } from '../agent/steps.js';
+import { type AgentActivity, type Edit, type EditResult, type SaidVersion, type SelfWrite, type VariationRequest, aboutPage, inRound, lastAsked } from '../shared/protocol.js';
 import { firstWords } from '../shared/why.js';
 import { OWN_AGENT } from './agents.js';
 import { Census } from './census.js';
 import { type Ended, Told, endClaude, failureOf, madeBy, startClaude } from './claude.js';
 import { clipFile } from './clips.js';
+import type { InRound } from './edits.js';
 import { ownEnvironment } from './environment.js';
+import { handedCode } from './handed.js';
 import { sentence } from './notes.js';
 import { fromRoot } from './paths.js';
 import type { Parts } from './project.js';
 import { type Call, Turn } from './record.js';
+import type { Missed } from './rounds.js';
+import { saidSoFar, saidVersion } from './said.js';
 
 export interface RunnerOptions {
   /** The command that starts Claude Code. */
@@ -50,6 +54,30 @@ const RESULTS_SCHEMA = JSON.stringify({
   },
   required: ['results'],
 });
+
+const VERSIONS_SCHEMA = JSON.stringify({
+  type: 'object',
+  properties: {
+    versions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          says: { type: 'string' },
+          changes: {
+            type: 'array',
+            items: { type: 'object', properties: { file: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' } }, required: ['file', 'from', 'to'] },
+          },
+        },
+        required: ['says', 'changes'],
+      },
+    },
+    failed: { type: 'string' },
+  },
+  required: ['versions'],
+});
+/** Versions are drafts to compare, and the wait for them is felt: they are asked for at this effort unless the person chose one. */
+const VERSIONS_EFFORT = 'low';
 
 const WORDINGS_SCHEMA = JSON.stringify({
   type: 'object',
@@ -186,21 +214,24 @@ export class Runner {
 
   private async runEdits(taken: Edit[]): Promise<void> {
     const { agents, ledger, work, root } = this.hub;
+    // Versions are made by a run that changes no file, in a conversation of its own.
+    const [first] = taken;
+    const round = inRound(first) && first.versions.turn === 'make' ? first : null;
     this.editing = true;
     agents.setOwn({ running: true });
     this.say('start', startLine(taken));
     const started = Date.now();
 
     // What the files hold before the agent touches them, so that the hub can put a note back itself.
-    const census = ledger.follows(taken) ? await Census.gather(root, {}, this.census) : undefined;
+    const census = !round && ledger.follows(taken) ? await Census.gather(root, {}, this.census) : undefined;
     this.census = census;
     if (this.closed) return;
-    const lastWord = [...this.unsaid, ...ledger.since(OWN_AGENT)];
-    this.unsaid = [];
+    const lastWord = round ? [] : [...this.unsaid, ...ledger.since(OWN_AGENT)];
+    if (!round) this.unsaid = [];
     // The person may have stopped the agent meanwhile, or taken an edit back.
     const edits = taken.filter((edit) => work.holds(OWN_AGENT, edit.id));
     if (this.stopping || !edits.length) {
-      this.unsaid = lastWord;
+      if (!round) this.unsaid = lastWord;
       const back = work.stopped(OWN_AGENT).back + this.unsent;
       this.say('stopped', !edits.length ? 'What it had was taken back before it began.' : back ? 'Stopped before it began. What it had is waiting on the page again.' : 'Stopped before it began.');
       return this.over();
@@ -208,7 +239,7 @@ export class Runner {
 
     const turn = census && new Turn(census, root);
     if (turn) ledger.began(edits, turn);
-    const { told, ended } = await this.tell(edits, lastWord, turn?.calls ?? []);
+    const { told, ended } = round ? await this.makeVersions(round) : await this.tell(edits, lastWord, turn?.calls ?? []);
     // A run that was cut off may not have said all it did: the files are looked at once more.
     const changed = turn && ledger.ended(madeBy(told.calls, this.shown), told.result ? undefined : await Census.gather(root, {}, census));
     // Stopped by the hub closing: what it had is offered again when the hub starts again.
@@ -234,6 +265,57 @@ export class Runner {
     if (!before || run.told.began || this.stopping || run.ended.notStarted) return run;
     this.session = null;
     return this.claude(runPrompt(work, false, steps), null, calls);
+  }
+
+  /** Has the versions of a note said, and those that do not fit the code once more. If that comes to nothing, the others are there. */
+  private async makeVersions(edit: InRound): Promise<{ told: Told; ended: Ended }> {
+    const { rounds, work } = this.hub;
+    const first = await this.sayVersions(edit);
+    const answer = answerOf(first.told);
+    if (!Array.isArray(answer?.versions) || this.stopping || this.closed || !work.holds(OWN_AGENT, edit.id)) return first;
+    rounds.said(edit, readVersions(answer.versions));
+    const missed = rounds.askAgain(edit);
+    if (!missed.length) return first;
+    this.say('step', `Asking once more for ${missed.length === 1 ? 'the version that does' : 'the versions that do'} not fit the code`);
+    const second = await this.sayVersions(edit, missed);
+    edit.versions.again = undefined;
+    return this.stopping ? second : first;
+  }
+
+  /**
+   * Has Claude Code say the versions of a note, all or those in `missed` again, with no tool that changes a file. Each
+   * is handed on as soon as it stands whole in the answer, so that the person can look at it while the others are written.
+   */
+  private async sayVersions(edit: InRound, missed: Missed[] = []): Promise<{ told: Told; ended: Ended }> {
+    const { rounds, trial, work, root } = this.hub;
+    const note = describeEdit(edit, root, root);
+    const code = handedCode(root, edit, missed.flatMap(({ changes }) => changes.map(({ file }) => file)), trial.before);
+    const again = missed.map(({ number: _, ...version }) => version);
+    const described = JSON.stringify({ edits: [again.length ? { ...note, versions: { count: again.length, missed: again } } : note], code }, null, 1);
+    const numbers = missed.length ? missed.map(({ number }) => number) : undefined;
+    const told = new Told({
+      says: (text) => this.say('say', text),
+      uses: (tool, input) => this.say('step', this.stepOf(tool, input)),
+      changed: () => undefined,
+      answering: (json) => work.holds(OWN_AGENT, edit.id) && !this.stopping && rounds.said(edit, saidSoFar(json), numbers),
+    });
+    const args = [
+      '-p',
+      '--output-format', 'stream-json',
+      '--verbose',
+      '--include-partial-messages',
+      '--json-schema', VERSIONS_SCHEMA,
+      '--tools', 'Read,Grep,Glob',
+      ...ALONE,
+      '--no-session-persistence',
+      ...(this.model ? ['--model', this.model] : []),
+      '--effort', this.effort || VERSIONS_EFFORT,
+    ];
+    const { child, ended } = startClaude({ command: this.command, args, cwd: root, prompt: versionsPrompt(described, missed.length ? `${VERSIONS} ${VERSIONS_AGAIN}` : VERSIONS), limitMs: MAX_RUN_MS, line: (line) => told.read(line) });
+    this.child = child;
+    const how = await ended;
+    this.child = null;
+    return { told, ended: how };
   }
 
   private async claude(prompt: string, before: { id: string; turns: number } | null, calls: Call[]): Promise<{ told: Told; ended: Ended }> {
@@ -276,8 +358,8 @@ export class Runner {
   /** Reports what became of the edits of a run, and says so to the person. `changed` are the files it changed, when all are known. */
   private conclude(edits: Edit[], { calls, result }: Told, ended: Ended, seconds: number, changed?: string[] | null): void {
     const { work } = this.hub;
-    const answer = result?.structured_output as { results?: unknown; reply?: unknown } | undefined;
-    const given = Array.isArray(answer?.results) ? (answer.results as Record<string, unknown>[]) : null;
+    const answer = answerOf({ result });
+    const given = Array.isArray(answer?.versions) ? saidResults(edits, answer.versions, answer.failed) : Array.isArray(answer?.results) ? (answer.results as Record<string, unknown>[]) : null;
     // Otherwise every file a write was made to or begun on.
     const wrote = changed ?? [...new Set(calls.flatMap(({ done, input }) => (done !== false && typeof input.file_path === 'string' ? this.shown(input.file_path) : [])))];
     if (this.stopping && !given) {
@@ -294,7 +376,7 @@ export class Runner {
     const results = edits.map(({ id }): EditResult => {
       const said = given.find((item) => item?.id === id);
       if (!said) return { id, status: 'failed', note: 'The agent did not say what it did with this.' };
-      return { id, status: said.status === 'failed' ? 'failed' : 'applied', note: noteOf(said.note) };
+      return { id, status: said.status === 'failed' ? 'failed' : 'applied', note: noteOf(said.note), ...(Array.isArray(said.versions) ? { versions: said.versions } : {}) };
     });
     work.report(results, wrote);
     if (typeof answer?.reply === 'string') this.say('say', answer.reply);
@@ -383,10 +465,22 @@ export class Runner {
   }
 }
 
+/** What a run on edits or on versions answers, in the form it was given. */
+const answerOf = ({ result }: Pick<Told, 'result'>) => result?.structured_output as { results?: unknown; reply?: unknown; versions?: unknown; failed?: unknown } | undefined;
+
+/** Those that do not read as versions are left out. */
+const readVersions = (versions: unknown[]): SaidVersion[] => versions.flatMap((version) => saidVersion(version) ?? []);
+
+/** The answer of a run that said versions, as the result of its one note. */
+function saidResults(edits: Edit[], versions: unknown[], failed: unknown): Record<string, unknown>[] {
+  const read = readVersions(versions);
+  return edits.map(({ id }) => ({ id, status: read.length ? 'applied' : 'failed', note: typeof failed === 'string' ? failed : undefined, versions: read }));
+}
+
 /** What a run starts on, for the person to follow. What waits is not said here: it changes, and the line stays. */
 function startLine(edits: Edit[]): string {
   const [first] = edits;
-  if (first.versions?.turn === 'build') return `Building version ${first.versions.list.length + 1} of ${first.versions.count}.`;
+  if (first.versions?.turn === 'make') return `Making ${first.versions.count} versions. No file is changed for them.`;
   if (first.versions?.turn === 'back') return 'Putting the code back as it was before the note.';
   if (aboutPage(first)) return 'Started on your message.';
   if (first.undo) return `Putting back “${firstWords(lastAsked(first))}”.`;

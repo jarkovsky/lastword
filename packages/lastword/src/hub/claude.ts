@@ -17,6 +17,9 @@ export interface Asked {
   line(line: string): void;
 }
 
+/** The tool Claude Code gives its answer with when it is asked for one in a set form (`--json-schema`). */
+const ANSWER_TOOL = 'StructuredOutput';
+
 /** How a run of Claude Code ended. */
 export interface Ended {
   code: number | null;
@@ -79,13 +82,16 @@ export class Told {
   /** The line it ends with: its answer. */
   result: Record<string, unknown> | null = null;
   private readonly named = new Map<unknown, Call>();
+  /** Its answer in the set form, as far as it has written it. */
+  private answer: string | null = null;
 
   /**
    * `hears` is told what it says, each tool it uses, and each time the calls that changed files, once they are carried
-   * out. Every call that changes a file is added to `calls`, in order.
+   * out. With `--include-partial-messages`, `answering` hears its answer grow, as the JSON written so far. Every call
+   * that changes a file is added to `calls`, in order.
    */
   constructor(
-    private readonly hears: { says(text: string): void; uses(tool: string, input: Record<string, unknown>): void; changed(calls: Call[]): void },
+    private readonly hears: { says(text: string): void; uses(tool: string, input: Record<string, unknown>): void; changed(calls: Call[]): void; answering?(json: string): void },
     readonly calls: Call[] = [],
   ) {}
 
@@ -97,12 +103,21 @@ export class Told {
       return;
     }
     if (event.type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string') this.session = event.session_id;
+    if (event.type === 'stream_event') this.writes((event.event ?? {}) as Record<string, any>);
     if (event.type === 'assistant') this.acts(contentOf(event));
     if (event.type === 'user') this.hearsBack(contentOf(event), event.tool_use_result);
     if (event.type === 'result') {
       this.result = event;
       this.began ||= event.is_error !== true;
     }
+  }
+
+  /** A piece of a message as it is written. The answer in the set form is the input of a tool of that name. */
+  private writes(piece: Record<string, any>): void {
+    if (piece.type === 'content_block_start') this.answer = piece.content_block?.type === 'tool_use' && piece.content_block.name === ANSWER_TOOL ? '' : null;
+    if (piece.type !== 'content_block_delta' || this.answer === null || piece.delta?.type !== 'input_json_delta') return;
+    this.answer += String(piece.delta.partial_json ?? '');
+    this.hears.answering?.(this.answer);
   }
 
   private acts(parts: Record<string, unknown>[]): void {
@@ -112,6 +127,7 @@ export class Told {
       if (part.type !== 'tool_use') continue;
       const tool = String(part.name);
       const input = (part.input ?? {}) as Record<string, unknown>;
+      if (tool === ANSWER_TOOL) continue;
       this.hears.uses(tool, input);
       if (tool !== 'Edit' && tool !== 'Write') continue;
       const call: Call = { tool, input };

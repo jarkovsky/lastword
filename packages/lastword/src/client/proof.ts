@@ -64,6 +64,7 @@ export class Proof {
     if (gaveUp(edit)) return overlay.release(edit.id, true);
     if (!isShown(edit)) return this.letGo(edit);
     const nodes = finder.locate(edit);
+    overlay.keepOn(edit.id, nodes);
     const shown = overlay.show(edit, nodes);
     if (isWaiting(edit)) return;
     const after = normalize(edit.after);

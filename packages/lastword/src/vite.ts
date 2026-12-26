@@ -1,11 +1,12 @@
 import { isAbsolute, join, normalize } from 'node:path';
-import type { Plugin, ViteDevServer } from 'vite';
+import type { EnvironmentModuleNode, Plugin, ViteDevServer } from 'vite';
 import { pathWithin } from './core/paths.js';
 import { stampSource } from './core/stamp.js';
 import { Changes, type Following, Loaded, type Passed, followHub } from './follow.js';
 import { type HubChoices, type HubInfo, ensureHub } from './hub/ensure.js';
 import { loaderSnippet } from './inject.js';
 import { CODE_EVENT, type PageCode } from './shared/protocol.js';
+import { sheetsPlugin, takeSheetsAlong } from './sheets.js';
 
 export type { HubChoices as LastWordOptions };
 
@@ -22,12 +23,17 @@ const LOOK = 'lastword:look';
  * one last. React then draws the old code, and nothing would put that right before the file changes again.
  */
 const RAN = '\n;globalThis.__lastWordRan?.(import.meta.url);\n';
+/** How soon after an update React has drawn what changed: its plugin gathers changes for 16 ms. */
+const REACT_DRAWS_MS = 60;
 /** How long Vite gets to hand on a write. After that it did not take it, and the hub is not told that it did. */
 const HANDS_ON_MS = 5000;
 
 /**
  * The script of the bridge. Vite serves it, so it hears what Vite tells the page, which the editor, loaded from the
  * hub, does not. It keeps on `window` the last write the page has, and whether the code compiles.
+ *
+ * Vite puts a style sheet in the page as soon as it is loaded, and React draws a new component some frames later. A sheet
+ * that comes or goes with components waits for React, so that no frame shows half of a change (`sheets.ts`).
  */
 const bridgeAt = (base: string): string => `
 const hot = import.meta.hot;
@@ -58,6 +64,18 @@ window.__lastWordRan = (address) => {
   ran.set(pathname, at);
   if (old.delete(pathname)) settle();
 };
+// The address a file is run from, without what says which update it is.
+const pathOf = ({ acceptedPath }) => new URL(${JSON.stringify(base)} + acceptedPath.slice(1), location.href).pathname;
+// The style sheets that wait for React, while there is something to wait for.
+let sheets = null;
+let late;
+const doSheets = () => {
+  const waiting = sheets ?? [];
+  sheets = null;
+  for (const change of waiting) change();
+};
+window.__lastWordSheet = (change) => (sheets ? sheets.push(change) : change());
+let joined = false;
 if (hot) {
   hot.on(${JSON.stringify(TOLD)}, (told) => {
     if (told.run !== code.run) {
@@ -67,14 +85,26 @@ if (hot) {
     coming.push({ upTo: told.upTo, timestamp: told.timestamp, done: told.none });
     settle();
   });
-  hot.on('vite:beforeUpdate', () => {
+  hot.on('vite:beforeUpdate', ({ updates }) => {
     if (code.broken) say({ broken: undefined });
+    // React's plugin for Vite calls this right before it draws what changed.
+    const join = window.__registerBeforePerformReactRefresh;
+    if (join && !joined) {
+      join(doSheets);
+      joined = true;
+    }
+    if (!joined || !updates.some((update) => ran.has(pathOf(update)))) return;
+    clearTimeout(late);
+    sheets ??= [];
   });
   hot.on('vite:afterUpdate', (payload) => {
-    for (const { type, acceptedPath, timestamp } of payload.updates) {
+    // React does not draw a component that could not be loaded.
+    clearTimeout(late);
+    late = setTimeout(doSheets, ${REACT_DRAWS_MS});
+    for (const update of payload.updates) {
       // A file that the page runs and that did not run now could not be loaded, or failed as it ran.
-      const { pathname } = new URL(${JSON.stringify(base)} + acceptedPath.slice(1), location.href);
-      if (type === 'js-update' && ran.has(pathname) && ran.get(pathname) < timestamp) old.add(pathname);
+      const path = pathOf(update);
+      if (update.type === 'js-update' && ran.has(path) && ran.get(path) < update.timestamp) old.add(path);
     }
     const at = Math.max(...payload.updates.map((update) => update.timestamp));
     for (const one of coming) one.done ||= one.timestamp <= at;
@@ -88,7 +118,7 @@ if (hot) {
 `;
 
 /** Vite plugin that stamps every JSX element with its place in the code and adds the editor to the page. In dev only. */
-export default function lastWord(options: HubChoices = {}): Plugin {
+export default function lastWord(options: HubChoices = {}): Plugin[] {
   let root = process.cwd();
   let base = '/';
   let hub: Promise<HubInfo> | null = null;
@@ -100,6 +130,10 @@ export default function lastWord(options: HubChoices = {}): Plugin {
   let server: ViteDevServer | null = null;
   /** What became of a change. Vite asks once for each of its environments. */
   const decided = new Map<string, Passed>();
+  /** What a write of several files changed so far. The page gets it with the last of them, as one update. */
+  const held = new Set<EnvironmentModuleNode>();
+  /** The files that a running page replaces by themselves when they change. */
+  const replaced = new WeakSet<EnvironmentModuleNode>();
 
   const passed = (file: string, timestamp: number): Passed => {
     const key = `${timestamp} ${file}`;
@@ -128,10 +162,12 @@ export default function lastWord(options: HubChoices = {}): Plugin {
     }
   };
 
-  return {
+  // Vitest and Storybook serve through Vite too, and must meet the app as it is.
+  const apply: Plugin['apply'] = (_, { command }) => command === 'serve' && !process.env.VITEST && !process.env.STORYBOOK;
+
+  const plugin: Plugin = {
     name: 'lastword',
-    // Vitest and Storybook serve through Vite too, and must meet the app as it is.
-    apply: (_, { command }) => command === 'serve' && !process.env.VITEST && !process.env.STORYBOOK,
+    apply,
     enforce: 'pre',
 
     configResolved(config) {
@@ -144,6 +180,7 @@ export default function lastWord(options: HubChoices = {}): Plugin {
       hub = ensureHub(root, options);
       hub.catch((error: unknown) => console.error(String(error)));
       const { watcher, config, environments } = started;
+      takeSheetsAlong(environments.client);
       environments.client.hot.on(LOOK, look);
       environments.client.hot.on(STALE, ({ path }: { path?: unknown }) => {
         if (typeof path !== 'string' || !path.startsWith(base)) return;
@@ -198,14 +235,26 @@ export default function lastWord(options: HubChoices = {}): Plugin {
 
     hotUpdate({ type, file, timestamp, modules }) {
       loaded.heard(file);
-      const { on, told, taken } = passed(file, timestamp);
-      // A page that runs a file which is gone would ask for it again, in vain. What used it is told of as well.
-      const left = type === 'delete' && told !== undefined ? modules.filter((module) => module.file !== file) : modules;
-      // The page hears which writes it has with the update that follows, or that none follows.
-      if (told !== undefined && this.environment.name === 'client') this.environment.hot.send(TOLD, { run: page.run, upTo: taken, timestamp, none: !on || !left.length });
+      const { on, told, more, taken } = passed(file, timestamp);
       // The same write, told of a second time: the page has it.
-      if (!on) return [];
-      return left === modules ? undefined : left;
+      const fresh = on ? modules : [];
+      if (told === undefined) return on ? undefined : [];
+      // A page that runs a file which is gone would ask for it again, in vain. What used it is told of as well.
+      const left = type === 'delete' ? fresh.filter((module) => module.file !== file) : fresh;
+      if (this.environment.name !== 'client') return left;
+      for (const module of left) {
+        if (module.isSelfAccepting) replaced.add(module);
+        // Vite takes that back when an import in it was not found, and would load the page again for what comes after.
+        else if (!module.transformResult && replaced.has(module)) module.isSelfAccepting = true;
+        held.add(module);
+      }
+      if (more) return [];
+      // Vite loads the page again for a file of HTML, unless something else came with it.
+      const all = file.endsWith('.html') ? [] : [...held];
+      held.clear();
+      // The page hears which writes it has with the update that follows, or that none follows.
+      this.environment.hot.send(TOLD, { run: page.run, upTo: taken, timestamp, none: !all.length });
+      return all;
     },
 
     transform(code, id) {
@@ -231,4 +280,6 @@ export default function lastWord(options: HubChoices = {}): Plugin {
       ];
     },
   };
+
+  return [plugin, sheetsPlugin(apply)];
 }

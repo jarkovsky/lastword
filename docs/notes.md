@@ -18,7 +18,7 @@ Closing the card decides nothing.
 
 ### Go through what waits
 
-When you resolve or reject a note, the next one that waits for you opens. Last Word goes down this page first, and then to the other pages of your app. After the last one it says **All decided**.
+When you resolve or reject a note, or choose one of its [versions](versions.md#versions-of-an-element) or the original, the next one that waits for you opens. Last Word goes down this page first, and then to the other pages of your app. After the last one it says **All decided**.
 
 - <kbd>Enter</kbd> resolves the note that opened, so you can go through them all from the keyboard.
 - **Skip** leaves a note for the end.

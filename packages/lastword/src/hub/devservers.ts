@@ -23,13 +23,31 @@ export class DevServers extends EventEmitter<{ change: [] }> {
   private takenAt = 0;
   private readonly kept: WroteEvent[] = [];
   private readonly listening = new Set<Listener>();
+  /** The files of the writes that are told as one, while they are made. */
+  private together: Map<string, WroteFile> | null = null;
 
   /** Files of the project were written, made or taken away. Gives the number of the write, by which a page knows it has it. */
   wrote(files: WroteFile[]): number {
     if (!files.length) return this.number;
+    if (this.together) {
+      for (const one of files) this.together.set(one.file, bothOf(this.together.get(one.file), one));
+      return this.number + 1;
+    }
     const event: WroteEvent = { number: ++this.number, files };
     this.send(event);
     return event.number;
+  }
+
+  /** Tells all that is written while `work` runs as one write: no page draws what was there in between. */
+  asOne<T>(work: () => T): T {
+    if (this.together) return work();
+    const files = (this.together = new Map());
+    try {
+      return work();
+    } finally {
+      this.together = null;
+      this.wrote([...files.values()]);
+    }
   }
 
   /** Someone else says that they wrote: an agent session of the person's own. Each dev server finds the files itself. */
@@ -90,4 +108,11 @@ export class DevServers extends EventEmitter<{ change: [] }> {
     const by = [...this.listening].map((one) => one.by);
     return { run: this.run, written: this.number, taken: this.taken, takenAt: this.takenAt, ago: this.taken ? Math.max(0, Date.now() - this.takenAt) : 0, ...(by.length ? { by: by[0] } : {}) };
   }
+}
+
+/** What two writes of one file are together: a file that was taken away and put there again was changed. */
+function bothOf(first: WroteFile | undefined, then: WroteFile): WroteFile {
+  if (!first) return then;
+  const event = then.event === 'unlink' ? 'unlink' : first.event === 'add' ? 'add' : undefined;
+  return { file: then.file, ...(event ? { event } : {}) };
 }

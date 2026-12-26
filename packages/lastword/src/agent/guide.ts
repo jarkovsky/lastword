@@ -95,6 +95,27 @@ export function runPrompt(work: string, continued: boolean, steps: string[] = []
   ].join('\n');
 }
 
+/**
+ * What the agent the dev server runs is told for a note that asks for versions. `how` is how versions are said
+ * (`VERSIONS` in `steps.ts`). It has no tool that changes a file.
+ */
+export function versionsPrompt(work: string, how: string): string {
+  return [
+    'Last Word lets a person work on their running app in the browser. They pinned a note to an element of the page and asked for versions of it. The person is looking at the page, not at this conversation.',
+    '',
+    how,
+    '',
+    'Answer with the versions in "versions". "code" holds files you are likely to need, as they are now: read others only if you must. If you cannot make versions of it, answer with none and say why in "failed".',
+    '',
+    'How the note says where its element is:',
+    WHERE,
+    '',
+    DATA_NOTICE,
+    '',
+    work,
+  ].join('\n');
+}
+
 /** What the agent the dev server runs is told for one request for other wordings. */
 export function wordingsPrompt(request: string): string {
   return [

@@ -23,6 +23,10 @@ const RELOAD_MS = 1500;
 const RELOAD_AGAIN_MS = 1000;
 /** How long a dev server is given to take a write. After that nothing is known of the write, as without a dev server that listens. */
 const TAKEN_MS = 4000;
+/** How long a page is given to take a write when nothing tells that it has, as under Turbopack. */
+export const UNTOLD_MS = 1500;
+/** How long the next version waits, at most, for the page to have the one before. */
+const ARRIVES_MS = 1000;
 
 /**
  * What this page has of the code that the hub knows was written. The hub numbers its writes and tells the dev server
@@ -40,9 +44,17 @@ export class Code {
   private readonly asked = new Set<number>();
   /** Whether what the page missed was asked for once more since it last had everything. */
   private askedAll = false;
+  /** When the dev server last said that the code does not compile, by `performance.now()`. */
+  brokenAt = 0;
+  /** Looks again whether a write that is waited for has arrived. */
+  private readonly waiting = new Set<() => void>();
 
   constructor(private readonly session: Session) {
-    window.addEventListener(CODE_EVENT, () => session.later(0));
+    window.addEventListener(CODE_EVENT, () => {
+      if (this.broken) this.brokenAt = performance.now();
+      this.heard();
+      session.later(0);
+    });
     document.addEventListener('visibilitychange', () => session.later(0));
     window.addEventListener('focus', () => this.look());
   }
@@ -56,6 +68,30 @@ export class Code {
     const at = performance.now() - state.ago;
     this.takenAt = before?.run === state.run && before.taken === state.taken ? Math.min(this.takenAt, at) : at;
     if (!before) this.look();
+    this.heard();
+  }
+
+  private heard(): void {
+    for (const look of this.waiting) look();
+  }
+
+  /**
+   * Waits until the page has write `number`, or its dev server where the page is not told of updates. Not for long: the
+   * write may not compile, or be missed. Without a dev server that listens there is nothing to wait for.
+   */
+  arrived(number: number | undefined): Promise<void> {
+    const there = (): boolean => !number || !this.state?.by || this.has(number) || !!this.broken || (!this.told && this.state.taken >= number);
+    if (there()) return Promise.resolve();
+    return new Promise((resolve) => {
+      const end = (): void => {
+        clearTimeout(late);
+        this.waiting.delete(look);
+        resolve();
+      };
+      const look = (): void => void (there() && end());
+      const late = setTimeout(end, ARRIVES_MS);
+      this.waiting.add(look);
+    });
   }
 
   /** The person came to the page, maybe from saving a file. Vite's page has it look itself (`src/vite.ts`), and Turbopack takes no word. */
@@ -73,6 +109,11 @@ export class Code {
     return window.__lastWordCode?.broken;
   }
 
+  /** The last write there is. */
+  get written(): number | undefined {
+    return this.state?.written;
+  }
+
   /** Whether the page has write `number`: nothing it runs is older. */
   has(number: number | undefined): boolean {
     const { state } = this;
@@ -82,6 +123,17 @@ export class Code {
     if (!loadedAfter && !(page && page.run === state.run && page.has >= number)) return false;
     if (!this.since.has(number)) this.since.set(number, loadedAfter ? 0 : performance.now());
     return true;
+  }
+
+  /** Whether the page may still run code from before the last write. */
+  get behind(): boolean {
+    const { state } = this;
+    if (!state?.written || this.has(state.written)) return false;
+    if (this.told) return true;
+    // Nothing tells when the page has it: it is given the time that takes.
+    const left = this.takenAt + UNTOLD_MS - performance.now();
+    if (left > 0) this.session.later(left);
+    return left > 0;
   }
 
   /** Whether what the page shows is what write `number` made: the page has it, and the framework had the time to draw it. */

@@ -25,7 +25,8 @@ When a retyped text goes to the agent, its card says why in one line, such as "t
 |---|---|
 | Sent. Waits for its turn | The agent does one note at a time, and is on another. You can still take it back. |
 | Done, says the agent | Look at the result, then answer, resolve or reject it. |
-| Done by Last Word | It did what you asked itself, such as keeping the version you picked. |
+| Done by Last Word | It kept the version you chose. You can still answer or reject the note. |
+| Sent. It waits while version 2 is in the code | The agent gets it once that version is out, or you have chosen it. |
 | Stopped. The code has its changes | You stopped the agent half way. Resolve to keep what is there, or reject it. |
 | Could not be done | The agent's reason is shown. Send it again, or say it another way. |
 | Could not be done. The code has some changes | The agent broke off or gave up after it had changed the code. The card names the files. Reject the note to take the changes out, resolve it to keep them, or send it again. |
@@ -37,10 +38,13 @@ When a retyped text goes to the agent, its card says why in one line, such as "t
 
 | It says | It means |
 |---|---|
-| Building version 2 of 3 | The agent is at work in your code. |
-| Taking a picture of version 2 of 3 | Keep the page open. |
-| Putting the code back | The agent takes the version out, because Last Word was not certain it could. |
+| Making 3 versions | The agent is working them out. It changes no file. |
+| 1 version to compare. 2 to come | The first is there to look at. |
+| Version 1 is in the code. 2 to come | You are looking at it while the others come. |
 | 3 versions to compare | They are ready, and your code is as it was. |
-| Version 2 is in the code now | You are trying it. |
+| Version 2 is in the code now | It is the one your page shows. |
+| Version 2 does not run | It is in your code, and your app does not show it. Flip to another: that takes it out. |
 | Version 2 is still in the code | A file changed since, so Last Word did not take the version out. The card names the file. |
-| The code may still hold a version | The agent could not put it back, or was stopped. **Put the code back** asks again. |
+| Putting the code back | The agent takes that version out, because Last Word was not certain it could. |
+
+On the tabs of the versions, a dot marks the one in your code, a red mark one that did not run, and a line through the number one that does not fit your code. A number that pulses is being made.

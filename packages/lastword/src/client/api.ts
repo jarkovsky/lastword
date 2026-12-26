@@ -58,27 +58,27 @@ export class HubClient {
     return this.call('PUT', `${editPath(id)}/look`, look);
   }
 
-  /** How a note's element looked when the note was sent, or how `version` of it looked, when that was kept. */
-  look(id: string, version = 0): Promise<Look | null> {
-    return this.call<{ look: Look | null }>('GET', version ? `${editPath(id)}/versions/${version}` : `${editPath(id)}/look`).then(
+  /** How a note's element looked when the note was sent, when that was kept. */
+  look(id: string): Promise<Look | null> {
+    return this.call<{ look: Look | null }>('GET', `${editPath(id)}/look`).then(
       (answer) => answer.look,
       () => null,
     );
   }
 
-  /** What the page saw of the version of a note that the code holds: its picture, that it looked as before, or neither. */
-  seeVersion(id: string, version: number, seen: { look?: Look; same?: boolean }): Promise<unknown> {
-    return this.call('PUT', `${editPath(id)}/versions/${version}`, seen);
-  }
-
-  /** Keeps the version the person chose: left in the code, put in, or built for good by the agent. */
+  /** Keeps the version the person chose: it is left in the code, or put in. */
   useVersion(id: string, version: number): Promise<Edit> {
     return this.call('POST', '/api/versions/use', { id, version });
   }
 
-  /** Puts a version of a note in the code for the page in `tab` to try; 0 takes it out. */
-  tryVersion(id: string, version: number, tab: string, page: string): Promise<Edit> {
-    return this.call('POST', '/api/versions/try', { id, version, tab, page });
+  /** Puts a version of a note in the code, in place of the one that is there, for the page in `tab` to show; 0 takes it out. */
+  showVersion(id: string, version: number, tab: string, page: string): Promise<Edit> {
+    return this.call('POST', '/api/versions/show', { id, version, tab, page });
+  }
+
+  /** Says of the version on show here that it does not run, with what was said of it, or, with nothing, that it does. */
+  versionRan(id: string, version: number, broken: string): Promise<unknown> {
+    return this.call('POST', '/api/versions/ran', { id, version, broken });
   }
 
   /** Keeps the original: a version in the code comes out, and the versions go with the note. */

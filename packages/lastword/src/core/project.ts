@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { setImmediate } from 'node:timers/promises';
+import { setTimeout } from 'node:timers/promises';
 import { secretLike } from '../hub/secrets.js';
 import type { Resolution, ResolveQuery } from '../shared/protocol.js';
 import { type Alias, readAliases } from './aliases.js';
@@ -45,6 +45,8 @@ const compared = (text: string, file: string): string => (MARKDOWN_FILE.test(fil
 export class ProjectIndex implements Files {
   readonly root: string;
   private files = new Map<string, CachedFile>();
+  /** The files with an element of each name, worked out when it is asked for and dropped when a file changes. */
+  private users: Map<string, string[]> | null = null;
   private lastRefresh = 0;
   private config: { file: string; mtimeMs: number; aliases: Alias[] } | null = null;
 
@@ -64,7 +66,11 @@ export class ProjectIndex implements Files {
       seen.add(file);
       this.update(file);
     }
-    for (const file of this.files.keys()) if (!seen.has(file)) this.files.delete(file);
+    for (const file of this.files.keys()) {
+      if (seen.has(file)) continue;
+      this.files.delete(file);
+      this.users = null;
+    }
   }
 
   /**
@@ -77,27 +83,41 @@ export class ProjectIndex implements Files {
     for (const file of sources) this.update(file);
   }
 
-  /** Reads the project ahead of the first question, a little at a time. It does not keep a hub that closes from ending. */
-  async warm(): Promise<void> {
+  /**
+   * Reads the project ahead of a question, a little at a time, and parses the files with an element of one of these names.
+   * It does not keep a hub that closes from ending.
+   */
+  async warm(tags: string[] = []): Promise<void> {
     let since = performance.now();
+    const pause = async (): Promise<void> => {
+      if (performance.now() - since < WARM_SLICE_MS) return;
+      // A timer, since a loop that has nothing else to do sleeps through a `setImmediate` that does not keep it going.
+      await setTimeout(0, undefined, { ref: false });
+      since = performance.now();
+    };
     for (const file of this.walk(SOURCES)) {
       this.update(file);
-      if (performance.now() - since < WARM_SLICE_MS) continue;
-      await setImmediate(undefined, { ref: false });
-      since = performance.now();
+      await pause();
+    }
+    for (const file of new Set(tags.flatMap((tag) => this.using(tag)))) {
+      this.tree(file);
+      await pause();
     }
   }
 
   /** The files with such names that were touched at this time or later, by whoever it was. */
   touchedSince(time: number, files: RegExp): string[] {
-    return [...this.walk({ files, leaveOut: SOURCES.leaveOut })].filter((file) => {
-      try {
-        // Not when it was last written, which git and others set to any time they like.
-        return statSync(join(this.root, file)).ctimeMs >= time;
-      } catch {
-        return false;
-      }
-    });
+    return [...this.walk({ files, leaveOut: SOURCES.leaveOut })].filter((file) => (this.touchedAt(file) ?? 0) >= time);
+  }
+
+  /** When a file was last touched, or undefined when it is not there. */
+  touchedAt(file: string): number | undefined {
+    try {
+      // Not when it was last written, which git and others set to any time they like.
+      return statSync(join(this.root, file)).ctimeMs;
+    } catch {
+      return undefined;
+    }
   }
 
   /** The project's files of a kind, by their path from the root. */
@@ -127,7 +147,7 @@ export class ProjectIndex implements Files {
     try {
       stat = statSync(path);
     } catch {
-      this.files.delete(file);
+      if (this.files.delete(file)) this.users = null;
       return;
     }
     const cached = this.files.get(file);
@@ -143,6 +163,7 @@ export class ProjectIndex implements Files {
     }
     const literals = Map.groupBy(analysis?.literals ?? [], (literal) => compared(literal.value, file));
     this.files.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, analysis, literals });
+    this.users = null;
   }
 
   /** The element a stamp points at, or null when the source has moved on. */
@@ -205,6 +226,21 @@ export class ProjectIndex implements Files {
       return this.config.aliases;
     }
     return [];
+  }
+
+  /** The files with an element of this name, as it is written there. */
+  using(tag: string): string[] {
+    if (!this.users) {
+      this.users = new Map();
+      for (const [file, { analysis }] of this.files) {
+        for (const name of new Set([...(analysis?.elements.values() ?? [])].map((element) => element.tag))) {
+          const users = this.users.get(name);
+          if (users) users.push(file);
+          else this.users.set(name, [file]);
+        }
+      }
+    }
+    return this.users.get(tag) ?? [];
   }
 
   /** How many places in source hold exactly this text, as of the last look at the files. */

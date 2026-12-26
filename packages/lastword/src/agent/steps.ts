@@ -18,23 +18,21 @@ const EARLIER =
 const UNDO =
   'A note with "undo" was turned down by the person: put the code back as it was before anything was changed for that note, and change nothing else. "made", when it is there, lists what the dev server saw replaced for it, oldest first: put each back, the last one first. One marked "textNotKept" is a change whose text was not kept. With "madeIsIncomplete", or without "made", more was changed for the note than is listed: go by what you changed for it yourself and by what the code holds. If you cannot tell what to put back, or the code no longer holds it, report the note as failed and say what you found.';
 
-const BUILD =
-  'A note with "versions" asks for several versions of its element, for the person to compare on the page. They are built one at a time. Build the one "build" numbers now: carry out the note in one way that differs in approach from those in "built", not only in detail. Leave it in the code and report the note applied, with a "note" of at most eight words that says what this version is, such as "Cards in a 2×2 grid".';
-const BUILD_FOR_BRIDGE =
-  ' report_edits answers once the page has taken its picture. The note then waits for you again, to be put back.';
-const BUILD_FOR_HUB =
-  ' The page then takes its picture, and the code is put back: by the dev server when it is certain of what you wrote, or else by you, when asked.';
+/** How an agent says the versions of a note. It builds none of them: Last Word puts each in the code and takes it out. */
+export const VERSIONS =
+  'A note with "versions" asks for that many versions of its element, for the person to compare on the page itself. Change no file for it: Last Word puts each version in the code itself, one at a time, as the person flips through them, and takes it out again. Say the versions instead. Each carries out the note in a way that differs from the others in approach, not only in detail. A version has "says", at most eight words that tell what it is, such as "Cards in a 2×2 grid", and "changes", which make it from the code as it is now. A change names a "file" from the project folder, the text "from" to replace, copied from the file character for character with enough around it that it stands there exactly once, and the text "to" in its place. A change with an empty "from" makes a new file that holds "to". Every version starts from the code as it is now, never from another version. A component or a style rule that other places use changes for them too: prefer what only this element sees, such as a class or a prop of its own.';
+/** Added when some of them did not fit the code. */
+export const VERSIONS_AGAIN =
+  'You said versions of this note before. "missed" holds those that could not be put in the code, each with "why". Say each of these once more, in the same order and as the same idea, so that it fits, and say no others. The person may have another version in the files just now: go by "code", which holds the files without any.';
+const VERSIONS_FOR_BRIDGE = ' Report the note applied, with the versions in "versions" of its result. If you cannot make them, report it failed and say why.';
 
 const PUT_BACK =
-  'A note with "putBack" holds one of its versions in the code: put the code back exactly as it was before the note, and change nothing else. "made", when it is there, lists what was replaced for it, oldest first: put each back, the last one first. Without "made", or with "madeIsIncomplete", go by what you changed for it yourself. Report it applied once the code is as it was, or failed when you cannot tell.';
-
-const USE =
-  'A note with "use" was answered with versions the person compared on the page, each put back since. Build the version "use" numbers again, for good, as you built it before and as its line in "built" says, and report it like any note.';
+  'A note with "putBack" holds one of its versions in the code, which Last Word put there and could not take out again, because a file has changed since: put the code back as it was before that version, and change nothing else. "made" lists what the version replaced, oldest first: put each back, the last one first, and delete a file that the version made. Report it applied once the version is out, or failed when you cannot tell what to put back.';
 
 export interface Situation {
   /** The dev server changed files itself since the agent's last turn. */
   changed: boolean;
-  /** The work goes to an agent of the person's own, whose report of a version is answered once the page has its picture. */
+  /** The work goes to an agent of the person's own, which says the versions of a note in its report. */
   bridge?: boolean;
 }
 
@@ -48,9 +46,8 @@ export function stepsFor(edits: Edit[], { changed, bridge = false }: Situation):
     [clips.some((clip) => clip.motion?.movements.length || clip.frames.some((frame) => frame.element)), MOTION],
     [edits.some((edit) => edit.thread?.length && !edit.undo), EARLIER],
     [edits.some((edit) => edit.undo), UNDO],
-    [turns.includes('build'), BUILD + (bridge ? BUILD_FOR_BRIDGE : BUILD_FOR_HUB)],
+    [bridge && turns.includes('make'), VERSIONS + VERSIONS_FOR_BRIDGE],
     [turns.includes('back'), PUT_BACK],
-    [turns.includes('use'), USE],
   ];
   return steps.filter(([said]) => said).map(([, step]) => step);
 }

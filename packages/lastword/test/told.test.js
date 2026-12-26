@@ -131,9 +131,9 @@ test('a write that the hub and the watcher both tell of is handed on once, which
   assert.deepEqual(changes.pass(pathOf('a.css')), { on: false, told: 5, taken: 5 });
   // A write of two files is taken when both came by.
   changes.expect({ number: 6, files: [{ file: 'a.css' }, { file: 'b.css' }] }, pathOf);
-  assert.equal(changes.pass(pathOf('a.css')).taken, 5);
+  assert.deepEqual(changes.pass(pathOf('a.css')), { on: false, told: 6, more: true, taken: 5 });
   assert.equal(changes.waits(6), true);
-  assert.equal(changes.pass(pathOf('b.css')).taken, 6);
+  assert.deepEqual(changes.pass(pathOf('b.css')), { on: false, told: 6, taken: 6 });
 });
 
 test('how soon the system tells of a saved file is measured in a few seconds at most, and leaves nothing behind', async () => {
@@ -179,7 +179,7 @@ async function vite(watch) {
   const get = async (path) => (await fetch(url + path)).text();
   const call = talkTo(hub);
   await until(async () => (await call('GET', '/api/state')).code.by === 'vite', 'Vite to listen to the hub');
-  return { root, sent, get, call, updates: () => sent.filter((one) => one.type === 'update') };
+  return { root, address: url, sent, get, call, updates: () => sent.filter((one) => one.type === 'update') };
 }
 
 const heading = (root, after) => ({
@@ -243,6 +243,40 @@ test('Vite is told of a text the hub writes while its watcher is off, and the pa
   // Told once more, for a page that missed it: Vite sends the update again.
   assert.deepEqual(await call('POST', '/api/again', { since: 0 }), { number: 2 });
   await until(() => updates().length === 2, 'the update, again');
+});
+
+test('a version that changes several files is one update, going in and coming out', async () => {
+  const { root, address, sent, get, call, updates } = await vite(null);
+  for (const path of ['', 'src/main.tsx', 'src/App.tsx', 'src/styles.css']) await get(path);
+  // A style sheet is put in the page when the bridge says: at once, unless components come with it.
+  assert.match(await (await fetch(`${address}src/styles.css`, { headers: { accept: '*/*', 'sec-fetch-dest': 'script' } })).text(), /\n;\(globalThis\.__lastWordSheet \?\? .*\)\(\(\) => __vite__updateStyle\(__vite__id, __vite__css\)\)\n/);
+  const app = readFileSync(join(root, 'src/App.tsx'), 'utf8');
+  const changes = [
+    { file: 'src/App.tsx', from: "import { Card } from './components/Card';", to: "import { Card } from './components/Card';\nimport { Tally } from './components/Tally';" },
+    { file: 'src/App.tsx', from: '<div className="grid">', to: '<div className="grid"><Tally />' },
+    { file: 'src/styles.css', from: 'max-width: 960px', to: 'max-width: 777px' },
+    { file: 'src/components/Tally.tsx', from: '', to: 'export const Tally = () => <b>new</b>;\n' },
+  ];
+  await call('POST', '/api/edits', { ...heading(root, ''), id: 'v1', kind: 'note', note: 'Other ways', versions: { count: 2 } });
+  await call('POST', '/api/send', { ids: ['v1'] });
+  await call('GET', '/agent/work?agent=mine');
+  await call('POST', '/agent/results?agent=mine', { results: [{ id: 'v1', status: 'applied', versions: [{ says: 'One', changes }] }] });
+  sent.length = 0;
+
+  const show = async (version) => {
+    const { code } = await call('POST', '/api/versions/show', { id: 'v1', version, tab: 'a', page: '/' });
+    await until(async () => (await call('GET', '/api/state')).code.taken === code, 'Vite to take the version');
+    return updates().at(-1).updates.map(({ path }) => path).sort();
+  };
+  const both = ['/src/App.tsx', '/src/styles.css'];
+  assert.deepEqual((await show(1)).filter((path) => both.includes(path)), both);
+  assert.equal(updates().length, 1);
+  assert.match(await get('src/App.tsx'), /Tally/);
+  await get('src/components/Tally.tsx');
+  assert.deepEqual((await show(0)).filter((path) => both.includes(path)), both);
+  assert.equal(updates().length, 2);
+  assert.equal(readFileSync(join(root, 'src/App.tsx'), 'utf8'), app);
+  assert.equal(sent.some((one) => one.type === 'full-reload'), false);
 });
 
 test('with a watcher that works, the page still gets one update for a write', async () => {

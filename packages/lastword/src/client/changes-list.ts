@@ -3,7 +3,7 @@ import { button, glyph, h, solid } from './build.js';
 import type { Decided, Waiting } from './decisions.js';
 import { Drawn } from './drawn.js';
 import type { Editor } from './editor.js';
-import { isDone, shorten, statusLine, summary } from './status.js';
+import { isDone, shorten, statusLine, summary, waitsFor } from './status.js';
 
 /** Every change on every page, and the other wordings that wait, in the agent's card. */
 export class ChangesList {
@@ -27,7 +27,7 @@ export class ChangesList {
     const places = new Map(edits.map((edit) => [edit.id, edit.page === page ? session.finder.places(edit) : 1]));
     const rows = edits.map((edit) => [edit.id, edit.status, edit.updatedAt, places.get(edit.id)]);
     const wordings = variations.map((request) => [request.id, request.status]);
-    if (!this.drawn.changed('list', rows, wordings, waiting.map((one) => one.id), decided, page, agent.waiting, agent.connected, agent.own, clears)) return;
+    if (!this.drawn.changed('list', rows, wordings, waiting.map((one) => one.id), decided, page, agent.waiting, agent.connected, agent.own, waitsFor(session.state), clears)) return;
     this.drawTop(edits, clears);
     const pages = [...new Set(rest.map((edit) => edit.page))].sort((a, b) => Number(b === page) - Number(a === page));
     this.list.replaceChildren(
@@ -72,7 +72,7 @@ export class ChangesList {
   }
 
   private row(edit: Edit, places: number): HTMLElement {
-    const state = statusLine(edit, this.editor.session.state.agent) + (places > 1 ? ` · ${places} places` : '');
+    const state = statusLine(edit, this.editor.session.state) + (places > 1 ? ` · ${places} places` : '');
     return h(
       'button',
       { class: 'row', type: 'button', 'data-tone': edit.status, onclick: () => this.editor.elementCards.reveal(edit) },
@@ -85,7 +85,7 @@ export class ChangesList {
   private toDecide(one: Waiting): HTMLElement {
     const { decisions, session } = this.editor;
     const { edit, request, page } = one;
-    const state = edit ? statusLine(edit, session.state.agent) : `${request?.options.length} to pick from`;
+    const state = edit ? statusLine(edit, session.state) : `${request?.options.length} to pick from`;
     return h(
       'button',
       { class: 'row', type: 'button', 'data-tone': edit?.status ?? 'pending', onclick: () => decisions.open(one) },
@@ -98,7 +98,7 @@ export class ChangesList {
   private decided({ id, text, how }: Decided): HTMLElement {
     const { elementCards, session } = this.editor;
     const edit = session.edits.get(id);
-    const state = edit ? `${how} · ${statusLine(edit, session.state.agent)}` : how;
+    const state = edit ? `${how} · ${statusLine(edit, session.state)}` : how;
     return h(
       edit ? 'button' : 'div',
       { class: 'row decided', ...(edit ? { type: 'button', onclick: () => elementCards.reveal(edit) } : {}) },

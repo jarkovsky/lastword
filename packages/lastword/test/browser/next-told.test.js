@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { describe } from 'node:test';
 import { stampOf, until } from '../support.js';
 import { nextDemo } from './support/demo.js';
-import { click, clickMarker, pinNote } from './support/input.js';
+import { click, clickMarker, pinNote, point } from './support/input.js';
 import { cardButton, ui } from './support/ui.js';
+import { askForVersions, tab } from './support/versions.js';
 
 // Next.js with webpack, which looks at the files once an hour here: as on a computer whose system never tells of a
 // saved file. A change reaches the page only because the hub tells webpack of each write it knows of.
@@ -89,5 +90,34 @@ describe('webpack with its watcher off', () => {
     await until(async () => (await edits())[0].undo && (await edits())[0].status === 'landed', 'the note to be put back');
     assert.equal((await edits())[0].direct, true, 'the hub put the code back itself');
     console.log(`      the old look was back ${took} ms after the press of Reject (the note was ${working.status} when its change showed)`);
+  });
+
+  test('versions of a server component and of the style sheet are flipped through, without loading the page again', async (page) => {
+    const card = 'components/PlanCard.tsx';
+    const versions = [
+      { says: 'Says it can be cancelled', changes: [{ file: card, from: 'No credit card required.', to: 'Cancel whenever you like.' }] },
+      { says: 'Larger prices', changes: [{ file: 'app/globals.css', from: 'h1 { font-size: 46px;', to: '.price { font-size: 61px !important; }\nh1 { font-size: 46px;' }] },
+    ];
+    plan({ mode: 'apply', versions });
+    const growth = page.locator('.card').nth(1);
+    const shows = () => growth.evaluate((element) => [/Cancel whenever/.test(element.textContent), getComputedStyle(element.querySelector('.price')).fontSize === '61px']);
+    let loads = 0;
+    page.on('load', () => loads++);
+    await askForVersions(demo, page, await point(growth, 0.5, 0.03), 'Make this one stand out', 2);
+    await until(async () => (await edits())[0].status === 'landed', 'the versions to be ready', 60_000);
+    await clickMarker(page, growth, 'A note');
+    await tab(page, '1').waitFor();
+    const took = [];
+    for (const [key, wanted] of [['ArrowRight', [true, false]], ['ArrowRight', [false, true]], ['ArrowLeft', [true, false]], ['ArrowLeft', [false, false]]]) {
+      const at = Date.now();
+      await page.keyboard.press(key);
+      await until(async () => String(await shows()) === String(wanted), `the page to show ${wanted} after ${key}`, 20_000);
+      took.push(Date.now() - at);
+    }
+    assert.equal(loads, 0);
+    assert.equal(read(card), demo.original[card]);
+    await click(page, cardButton(page, 'Keep the original'));
+    await until(async () => (await edits()).length === 0, 'the note to be done');
+    console.log(`      flips took ${took.join(', ')} ms`);
   });
 });

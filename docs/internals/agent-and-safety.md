@@ -4,7 +4,7 @@ Read this before you change `src/agent`, `src/mcp`, or `runner.ts`, `claude.ts`,
 
 ## Start two programs for the person, and no others
 
-They are Claude Code (`src/hub/claude.ts`) and the person's code editor (`src/hub/open.ts`). Claude Code gets the tools to read, search and change files, and no others.
+They are Claude Code (`src/hub/claude.ts`) and the person's code editor (`src/hub/open.ts`). Claude Code gets the tools to read, search and change files, and no others. For the versions of a note it gets only those that read and search (`Runner.sayVersions`): it says the versions, and the hub writes the one on show.
 
 Besides these, the dev server starts the hub itself (`src/hub/ensure.ts`), asks `claude` for its version, and runs `ps` to see which editor is open.
 
@@ -48,8 +48,10 @@ The hub's own agent takes nothing while a connected agent waits for work, or whi
 - The runs follow each other in one conversation (`--resume`), up to `MAX_TURNS`. Then a new one starts.
 - The state is saved between two runs. A hub that is killed during the second does not do the first again.
 - A run that fails, fails its own note. The next one starts. A note whose files were changed by then says so (`Notes.leftHalf`), and is rejected like one that was stopped.
+- A note that asks for versions has a run of its own too. It changes no file, so there is no census for it, and it is in a conversation of its own.
+- Nothing starts while a [version is in the code](notes-and-versions.md#versions-of-an-element-are-said-and-put-in-the-code-one-at-a-time).
 - What waits is said from the state, as it is now (`turnsOf` in `src/client/status.ts`). The line of the activity that says what a run started on stays, so it says nothing of the others.
-- **Stop** (`Runner.stop`) ends the run and gives back all that waits. When the person takes back a note whose version is being built, only that run ends (`Runner.end`).
+- **Stop** (`Runner.stop`) ends the run and gives back all that waits. When the person takes back a note whose versions are being made, only that run ends (`Runner.end`).
 
 An agent of the person's own still gets all that waits at once: it works as it likes, and the hub does not see what it changes.
 

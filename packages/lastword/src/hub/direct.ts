@@ -7,7 +7,7 @@ import type { Edit, SourceRange } from '../shared/protocol.js';
 import type { TextReason } from '../shared/why.js';
 import type { FileChange } from './carry.js';
 import { replaceFile } from './files.js';
-import type { Swap } from './record.js';
+import type { Swap } from './replace.js';
 
 /** Writes a retyped text into the file it comes from, when there is no doubt about where that is. */
 

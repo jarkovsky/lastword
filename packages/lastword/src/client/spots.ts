@@ -80,7 +80,7 @@ export class Spots {
     pin.show(true);
     const { width } = pin.el.getBoundingClientRect();
     const height = heightOf(card);
-    const spot = this.decide<Spot>(part, subject, (kept, was) => this.spotFor(place, width, height, was && same(was, rect) ? kept : null), rect);
+    const spot = this.decide<Spot>(part, subject, (last, was) => this.spotFor(place, width, height, last, !!was && same(was, rect)), rect);
     const tall = Math.min(height, spot.tall);
     const most = height > spot.tall ? `${Math.floor(spot.tall)}px` : '';
     if (card.style.maxHeight !== most) card.style.maxHeight = most;
@@ -90,8 +90,8 @@ export class Spots {
     arriveFrom(card, at, rect);
   }
 
-  /** @param kept Where the card is, when its part has not moved since. */
-  private spotFor({ rect, wide, around = rect, keep, words }: Place, width: number, height: number, kept: Spot | null): Spot {
+  /** @param last Where the card is. @param still Whether its part has not moved since. */
+  private spotFor({ rect, wide, around = rect, keep, words }: Place, width: number, height: number, last: Spot | null, still: boolean): Spot {
     const view = windowBox();
     const most = view.height - 2 * EDGE;
     const dock = this.avoid();
@@ -106,7 +106,7 @@ export class Spots {
 
     // A card that grows stays on its side for as long as there is enough room: it does not jump away from who types in it.
     // Where it would lie on the element around its part, it stays only while it is whole.
-    const stays = kept?.side === 'below' ? under(rect) : kept?.side === 'above' ? over(rect) : null;
+    const stays = !still ? null : last?.side === 'below' ? under(rect) : last?.side === 'above' ? over(rect) : null;
     const enough = (spot: Spot): boolean => spot.tall >= height || (spot.tall >= ENOUGH_ROOM && apart(boxAt(spot, rect, width, spot.tall), around));
     if (stays && !keep && enough(stays) && clear(stays)) return stays;
 
@@ -136,6 +136,8 @@ export class Spots {
 
     // Something taller than the window has no room around it: the card lies on its corner, or where it hides fewer words.
     const tall = Math.min(height, most);
+    // A version has other words: a card on one that is flipped stays where it lies, for as long as that is in the window.
+    if (keep && last?.side === 'over' && whole(boxAt(last, rect, width, tall), view)) return last;
     const lines = words();
     const lefts = [rect.right - width - 12, view.width - width - EDGE, EDGE].map((x) => Math.max(EDGE, Math.min(x, view.width - width - EDGE)));
     const tops = [rect.top + 12, view.height - tall - EDGE, EDGE].map((y) => Math.max(EDGE, Math.min(y, view.height - tall - EDGE)));
@@ -151,6 +153,8 @@ function boxAt(spot: Spot, rect: DOMRect, width: number, tall: number): DOMRect 
   const y = { right: rect.top - 4, left: rect.top - 4, below: rect.bottom + GAP, above: rect.top - tall - GAP, over: rect.top }[spot.side];
   return new DOMRect(x + spot.dx, y + spot.dy, width, tall);
 }
+
+const whole = (box: DOMRect, view: DOMRect): boolean => box.left >= EDGE && box.top >= EDGE && box.right <= view.width - EDGE && box.bottom <= view.height - EDGE;
 
 /** How tall a card is with nothing to hold it: what its list hides for want of room is added. */
 function heightOf(card: HTMLElement): number {

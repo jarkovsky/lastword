@@ -6,7 +6,7 @@ import { type Child, counter, glyph, h, keepCaret } from './build.js';
  */
 
 /** How long the tab of the original is held before it is a look rather than a click. */
-const LOOK_MS = 250;
+export const LOOK_MS = 250;
 
 /** Whether a key shows the original for as long as it is held: O, by itself. */
 export const showsOriginal = (event: KeyboardEvent): boolean => event.key.toLowerCase() === 'o' && !event.metaKey && !event.ctrlKey && !event.altKey;
@@ -20,12 +20,14 @@ export function stepOf(event: KeyboardEvent): 1 | -1 | 0 {
 interface TabLook {
   on: boolean;
   disabled?: boolean;
-  /** Being written, built or pictured. */
+  /** Being written. */
   busy?: boolean;
   /** Not offered: struck through. */
   dropped?: boolean;
   /** In the code now. */
   live?: boolean;
+  /** It was put in the code, and did not run. */
+  broken?: boolean;
   title: string;
 }
 
@@ -38,8 +40,8 @@ export interface TabActions {
 
 /** Draws a tab the way it stands now. */
 export function drawTab(tab: HTMLButtonElement, look: TabLook): void {
-  const { on, disabled = false, busy, dropped, live, title } = look;
-  const state = Object.entries({ on: on && !disabled, busy, not: dropped, live });
+  const { on, disabled = false, busy, dropped, live, broken, title } = look;
+  const state = Object.entries({ on: on && !disabled, busy, not: dropped, live, broken });
   tab.className = ['tab', ...state.flatMap(([name, is]) => (is ? [name] : []))].join(' ');
   tab.toggleAttribute('disabled', disabled);
   tab.setAttribute('aria-pressed', String(on && !disabled));

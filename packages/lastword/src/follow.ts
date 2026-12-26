@@ -151,6 +151,8 @@ export interface Passed {
   on: boolean;
   /** The last write the hub told this change with. Left out, only the system's watcher told of it. */
   told?: number;
+  /** Whether other files of that write are still to come by. */
+  more?: boolean;
   /** The number up to which every write the hub told of has come by. */
   taken: number;
 }
@@ -211,7 +213,8 @@ export class Changes {
     const same = before?.mark === mark && (told || before.told) && !coming.some((one) => one.again);
     if (!same) this.handed.set(path, { mark, told });
     for (const { number } of coming) this.settle(number);
-    return { on: !same, ...(told ? { told: Math.max(...coming.map((one) => one.number)) } : {}), taken: this.taken() };
+    const last = Math.max(...coming.map((one) => one.number));
+    return { on: !same, ...(told ? { told: last, ...(this.waits(last) ? { more: true } : {}) } : {}), taken: this.taken() };
   }
 
   /** The next change of a file is handed on, also when nothing in it is new: a page runs an older code of it. */

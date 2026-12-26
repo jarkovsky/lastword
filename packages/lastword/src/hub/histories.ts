@@ -107,12 +107,14 @@ export class Histories {
     const rest: Rest[] = [];
     for (const file of this.of(note)) {
       const known = this.files.get(file)!;
-      const now = held.get(file);
-      const history = now === undefined || now === heldBy(known) ? known : this.found(known, now);
-      const left = without(history, note);
+      const now = held.has(file) ? held.get(file)! : heldBy(known);
+      const out = without(known, note);
+      // Out of the file already, as when the hub was killed just after it wrote that: there is nothing to tell apart.
+      const gone = !('why' in out) && heldBy(out) === now;
+      const left = gone || now === heldBy(known) ? out : without(this.found(known, now), note);
       if ('why' in left) return { why: { code: left.why, file } };
-      const others = left.steps.length > history.steps.findIndex((step) => step.note === note);
-      rest.push({ file, now: heldBy(history), history: left, others });
+      const others = left.steps.length > known.steps.findIndex((step) => step.note === note);
+      rest.push({ file, now, history: left, others });
     }
     return rest;
   }

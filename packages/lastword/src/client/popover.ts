@@ -24,6 +24,8 @@ export interface Card {
   anchor?: () => Element | null;
   /** The room that versions being compared take around their element's box, which the card keeps clear of. */
   compared?: (element: DOMRect) => DOMRect | null;
+  /** Whether the card stays open when its element leaves the page. */
+  stays?: () => boolean;
   /** Called when something changed while it is open. */
   update?: () => void;
   close?: (why: Closing) => void;

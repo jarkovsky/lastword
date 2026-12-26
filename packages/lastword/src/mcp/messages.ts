@@ -44,9 +44,15 @@ export function nextStep(once: boolean): string {
     : 'call wait_for_edits again to keep watching';
 }
 
-/** What became of an edit, or of a turn of a note's versions, that the agent reported. */
-export function verdict({ status, version }: Reported): string {
-  switch (version ?? status) {
+/** What became of an edit that the agent reported, or of the versions it said for a note. */
+export function verdict({ status, versions, missed }: Reported): string {
+  if (missed) {
+    const each = missed.map(({ number, why }) => `version ${number} (${why})`).join(', ');
+    return `the person does not see the versions yet, because these do not fit the code: ${each}. Read the files again and say them once more, so that they fit: report this edit again, with only them in "versions", in this order.`;
+  }
+  if (versions !== undefined && status === 'landed') return `${versions} of the versions fit the code, and the person can compare them on the page. No file was changed.`;
+  if (versions === 0) return 'none of the versions can be put in the code as it is. The person sees why.';
+  switch (status) {
     case 'landed':
       return 'landed. The change was confirmed.';
     case 'applied':
@@ -57,16 +63,6 @@ export function verdict({ status, version }: Reported): string {
       return 'the person took this edit back before you finished. Nothing more to do.';
     case 'unknown':
       return 'no such edit. The person may have discarded it.';
-    case 'shown':
-      return 'the page has taken the picture of this version. Its next step, putting it back, is waiting for you.';
-    case 'same':
-      return 'this version looked exactly as the element did before, so it is not offered. Its next step, putting it back, is waiting for you.';
-    case 'unseen':
-      return 'no page took a picture of this version. Its next step, putting it back, is waiting for you.';
-    case 'next':
-      return 'recorded. Its next step is waiting for you.';
-    case 'ready':
-      return 'the code is as it was, and the versions are ready for the person to compare.';
     default:
       return status;
   }

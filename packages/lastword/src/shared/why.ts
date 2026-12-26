@@ -24,7 +24,8 @@ const TEXT = {
   'moves-elements': 'words of that length would move what stands after them on the same line of the code',
   'unsafe-file': 'the file they are in could not be changed safely',
   'across-texts': 'the words changed across more than one part of the element',
-  'holds-version': 'these words are in a file that holds a version of a note just now',
+  'holds-version': 'these words are part of a version of a note that is in the code just now',
+  'version-gone': 'these words were part of a version of a note, and that version is not in the code any more',
   'writes-nothing': 'the dev server is set to write nothing itself',
   'not-shown': 'the page did not show the words written into the code',
   unknown: 'Last Word was not sure where these words are written',
@@ -48,6 +49,10 @@ const BACK = {
   unsure: 'what was changed in {file} for this note could not be told for certain from what was changed there since',
   'being-changed': 'the agent was changing {file} at that moment',
   'in-the-way': 'something is already at {file}',
+  'does-not-fit': 'what it replaces in {file} does not stand there exactly once',
+  'does-not-parse': 'the code of {file} would have a mistake in it',
+  'other-version': 'the version of another note is in the code, and it could not be taken out',
+  'no-changes': 'it changes nothing in the code',
   'not-allowed': '{file} is not a file Last Word may write',
   'write-failed': '{file} could not be written',
   'not-read-back': '{file} did not read back as written',
@@ -57,9 +62,9 @@ const BACK = {
   unknown: 'Last Word was not sure it could put it back exactly',
 } as const;
 
-/** What is said another way of a version to try: it was built from the code as it was, and is checked against that. */
+/** What is said another way of a version to put in: it is worked out on the code as it is. */
 const TRY: Partial<Record<BackReason, string>> = {
-  'changed-since': '{file} has changed since this version was built',
+  'changed-since': '{file} has changed since this version was made',
   'cut-short': 'an earlier change of the code was cut short, and a file has changed since: Last Word writes nothing until .lastword/writing.json is deleted',
   unknown: 'Last Word was not sure it could put it in exactly',
 };
@@ -93,17 +98,17 @@ function aboutFile({ file = '', left }: Refusal, line: string): string {
   return line.replace('{file}', () => file) + also;
 }
 
-/** Why the version the person pressed "Try it" on was not put in, for the card. One left in the code has its own line. */
+/** Why the version the person flipped to was not put in, for the card. One left in the code has its own line. */
 export function tryWhy(edit: Edit): string | null {
   const versions = edit.versions;
-  if (edit.status !== 'landed' || !versions?.refused || versions.dirty) return null;
+  if (!versions?.refused || versions.live) return null;
   return `Last Word did not put it in the code: ${plainTry(versions.refused)}.`;
 }
 
-/** Why a change is the agent's to do, for its card, or nothing. A note says so only of code put back or a version put in. */
+/** Why a change is the agent's to do, for its card, or nothing. A note says so only of code put back. */
 export function agentWhy(edit: Edit): string | null {
   if (!edit.notWritten) return null;
-  if (edit.kind === 'note') return edit.undo ? backWhy(edit) : edit.versions?.chosen ? useWhy(edit) : null;
+  if (edit.kind === 'note') return edit.undo ? backWhy(edit) : null;
   const why = plainWhy(edit.notWritten);
   switch (edit.status) {
     case 'sent':
@@ -115,23 +120,6 @@ export function agentWhy(edit: Edit): string | null {
     case 'failed':
     case 'mismatch':
       return `This one went to the agent: ${why}.`;
-    default:
-      return null;
-  }
-}
-
-/** The line on the card of a note whose chosen version the agent builds again, when Last Word did not put it in. */
-function useWhy(edit: Edit): string | null {
-  const number = edit.versions?.chosen;
-  // An agent of the person's own built the versions: there was never anything for Last Word to put in.
-  const why = edit.notWritten?.code === 'own-agent' ? 'your own agent built it, and Last Word keeps only what its own Claude Code writes' : plainBack(edit.notWritten ?? { code: 'unknown' });
-  switch (edit.status) {
-    case 'sent':
-    case 'working':
-      return `The agent is building version ${number} again. Last Word did not put it in itself: ${why}.`;
-    case 'landed':
-    case 'failed':
-      return `The agent was asked to build version ${number} again. Last Word did not put it in itself: ${why}.`;
     default:
       return null;
   }
@@ -154,7 +142,6 @@ function backWhy(edit: Edit): string | null {
 
 /** The line in the activity when a text goes to the agent, with its first words to tell which one. */
 export function handedLine(edit: Edit): string {
-  if (edit.kind === 'note' && edit.versions?.chosen && !edit.undo) return `Building version ${edit.versions.chosen} again goes to the agent: ${plainBack(edit.notWritten ?? { code: 'unknown' })}.`;
   if (edit.kind === 'note') {
     return `Putting back “${firstWords(lastAsked(edit))}” goes to the agent: ${plainBack(edit.notWritten ?? { code: 'unknown' })}.`;
   }

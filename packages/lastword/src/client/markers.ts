@@ -56,8 +56,9 @@ export class Markers implements Part {
       if (marked.has(element)) continue;
       marker.remove();
       this.markers.delete(element);
-      // The page put another element in place of this one, as a version tried in the code may.
-      if (popover.shows(element)) popover.close('replaced');
+      // The page put another element in place of this one, as a version in the code may. A card that is the way
+      // back from that version stays until the element is there again.
+      if (popover.shows(element) && !popover.card?.stays?.()) popover.close('replaced');
     }
     for (const [element, what] of marked) {
       const marker = this.markers.get(element) ?? new Marker(this.editor, element);
@@ -171,7 +172,7 @@ class Marker {
     const texts = edits.length - notes;
     const open = popover.shows(this.element);
     const inCode = edits.some(versionInCode);
-    const label = labelOf(edits, asked, session.state.agent);
+    const label = labelOf(edits, asked, session.state);
     if (!this.drawn.changed('button', tone, texts, notes, asked, open, inCode, marked.quiet, label)) return;
     this.width = 0;
     this.button.className = `marker${open ? ' open' : ''}${marked.quiet ? ' quiet' : ''}`;
@@ -244,7 +245,7 @@ const askedTone = (asked: VariationRequest['status'][]): Edit['status'] => (aske
 const several = (count: number, one: string, more: string): string => (count === 1 ? one : count ? `${count} ${more}` : '');
 
 /** What a marker says in words. How it stands is said when it is for one thing only. */
-function labelOf(edits: Edit[], asked: VariationRequest['status'][], agent: HubState['agent']): string {
+function labelOf(edits: Edit[], asked: VariationRequest['status'][], all: HubState): string {
   const notes = edits.filter((edit) => edit.kind === 'note').length;
   const what = [several(edits.length - notes, 'a text change', 'text changes'), several(notes, 'a note', 'notes'), asked.length ? 'versions of a text' : ''].filter(Boolean).join(' and ');
   const [edit] = edits;
@@ -254,7 +255,7 @@ function labelOf(edits: Edit[], asked: VariationRequest['status'][], agent: HubS
     state = tone === 'pending' ? 'Pick one, or keep the original' : tone === 'failed' ? 'Could not be written' : 'Being written';
   } else if (edits.length === 1 && !asked.length) {
     const decide = !toDecide(edit) ? '' : inRound(edit) ? '. Open it to compare them' : '. Open it to go on, resolve or reject';
-    state = statusLine(edit, agent) + decide;
+    state = statusLine(edit, all) + decide;
   }
   return `${what[0].toUpperCase()}${what.slice(1)}. ${state}`.trim();
 }

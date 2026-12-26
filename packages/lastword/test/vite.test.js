@@ -13,21 +13,21 @@ afterEach(() => {
 async function used(command, environment = {}) {
   process.env = { ...saved, ...environment };
   const config = await resolveConfig({ configFile: false, logLevel: 'silent', root: folder('vite'), plugins: [lastWord()] }, command);
-  return config.plugins.some((plugin) => plugin.name === 'lastword');
+  return config.plugins.filter((plugin) => plugin.name.startsWith('lastword')).length;
 }
 
 test('the plugin is there in the dev server, and in no build', async () => {
-  assert.equal(await used('serve'), true);
-  assert.equal(await used('build'), false);
+  assert.equal(await used('serve'), 2);
+  assert.equal(await used('build'), 0);
 });
 
 test('Vitest and Storybook, which serve through Vite as well, meet the app as it is', async () => {
-  assert.equal(await used('serve', { VITEST: 'true' }), false);
-  assert.equal(await used('serve', { STORYBOOK: 'true' }), false);
+  assert.equal(await used('serve', { VITEST: 'true' }), 0);
+  assert.equal(await used('serve', { STORYBOOK: 'true' }), 0);
 });
 
 test('only the components of the app are stamped', () => {
-  const plugin = lastWord();
+  const [plugin] = lastWord();
   plugin.configResolved({ root: '/app' });
   const code = 'export const A = () => <p>Hi</p>;';
   const transform = (id, name = 'client') => plugin.transform.call({ environment: { name } }, code, id);

@@ -8,6 +8,7 @@ const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage'
 const MAX_DEPTH = 4;
 const MAX_FOLDERS = 3000;
 const FOLDERS_TTL_MS = 30_000;
+const CALL_MS = 10_000;
 
 /** Folders that could be the root of a dev server: this one, those above it, and every one below it that has a package.json. */
 function candidateRoots(start: string): string[] {
@@ -105,12 +106,12 @@ export class HubLink {
     this.changed();
   }
 
-  private async call<T>(method: string, path: string, body?: unknown, seconds = 10): Promise<T> {
+  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
     const response = await fetch(`${this.base}${path}${path.includes('?') ? '&' : '?'}agent=${this.agent}`, {
       method,
       headers: { [TOKEN_HEADER]: this.info.token, 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(seconds * 1000),
+      signal: AbortSignal.timeout(CALL_MS),
     });
     if (!response.ok) throw new Error(`The dev server answered ${response.status}.`);
     return (await response.json()) as T;
@@ -129,9 +130,8 @@ export class HubLink {
     if (waiting && answer?.work) this.hasWork = true;
   }
 
-  /** The hub answers for a version of a note once the page has taken its picture, which it waits up to 20 seconds for. */
   report(results: EditResult[]): Promise<{ results: Reported[] }> {
-    return this.call('POST', '/agent/results', { results }, 30);
+    return this.call('POST', '/agent/results', { results });
   }
 
   answerVariation(id: string, options: string[], failure?: string): Promise<unknown> {

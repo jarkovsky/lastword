@@ -48,19 +48,25 @@ export function componentOf(files: Files, tree: Tree, name: Node): { tree: Tree;
   const imported = importOf(files, tree, binding);
   const home = imported ? files.tree(imported.file) : null;
   if (!home) return null;
-  const found: Node[] = [];
-  const consider = (fn: Node): void => {
-    if (exportsAs(home, fn, imported!.name)) found.push(fn);
-  };
-  for (const statement of home.program.body as Node[]) {
-    const declaration = /^Export(Named|Default)Declaration$/.test(statement.type) && isNode(statement.declaration) ? statement.declaration : statement;
-    if (FUNCTIONS.has(declaration.type)) consider(declaration);
-    if (declaration.type === 'VariableDeclaration') {
-      for (const declarator of declaration.declarations as Node[]) if (declarator.init && FUNCTIONS.has((declarator.init as Node).type)) consider(declarator.init as Node);
-    }
-  }
+  const found = topFunctions(home).filter((fn) => exportsAs(home, fn, imported!.name));
   return found.length === 1 ? { tree: home, fn: found[0] } : null;
 }
+
+/** The functions declared at the top of a file. */
+function topFunctions({ program }: Tree): Node[] {
+  return (program.body as Node[]).flatMap((statement) => {
+    const declaration = /^Export(Named|Default)Declaration$/.test(statement.type) && isNode(statement.declaration) ? statement.declaration : statement;
+    const declared = declaration.type === 'VariableDeclaration' ? (declaration.declarations as Node[]).map(({ init }) => init) : [declaration];
+    return declared.filter((one): one is Node => isNode(one) && FUNCTIONS.has(one.type));
+  });
+}
+
+/** The components declared at the top of a file, with their names. */
+export const componentsOf = (tree: Tree): [Node, string][] =>
+  topFunctions(tree).flatMap((fn): [Node, string][] => {
+    const name = componentName(tree, fn);
+    return name && /^[A-Z]/.test(name) ? [[fn, name]] : [];
+  });
 
 /**
  * The file of the project an imported name comes from, and the name that file exports it under:

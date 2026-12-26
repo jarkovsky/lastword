@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,6 +80,32 @@ export async function until(check, what, ms = 15_000) {
     if (found) return found;
   }
   assert.fail(`timed out waiting for ${what}`);
+}
+
+/**
+ * Runs `work` as a program that is killed at its `nth` change to the disk: neither that one nor any after it is made.
+ * With `links` false the disk is one that cannot give a file a second name. Says whether it got that far.
+ */
+export function killedAt(nth, work, { links = true } = {}) {
+  const real = Object.fromEntries(['writeFileSync', 'renameSync', 'linkSync', 'unlinkSync', 'mkdirSync', 'rmdirSync', 'rmSync', 'copyFileSync'].map((name) => [name, fs[name]]));
+  let made = 0;
+  for (const [name, change] of Object.entries(real)) {
+    fs[name] = (...given) => {
+      if (name === 'linkSync' && !links) throw Object.assign(new Error('no links here'), { code: 'ENOTSUP' });
+      if (++made >= nth) throw new Error('killed');
+      return change(...given);
+    };
+  }
+  syncBuiltinESMExports();
+  try {
+    work();
+  } catch {
+    // Killed.
+  } finally {
+    Object.assign(fs, real);
+    syncBuiltinESMExports();
+  }
+  return made >= nth;
 }
 
 /** The script that stands in for Claude Code. It logs each run, and does what the plan it is given says. */

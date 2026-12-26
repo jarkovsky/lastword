@@ -1,4 +1,5 @@
-import { type Call, type Reading, type Swap, readings, swapped, swapsOf } from './record.js';
+import { type Call, callAt, swapsOf } from './record.js';
+import { type Reading, type Swap, readings, swapped } from './replace.js';
 
 /** One change of a file. */
 export interface Step {
@@ -278,9 +279,5 @@ export function asCall(file: string, { at, from, to }: Swap): Call {
   while (head < most && same(from[head], to[head])) head++;
   let tail = 0;
   while (tail < most - head && same(from.at(-1 - tail), to.at(-1 - tail))) tail++;
-  // As the agent sees the file, whose calls stand beside this one.
-  const plain = readings(file).filter(({ see }) => see(file) !== undefined).at(-1)!.see;
-  const [before, old_string, new_string] = [file.slice(0, at + head), from.slice(head, from.length - tail), to.slice(head, to.length - tail)].map((text) => plain(text) ?? text);
-  return { tool: WORDS, input: { at: before.length, old_string, new_string } };
+  return callAt(file, { at: at + head, from: from.slice(head, from.length - tail), to: to.slice(head, to.length - tail) }, WORDS);
 }
-

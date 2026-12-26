@@ -22,11 +22,11 @@ export function openProject(root: string, direct: boolean) {
   // The writes are counted from 1 by each hub: a number kept from the one before would name another write.
   for (const edit of edits.all()) delete edit.code;
   const ledger = new Ledger(edits, index, direct, devServers);
-  const texts = new Texts(edits, index, ledger, devServers);
-  const notes = new Notes(edits, ledger);
-  const trial = new Trial(edits, ledger);
-  const rounds = new Rounds(edits, ledger, notes, trial);
-  const work = new Work(edits, index, ledger, texts, notes, rounds, devServers);
+  const trial = new Trial(edits, ledger, devServers);
+  const texts = new Texts(edits, index, ledger, trial, devServers);
+  const notes = new Notes(edits, ledger, trial);
+  const rounds = new Rounds(edits, index, ledger, notes, trial);
+  const work = new Work(edits, index, ledger, trial, texts, notes, rounds, devServers);
 
   agents.on('change', () => edits.emit('change'));
   devServers.on('change', () => edits.emit('change'));

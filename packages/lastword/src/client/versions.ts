@@ -1,28 +1,42 @@
-import { type Edit, USUAL_VERSIONS, type Versions, notOffered, versionsToAsk } from '../shared/protocol.js';
+import { type Edit, USUAL_VERSIONS, type Version, type Versions, offered, versionsToAsk } from '../shared/protocol.js';
+import { plainBack } from '../shared/why.js';
 import { h } from './build.js';
 import { ORIGINAL_TITLE, type TabActions, askLine, originalKey, versionTab } from './choices.js';
-import { pictured } from './status.js';
+import { reachLine } from './reach.js';
 
 /** Whether the versions of a note are still being made. */
 const making = (edit: Edit): boolean => edit.status === 'working' || edit.status === 'sent';
 
 /**
- * The versions of a note on its card: a tab for the element as it was and for each version, those to come included,
- * and one line on what is on show. It keeps its size whichever that is, so that flipping moves nothing.
+ * What is on show: the number of its tab, how many other elements on the page it changes by its styles, once that is
+ * known, and whether another browser tab put it in the code.
  */
-export function versionsPart(edit: Edit & { versions: Versions }, on: number, actions: TabActions): HTMLElement {
+export interface OnShow {
+  on: number;
+  elements: number | undefined;
+  elsewhere: boolean;
+}
+
+/**
+ * The versions of a note on its card: a tab for the element as it was and for each version, those to come included,
+ * and under them what the agent says of the one on show, and what there is to know about it. It keeps its size
+ * whichever that is, so that flipping moves nothing.
+ */
+export function versionsPart(edit: Edit & { versions: Versions }, shown: OnShow, actions: TabActions): HTMLElement {
+  const { on } = shown;
   const { versions } = edit;
-  const ready = pictured(edit);
+  const ready = offered(edit);
   const tab = (number: number, state: string, busy: boolean): HTMLElement => {
     const version = number ? versions.list[number - 1] : undefined;
-    const live = !!number && versions.live === number;
-    const told = [`Version ${number}`, version && `: ${version.says}`, state ? ` (${state})` : live && ' (in the code now)'];
+    const told = [`Version ${number}`, version && `: ${version.says}`, state && ` (${state})`];
     const look = {
       on: on === number,
-      disabled: number ? version?.seen !== 'shown' : !ready.length,
+      // One that did not fit is tried again when it is pressed: the code may be another by then.
+      disabled: number ? !version || busy : !ready.length,
       busy,
-      dropped: !!version?.seen && version.seen !== 'shown',
-      live,
+      dropped: !!version?.notKept,
+      live: !!number && versions.live === number,
+      broken: !!version?.broken,
       title: number ? told.filter(Boolean).join('') : ORIGINAL_TITLE,
     };
     return versionTab(number, look, actions);
@@ -31,23 +45,37 @@ export function versionsPart(edit: Edit & { versions: Versions }, on: number, ac
   const last = making(edit) ? versions.count : versions.list.length;
   for (let number = 1; number <= last; number++) {
     const version = versions.list[number - 1];
-    const building = !version && number === versions.list.length + 1 && versions.turn === 'build';
-    const state = version ? (version.seen ? (notOffered(version) ?? '') : 'being pictured') : building ? 'being built' : 'to come';
-    tabs.push(tab(number, state, building || (!!version && !version.seen)));
+    const again = !!versions.again?.includes(number);
+    const next = !version && number === versions.list.length + 1;
+    const state = again ? 'being made again' : version ? stateOf(version) : next ? 'being made' : 'to come';
+    tabs.push(tab(number, state, again || next));
   }
   if (ready.length) tabs.push(h('span', { class: 'hint' }, h('kbd', null, '← →'), originalKey()));
-  const shown = on && ready.includes(on) ? versions.list[on - 1].says : null;
-  const line =
-    shown ??
-    (!ready.length
-      ? 'Each can be looked at once it is pictured.'
-      : making(edit)
-        ? 'As it was before the note.'
-        : versions.live
-          ? `As it was. Version ${versions.live} is in the code now.`
-          : 'As it is now. The code is as it was.');
-  return h('div', { class: 'versions' }, h('div', { class: 'tabs' }, ...tabs), h('div', { class: 'says', title: line }, line));
+  const version = ready.includes(on) ? versions.list[on - 1] : undefined;
+  const says = version ? `${version.says}.` : ready.length ? 'As it was before the note.' : 'Each can be looked at as soon as it is made.';
+  const fact = version ? factOf(version, versions, shown) : ready.length ? 'Your code is as it was. Showing a version puts it in.' : 'Showing a version puts it in your code.';
+  return h(
+    'div',
+    { class: 'versions' },
+    h('div', { class: 'tabs' }, ...tabs),
+    h('div', { class: 'tells' }, h('div', { class: 'says', title: says }, says), h('div', { class: `fact ${version?.broken ? 'error' : ''}`, title: fact }, fact)),
+  );
 }
+
+/** What there is to know about the version on show: one thing, the one that matters most. */
+function factOf(version: Version, { refused }: Versions, { elements, elsewhere }: OnShow): string {
+  if (version.broken) return `It does not run: ${version.broken}`;
+  const reach = reachLine(version, elements ?? 0);
+  if (reach) return reach;
+  // Nothing yet, rather than a line that another one replaces a moment later.
+  if (elements === undefined) return '';
+  if (elsewhere) return 'Another tab put it in your code. Flipping here changes both.';
+  // One that could not be taken out stays, whatever the person does here: the card says why.
+  return refused ? 'It is in your code now.' : 'It is in your code, and stays when you close this card. Leaving the page takes it out.';
+}
+
+/** What is wrong with a version, for the title of its tab. */
+const stateOf = ({ notKept, broken }: Version): string => (notKept ? `not offered: ${plainBack(notKept)}` : broken ? `does not run: ${broken}` : '');
 
 /** What a note asks for when the person asked for versions and said nothing else. */
 export const ANY_VERSIONS = 'Show me different versions of this.';
@@ -68,7 +96,7 @@ export function askVersions(initial: number | undefined, changed: () => void): {
       askLine({
         on,
         count,
-        title: 'The agent builds several versions, one after another, for you to compare here. Then it puts the code back as it was',
+        title: 'The agent makes several versions, for you to flip through on the page itself. Each is put in your code while you look at it, and taken out again',
         ask: () => set(!on),
         change: (to) => set(true, to),
       }),

@@ -67,6 +67,8 @@ export interface EditTarget {
   parent?: string;
   /** Stamps of the enclosing components and elements, nearest first. */
   callers: string[];
+  /** The edit was made on what a version of a note put on the page, and the code has no such element while that version is out. */
+  gone?: true;
   /** Tag name of the element, lowercase. */
   tag: string;
   /** Nearby text that helps a reader place the element, such as the closest heading. */
@@ -196,39 +198,63 @@ export interface MadeLog {
   partial?: boolean;
 }
 
-/** One version of a note's element that an agent built, for the person to compare with the others. */
+/**
+ * One change a version makes to the code: the text `from` in a file, replaced with `to`. `from` stands in the file
+ * exactly once. With no `from`, the file is new and holds `to`.
+ */
+export interface Change {
+  /** The file, from the project folder. */
+  file: string;
+  from: string;
+  to: string;
+}
+
+/** One version of a note's element, as an agent says it: one line that tells what it is, and what makes it from the code as it is. */
+export interface SaidVersion {
+  says: string;
+  changes: Change[];
+}
+
+/** One version of a note's element, for the person to compare with the others on the page itself. */
 export interface Version {
   /** What it is, in the agent's one line, such as "Cards in a 2×2 grid". */
   says: string;
-  /** Once the page has looked: its picture is kept, it looked just as the element did before the note, or no page took one. */
-  seen?: 'shown' | 'same' | 'unseen';
-  /** When the page looked. A picture with the same number from another round has another time. */
-  at?: number;
-  /** The hub has a complete record of its code (`hub/ledger.ts`), so it can put it in for the person to try. */
-  kept?: boolean;
-  /** Why it is not kept. */
+  /** Why it cannot be put in the code: a change of it does not fit the code as it is. */
   notKept?: Refusal;
+  /** The components it changes that are also used away from the element. */
+  reach?: Reach[];
+  /** It changes a style sheet. What its rules apply to besides the element, only the page can tell. */
+  styles?: boolean;
+  /** What the page or its dev server said when the version did not run. */
+  broken?: string;
 }
 
-/** A note's versions: built one at a time, pictured, taken out of the code again, and compared. */
+/** A component that is also used in other places, and in how many. */
+export interface Reach {
+  component: string;
+  places: number;
+}
+
+/**
+ * A note's versions. An agent says them and changes no file. The hub keeps the files of each, whole, and puts one
+ * at a time in the code as the person flips through them.
+ */
 export interface Versions {
   /** How many the person asked for, from 2 to 4. */
   count: number;
-  /** Those built so far, in order. Version 1 is the first. */
+  /** Those said so far, in order. Version 1 is the first. */
   list: Version[];
-  /** What the agent does now: build the next version, put the code back, or build the chosen one for good. */
-  turn?: 'build' | 'back' | 'use';
-  /** The number of the version the code holds while the page is to take its picture. */
-  waiting?: number;
-  /** The code may hold more than it did before the note, and is put back before anything else is done with it. */
-  dirty?: boolean;
-  /** No more are built, and why: the person stopped it, or a version could not be built or shown. */
+  /** What the agent that has the note does: say the versions, or put the code back when the hub could not. */
+  turn?: 'make' | 'back';
+  /** The versions that did not fit the code and are asked for once more. */
+  again?: number[];
+  /** No more are made, and why: the person stopped it, or the agent could not make them. */
   stopped?: string;
   /** The version the person chose. From then on the note is like any other. */
   chosen?: number;
-  /** The version whose code the hub put in for the person to try. While it is there, `dirty` is set as well. */
+  /** The version the code holds now. No other work is handed out meanwhile. */
   live?: number;
-  /** The tab that tries it: only that one ends the trial when it goes. */
+  /** The tab that showed it last: only that one takes it out when it goes. */
   liveIn?: string;
   /** Why the hub did not put a version in or take one out when it was to. */
   refused?: Refusal;
@@ -243,14 +269,11 @@ export const versionsToAsk = (count: number): number => Math.min(Math.max(Math.r
 /** Whether a note's versions are still being made or compared: none was chosen yet. */
 export const inRound = (edit: Edit): edit is Edit & { versions: Versions } => !!edit.versions && !edit.versions.chosen;
 
-/** The versions a note starts over with. What may still be in the code is put back first. */
-export const newRound = (versions: Versions): Versions => ({ count: versions.count, list: [], ...(versions.dirty ? { dirty: true } : {}) });
+/** The versions a note starts over with. One that is still in the code is put back first. */
+export const newRound = ({ count, live }: Versions): Versions => ({ count, list: [], ...(live ? { live } : {}) });
 
-/** Why a version is not offered to compare, in a few words; null for one that is. */
-export function notOffered(version: Version): string | null {
-  if (version.seen === 'shown') return null;
-  return version.seen === 'same' ? 'looked as before' : 'no picture';
-}
+/** The numbers of the versions that can be put in the code: those there are to compare. */
+export const offered = (edit: Pick<Edit, 'versions'>): number[] => (edit.versions?.list ?? []).flatMap((version, index) => (version.notKept ? [] : [index + 1]));
 
 export interface Edit {
   id: string;
@@ -467,16 +490,21 @@ export interface EditResult {
   id: string;
   status: 'applied' | 'failed';
   note?: string;
+  /** For a note that asks for versions: the versions, said and not built. */
+  versions?: SaidVersion[];
 }
 
 /** The header every caller of the hub names its token in. */
 export const TOKEN_HEADER = 'x-lastword-token';
 
-/** How an edit stands after an agent reported it. For a note's versions, `version` says how the last one was seen, or what comes next. */
+/** How an edit stands after an agent reported it. */
 export interface Reported {
   id: string;
   status: Edit['status'] | 'unknown';
-  version?: NonNullable<Version['seen']> | 'next' | 'ready';
+  /** How many of a note's versions the person can compare. */
+  versions?: number;
+  /** The versions that do not fit the code, and why. The agent may say them once more. */
+  missed?: { number: number; why: string }[];
 }
 
 /** What the page loader puts on `window.__lastWord`. */

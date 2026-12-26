@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSyn
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { Census } from '../dist/hub/census.js';
-import { planBack } from '../dist/hub/restore.js';
+import { planSwap } from '../dist/hub/restore.js';
 import { agentHub, folder, pause, recordTurn, until, workOf, writeFiles } from './support.js';
 
 /**
@@ -123,7 +123,7 @@ test('a file that changes while the census is taken is not known to it', async (
   // The agent's tools write a file whole whatever it held, so its calls would explain any "before": it is not kept.
   const turn = recordTurn(census, [write(saved, 'src/a.tsx', 'const a = "light";\n')]);
   assert.deepEqual(turn.incomplete, { code: 'changed-meanwhile', file: 'src/a.tsx' });
-  assert.deepEqual(planBack(turn), { ok: false, why: turn.incomplete });
+  assert.deepEqual(planSwap(turn), { ok: false, why: turn.incomplete });
 
   // A file that comes into a folder after the census listed it is not taken for one that was not there.
   const made = writeFiles(folder('census-made'), files);

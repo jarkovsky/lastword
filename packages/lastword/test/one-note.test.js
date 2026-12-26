@@ -210,17 +210,103 @@ describe('one note at a time', () => {
     assert.deepEqual(runs().slice(from).map((run) => workOf(run).edits[0].id), ['b', 'a', 'c']);
   });
 
-  test('versions that are taken back while one is built stop alone, and what waits is done', async () => {
-    plan({ mode: 'apply', hangAt: 1, versions: [{ says: 'Tall', changes: [inCss('display: block', 'display: flex')] }, { says: 'Wide', changes: [] }], notes: { 'Warmer lead': CHANGES['Warmer lead'] } });
+  test('versions that are taken back while they are made stop alone, and what waits is done', async () => {
+    const from = runs().length;
+    plan({ mode: 'apply', hangAt: 1, versions: [{ says: 'Tall', changes: [inCss('display: block', 'display: flex')] }], notes: { 'Warmer lead': CHANGES['Warmer lead'] } });
     await call('POST', '/api/edits', note('v', 'Try something', { versions: { count: 2 } }));
     await call('POST', '/api/edits', note('b', 'Warmer lead'));
     await call('POST', '/api/send', { ids: ['v', 'b'] });
-    await until(() => css().includes('flex'), 'the first version to be written');
+    await until(() => runs().length > from, 'the versions to be asked for');
     await call('POST', '/api/recall', { id: 'v' });
     await settled('b');
-    // The hub took out what was built of the version, and the note waits to be sent again.
     assert.deepEqual([(await editOf('v')).status, (await editOf('b')).status], ['pending', 'landed']);
+    assert.deepEqual(runs().slice(from).map((run) => workOf(run).edits.map((edit) => edit.id)), [['v'], ['b']]);
     assert.deepEqual([app(), css()], only(['Warmer lead']));
+  });
+
+  test('a version is not looked at while the agent is at work, also on a note that was taken back meanwhile', async () => {
+    plan({ mode: 'apply', versions: [{ says: 'Tall', changes: [inCss('display: block', 'display: flex')] }], notes: { 'Warmer lead': { ...CHANGES['Warmer lead'], hangAfter: true } } });
+    await call('POST', '/api/edits', note('v', 'Try something', { versions: { count: 2 } }));
+    await call('POST', '/api/send', { ids: ['v'] });
+    await settled('v');
+    await call('POST', '/api/edits', note('b', 'Warmer lead'));
+    await call('POST', '/api/send', { ids: ['b'] });
+    await until(() => app().includes('lead warm'), 'the agent to change the code');
+    const show = async (version = 1) => (await call('POST', '/api/versions/show', { id: 'v', version })).versions;
+    assert.deepEqual((await show()).refused, { code: 'agent-at-work' });
+    await call('POST', '/api/recall', { id: 'b' });
+    assert.deepEqual([(await editOf('b')).status, (await show()).refused], ['pending', { code: 'agent-at-work' }]);
+    assert.doesNotMatch(css(), /flex/);
+    await agent.stop();
+    assert.equal((await show()).live, 1);
+    assert.match(css(), /flex/);
+    await show(0);
+    assert.deepEqual([app(), css()], only(['Warmer lead']));
+  });
+
+  /** Two versions of the footer, which no other note touches. The second fits only once it is said again. */
+  const FOOTERS = [
+    { says: 'Tall', changes: [inCss('footer { margin: 0; }', 'footer { margin: 9px; }'), inApp('<footer>', '<footer className="tall">')] },
+    { says: 'Small', changes: [inApp('<footer>The end</footer>', '<footer><small>The end</small></footer>')] },
+  ];
+  const asked = { versions: [FOOTERS[0], { says: 'Small', changes: [inApp('<footer>Fin</footer>', '')] }], again: [FOOTERS[1]] };
+  const showing = (version) => call('POST', '/api/versions/show', { id: 'v', version });
+  /** Which note each change in a file's history was made for. */
+  const kept = () => readdirSync(join(root, '.lastword/files')).map((name) => JSON.parse(read(join('.lastword/files', name)))).flatMap(({ file, steps }) => steps.map((step) => `${step.note} ${file}`)).sort();
+
+  test('notes sent with one that asks for versions wait while a version is in the code, and come in turn once it is used', async () => {
+    const from = runs().length;
+    plan({ mode: 'apply', notes: { ...CHANGES, 'Try something': { ...asked, delay: 250 } } });
+    await call('POST', '/api/edits', note('v', 'Try something', { versions: { count: 2 } }));
+    for (const [id, words] of [['a', 'Larger title'], ['b', 'Warmer lead']]) await call('POST', '/api/edits', note(id, words));
+    await call('POST', '/api/send', { ids: ['v', 'a', 'b'] });
+    await until(async () => (await editOf('v')).versions.list.length, 'the first version to be said');
+    assert.equal((await showing(1)).versions.live, 1);
+    await until(async () => (await editOf('v')).status === 'landed', 'the versions to be done');
+    await showing(2);
+    await pause(700);
+    // The version that did not fit was asked for in the same turn, and neither of the others has begun.
+    assert.deepEqual(runs().slice(from).map((run) => workOf(run).edits[0].id), ['v', 'v']);
+    assert.deepEqual([(await editOf('a')).status, (await editOf('b')).status], ['sent', 'sent']);
+    assert.deepEqual([app(), css()], [with_(APP, ...FOOTERS[1].changes), CSS]);
+
+    await call('POST', '/api/versions/use', { id: 'v', version: 2 });
+    await allDone(['a', 'b']);
+    assert.deepEqual(runs().slice(from).map((run) => workOf(run).edits[0].id), ['v', 'v', 'a', 'b']);
+    const [withBoth, styles] = only(['Larger title', 'Warmer lead']);
+    assert.deepEqual([app(), css()], [with_(withBoth, ...FOOTERS[1].changes), styles]);
+    // The version is one of three changes now, and goes like the others.
+    for (const id of ['v', 'b', 'a']) {
+      assert.equal((await reject(id)).direct, true, id);
+      if (id === 'v') assert.deepEqual([app(), css()], [withBoth, styles]);
+    }
+    assert.deepEqual([app(), css()], [APP, CSS]);
+    assert.equal(runs().length, from + 4);
+  });
+
+  test('a version that is looked at between two runs is taken for nobody\'s change', async () => {
+    plan({ mode: 'apply', notes: { ...CHANGES, 'Try something': asked } });
+    await call('POST', '/api/edits', note('v', 'Try something', { versions: { count: 2 } }));
+    await call('POST', '/api/send', { ids: ['v'] });
+    await settled('v');
+    for (const [id, words] of [['a', 'Larger title'], ['b', 'Warmer lead'], ['c', 'Cards side by side']]) {
+      await showing(1);
+      await call('POST', '/api/edits', note(id, words));
+      await call('POST', '/api/send', { ids: [id] });
+      assert.equal((await editOf(id)).status, 'sent');
+      await showing(0);
+      await settled(id);
+    }
+    assert.deepEqual(kept(), ['a src/App.tsx', 'a src/styles.css', 'b src/App.tsx', 'b src/styles.css', 'c src/App.tsx', 'c src/styles.css']);
+    const from = runs().length;
+    await showing(1);
+    assert.equal((await reject('b')).direct, true);
+    assert.equal((await editOf('v')).versions.live, 1);
+    const left = only(['Larger title', 'Cards side by side']);
+    assert.deepEqual([app(), css()], left.map((text, index) => with_(text, FOOTERS[0].changes[1 - index])));
+    await showing(0);
+    assert.deepEqual([app(), css()], left);
+    assert.deepEqual([kept(), runs().length], [['a src/App.tsx', 'a src/styles.css', 'c src/App.tsx', 'c src/styles.css'], from]);
   });
 
   test('a hub that is killed in the middle of the second does not do the first again', async () => {
@@ -504,39 +590,51 @@ describe('one note of several is rejected', () => {
     assert.equal(existsSync(join(root, 'src/Badge.tsx')), false);
   });
 
-  test('a rejection that a version stood in the way of is done by Last Word once the version is out', async () => {
+  /** Has versions of a note made, puts the first in the code, and has the person save its file over it. */
+  const savedOver = async () => {
     await sent(['Larger title']);
     await settled('a');
     plan({ mode: 'apply', versions: [{ says: 'Tall', changes: [inCss('display: block', 'display: flex')] }, { says: 'Wide', changes: [inCss('display: block', 'display: grid')] }] });
     await call('POST', '/api/edits', note('v', 'Try something', { versions: { count: 2 } }));
     await call('POST', '/api/send', { ids: ['v'] });
-    await until(async () => (await editOf('v')).versions?.waiting === 1, 'the first version to be built');
+    await settled('v');
+    assert.equal((await call('POST', '/api/versions/show', { id: 'v', version: 1 })).versions.live, 1);
+    const shown = css();
+    writeFileSync(join(root, 'src/styles.css'), `${shown}.mine { top: 0; }\n`);
+    return shown;
+  };
+
+  test('a rejection that a version stood in the way of is done by Last Word once the version is out', async () => {
+    const shown = await savedOver();
     const from = runs().length;
     const back = await reject('a');
     assert.deepEqual([back.status, back.notWritten], ['sent', { code: 'changed-since', file: 'src/styles.css' }]);
-    await call('POST', '/api/versions/keep', { id: 'v' });
-    await call('POST', '/api/recall', { id: 'v' });
+    assert.deepEqual([(await editOf('v')).status, (await editOf('v')).versions.live], ['failed', 1]);
+    // The person takes back what they saved, and flips to the original.
+    writeFileSync(join(root, 'src/styles.css'), shown);
+    await call('POST', '/api/versions/show', { id: 'v', version: 0 });
     const done = await until(async () => ((await editOf('a')).status === 'landed' ? editOf('a') : null), 'the note to be put back');
     assert.deepEqual([done.direct, done.undo, done.notWritten], [true, true, undefined]);
-    assert.deepEqual(runs().slice(from).filter((run) => workOf(run).edits.some((edit) => edit.id === 'a')), []);
+    assert.equal(runs().length, from);
     await until(async () => !(await state()).agent.own.running, 'the agent to rest');
     assert.deepEqual([app(), css()], [APP, CSS]);
   });
 
-  test('a file that a version is being built in is left alone, and the page is told', async () => {
-    await sent(['Larger title']);
-    await settled('a');
-    plan({ mode: 'apply', hangAt: 1, versions: [{ says: 'Tall', changes: [inCss('display: block', 'display: flex')] }, { says: 'Wide', changes: [] }] });
-    await call('POST', '/api/edits', note('v', 'Try something', { versions: { count: 2 } }));
+  test('a file that the agent is putting a version back in is left alone, and the page is told', async () => {
+    await savedOver();
+    await call('POST', '/api/versions/show', { id: 'v', version: 0 });
+    plan({ mode: 'apply', holds: 700 });
     await call('POST', '/api/send', { ids: ['v'] });
-    await until(() => css().includes('flex'), 'the first version to be written');
+    await until(async () => (await activity()).at(-1) === 'step: Changing src/styles.css', 'the agent to begin on the file');
     const was = [app(), css()];
     const back = await reject('a');
     assert.deepEqual([back.status, back.notWritten], ['sent', { code: 'being-changed', file: 'src/styles.css' }]);
     assert.equal(agentWhy(back), 'The agent is putting this back. Last Word did not do it itself: the agent was changing src/styles.css at that moment.');
     assert.deepEqual([app(), css()], was);
-    await call('POST', '/api/recall', { id: 'a' });
-    await agent.stop();
+    // Last Word does it once the version is out. What the agent put back is no change of the note's, nor of anyone else's.
+    const done = await until(async () => ((await editOf('a')).status === 'landed' ? editOf('a') : null), 'the note to be put back');
+    assert.deepEqual([done.direct, (await editOf('v')).status], [true, 'landed']);
+    assert.deepEqual([app(), css()], [APP, `${CSS}.mine { top: 0; }\n`]);
   });
 
   test('what an earlier version of Last Word kept of a note is still put back', async () => {

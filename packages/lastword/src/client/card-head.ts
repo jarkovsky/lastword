@@ -115,11 +115,11 @@ export class CardHead {
 /** Where the changes stand, what matters most first; what has landed only when that is all there is. */
 function partsOf(changes: Tally): Says[] {
   const said = (says: Says[]): Says[] => says.filter((part) => part.count);
-  const { edits, bad, pending, sent, moving, checking, toPick, decide } = changes;
+  const { edits, bad, pending, sent, waitsFor, moving, checking, toPick, decide } = changes;
   const open = said([
     { count: bad, text: `${bad} could not be done` },
     { count: pending, text: `${pending} to send` },
-    { count: sent, text: `${sent} waiting` },
+    { count: sent, text: `${sent} waiting${waitsFor ? ` for version ${waitsFor}` : ''}` },
     { count: moving, text: `${moving} with the agent` },
     { count: checking, text: `${checking} being checked` },
     { count: toPick, text: `${toPick} to pick` },
@@ -146,10 +146,11 @@ function fewer(parts: Says[]): string[] {
   return parts.length > 1 ? [...counted, texts[0]] : [];
 }
 
-function toneOf({ edits, bad, moving, checking, sent, pending, toPick, decide }: Tally): string {
+function toneOf({ edits, bad, moving, checking, sent, waitsFor, pending, toPick, decide }: Tally): string {
   if (bad) return 'failed';
-  if (moving || checking || sent) return 'working';
-  if (pending || toPick || decide) return 'pending';
+  if (moving || checking || (sent && !waitsFor)) return 'working';
+  // What waits for a version in the code waits for the person.
+  if (pending || toPick || decide || waitsFor) return 'pending';
   return edits.length ? 'landed' : 'none';
 }
 

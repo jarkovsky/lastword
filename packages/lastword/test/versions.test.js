@@ -1,25 +1,47 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { agentHub, folder, openStream, pause, until, workOf, writeFiles } from './support.js';
+import { planSwap } from '../dist/hub/restore.js';
+import { verdict } from '../dist/mcp/messages.js';
+import { filesOf, saidSoFar } from '../dist/hub/said.js';
+import { agentHub, folder, linkPackage, openStream, pause, until, workOf, writeFiles } from './support.js';
 
-// Versions of a note, made by the agent the hub runs. Claude Code is never started here: a script stands in for it,
-// and the test takes the place of the page, which takes the picture of each version.
+// Versions of a note: an agent says them and changes no file, and the hub puts one at a time in the code. Claude Code
+// is never started here: a script stands in for it, and the test takes the place of the page.
 const ORIGINAL = 'export function App() {\n  return <section className="cards"><h2>Plans</h2></section>;\n}\n';
+const STYLES = '.cards { display: block; }\n';
 const VERSIONS = [
   { says: 'Cards in a 2×2 grid', changes: [{ file: 'src/App.tsx', from: 'className="cards"', to: 'className="cards grid"' }] },
-  { says: 'One row that scrolls', changes: [{ file: 'src/App.tsx', from: 'className="cards"', to: 'className="cards row"' }] },
-  { says: 'A heading that says more', changes: [{ file: 'src/App.tsx', from: '<h2>Plans</h2>', to: '<h2>Our plans</h2>' }] },
+  {
+    says: 'One row that scrolls',
+    changes: [
+      { file: 'src/App.tsx', from: 'className="cards"', to: 'className="cards row"' },
+      { file: 'src/styles.css', from: 'display: block;', to: 'display: flex; overflow-x: auto;' },
+    ],
+  },
+  {
+    says: 'A badge of its own',
+    changes: [
+      { file: 'src/App.tsx', from: '<h2>Plans</h2>', to: '<h2>Plans</h2><Badge />' },
+      { file: 'src/parts/Badge.tsx', from: '', to: 'export const Badge = () => <b>new</b>;\n' },
+    ],
+  },
 ];
+/** What the page is told of each. */
+const LISTED = [{ says: VERSIONS[0].says }, { says: VERSIONS[1].says, styles: true }, { says: VERSIONS[2].says }];
 
-const root = writeFiles(folder('versions'), { 'src/App.tsx': ORIGINAL });
-const agent = await agentHub(root);
+const root = writeFiles(folder('versions'), { 'src/App.tsx': ORIGINAL, 'src/styles.css': STYLES, '.env': 'KEY=1\n' });
+const agent = await agentHub(root, { direct: true });
 const { call, state, editOf, plan, runs, settled } = agent;
-/** What each run since `from` was asked to do with a note's versions. */
-const turnsSince = (from) => runs().slice(from).map((run) => workOf(run).edits[0].versions);
 const source = () => readFileSync(join(root, 'src/App.tsx'), 'utf8');
-const look = (mark) => ({ html: `<section>${mark}</section>`, width: 300, height: 120, mark });
+const styles = () => readFileSync(join(root, 'src/styles.css'), 'utf8');
+const badge = () => existsSync(join(root, 'src/parts/Badge.tsx'));
+const asOriginal = () => {
+  assert.equal(source(), ORIGINAL);
+  assert.equal(styles(), STYLES);
+  assert.equal(existsSync(join(root, 'src/parts')), false, 'the folder a version made is gone with it');
+};
 
 const note = (id, count) => ({
   id,
@@ -36,250 +58,464 @@ const note = (id, count) => ({
   updatedAt: 0,
 });
 
-/** Opens a page's stream of the state, as an open tab does. */
-const openTab = () => openStream(agent.hub);
+/** Opens a page's stream of the state, as an open tab does: `name` is the tab's, which a reload keeps. */
+const openTab = (name = 'tab-a', page = '/') => openStream(agent.hub, `tab=${name}&page=${encodeURIComponent(page)}`);
+let tab = await openTab();
 
-/** Does what the page does: once the code holds version `number`, which `shows` finds in the source, it looks at it. */
-async function shoot(id, number, seen, shows) {
-  await until(async () => (await editOf(id))?.versions?.waiting === number, `version ${number} to wait for its picture`);
-  assert.match(source(), shows, `the code holds version ${number} while it is pictured`);
-  assert.deepEqual(await call('PUT', `/api/edits/${id}/versions/${number}`, seen), { ok: true });
+/** Has versions of a note said, and waits until they are there to compare. */
+async function made(id, count = 3, versions = VERSIONS) {
+  plan({ versions });
+  await call('POST', '/api/edits', note(id, count));
+  await call('POST', '/api/send', {});
+  return settled(id);
 }
 
-/** Stands for an open page: while it is there, the hub waits for its pictures. */
-let tab = await openTab();
+const show = (id, version, name = 'tab-a', page = '/') => call('POST', '/api/versions/show', { id, version, tab: name, page });
+
+/** Puts the files back as they were and ends every note, between tests. */
+async function clear() {
+  for (const edit of (await state()).edits) {
+    await call('POST', '/api/versions/keep', { id: edit.id });
+    await call('POST', '/api/dismiss', { ids: [edit.id] });
+    await call('DELETE', `/api/edits/${edit.id}`);
+  }
+  writeFileSync(join(root, 'src/App.tsx'), ORIGINAL);
+  writeFileSync(join(root, 'src/styles.css'), STYLES);
+  rmSync(join(root, 'src/parts'), { recursive: true, force: true });
+}
+
+async function start() {
+  await agent.start();
+  tab = await openTab();
+}
 
 after(async () => {
   tab.abort();
   await agent.close();
 });
 
-test('versions are built, pictured and put back one at a time', async () => {
-  plan({ versions: VERSIONS });
+test('versions are said in one run that can change no file, and the code stays as it was', async () => {
   const from = runs().length;
-  await call('POST', '/api/edits', note('n1', 3));
-  await call('POST', '/api/send', {});
-  await shoot('n1', 1, { look: look('grid') }, /cards grid/);
-  // The second looked exactly as the element did before: it is not offered.
-  await shoot('n1', 2, { same: true }, /cards row/);
-  await shoot('n1', 3, { look: look('more') }, /Our plans/);
-  const ready = await settled('n1');
-
-  assert.equal(source(), ORIGINAL);
-  assert.deepEqual([ready.status, ready.confirmedBy], ['landed', 'agent']);
-  assert.deepEqual(
-    ready.versions.list.map((version) => [version.says, version.seen]),
-    [['Cards in a 2×2 grid', 'shown'], ['One row that scrolls', 'same'], ['A heading that says more', 'shown']],
-  );
-  assert.equal(ready.versions.dirty, undefined);
-  assert.match(ready.result, /^Versions to compare, each put back since: 1\. Cards in a 2×2 grid 2\. One row that scrolls \(looked as before\) 3\./);
-
-  // In turns: one version is built, then put back before the next, which is told what was built before.
-  assert.deepEqual(turnsSince(from), [
-    { count: 3, build: 1 },
-    { putBack: true },
-    { count: 3, build: 2, built: ['Cards in a 2×2 grid'] },
-    { putBack: true },
-    { count: 3, build: 3, built: ['Cards in a 2×2 grid', 'One row that scrolls'] },
-    { putBack: true },
-  ]);
-  const turns = runs().slice(from);
-  // Putting back is told what was replaced for the version in the code, and nothing of the note's request.
-  const back = workOf(turns[1]).edits[0];
-  assert.deepEqual(back.made, [{ file: 'src/App.tsx', replaced: 'className="cards"', with: 'className="cards grid"' }]);
-  assert.equal('note' in back, false);
-  assert.match(turns[1].prompt, /A note with "putBack" holds one of its versions in the code/);
-  assert.doesNotMatch(turns[1].prompt, /Build the one "build" numbers now/);
-  assert.match(turns[2].prompt, /Build the one "build" numbers now: carry out the note in one way that differs in approach/);
-  // What a version is, the card shows whole: a line of a few words, not a sentence.
-  assert.match(turns[2].prompt, /with a "note" of at most eight words that says what this version is/);
-  // Each turn goes on in the same conversation.
-  assert.ok(turns.slice(1).every((run) => run.args.includes('--resume')));
-  // The pictures are for the page: no agent reads them.
-  assert.ok(turns.every((run) => !run.prompt.includes('<section>grid</section>')));
-
-  assert.deepEqual((await call('GET', '/api/edits/n1/versions/1')).look, look('grid'));
-  assert.equal((await call('GET', '/api/edits/n1/versions/2')).look, null);
-  const lines = await agent.activity();
-  assert.ok(lines.includes('start: Building version 2 of 3.'));
-  assert.ok(lines.includes('start: Putting the code back as it was before the note.'));
-  // Versions leave nothing to turn down: the person keeps the original instead.
-  assert.ok((await call('POST', '/api/reject', { id: 'n1' })).error);
-});
-
-test('the version the person uses is built again for good', async () => {
-  // The one that looked as before is not offered.
-  assert.ok((await call('POST', '/api/versions/use', { id: 'n1', version: 2 })).error);
-  const from = runs().length;
-  const used = await call('POST', '/api/versions/use', { id: 'n1', version: 3 });
-  assert.deepEqual([used.status, used.versions.chosen, used.note], ['sent', 3, 'Use version 3: A heading that says more']);
-  const done = await settled('n1', (edit) => edit.status === 'landed' && edit.versions.chosen === 3);
-  assert.match(source(), /<h2>Our plans<\/h2>/);
-  assert.deepEqual([done.confirmedBy, done.result], ['agent', 'Built version 3 for good.']);
+  const edit = await made('n1');
+  assert.equal(runs().length, from + 1, 'one run for all of them');
   const [run] = runs().slice(from);
-  const asked = workOf(run).edits[0];
-  assert.deepEqual(asked.versions, { use: 3, built: ['Cards in a 2×2 grid', 'One row that scrolls', 'A heading that says more'] });
-  assert.equal(asked.earlier[0].person, 'Try other layouts for the plans');
-  assert.match(run.prompt, /A note with "use" was answered with versions the person compared on the page/);
-
-  // Turned down, it is put back like any note.
-  assert.equal((await call('POST', '/api/reject', { id: 'n1' })).undo, true);
-  await settled('n1', (edit) => edit.status === 'landed' && edit.undo);
-  assert.equal(source(), ORIGINAL);
-  await call('POST', '/api/dismiss', { ids: ['n1'] });
+  assert.equal(run.args[run.args.indexOf('--tools') + 1], 'Read,Grep,Glob');
+  assert.ok(run.args.includes('--include-partial-messages') && run.args.includes('--no-session-persistence'));
+  assert.equal(run.args[run.args.indexOf('--effort') + 1], 'low');
+  const work = workOf(run);
+  assert.deepEqual(work.edits[0].versions, { count: 3 });
+  assert.deepEqual(Object.keys(work.code), ['src/App.tsx', 'src/styles.css'], 'the element\'s file and the style sheet that names its class are handed over');
+  assert.match(run.prompt, /Change no file for it/);
+  asOriginal();
+  assert.equal(edit.status, 'landed');
+  assert.deepEqual(edit.versions, { count: 3, list: LISTED });
+  assert.equal(edit.result, 'Versions to compare: 1. Cards in a 2×2 grid 2. One row that scrolls 3. A badge of its own');
+  await clear();
 });
 
-test('keeping the original ends the note, and its pictures go with it', async () => {
-  plan({ versions: VERSIONS });
-  await call('POST', '/api/edits', note('n2', 2));
-  await call('POST', '/api/send', {});
-  await shoot('n2', 1, { look: look('grid') }, /cards grid/);
-  await shoot('n2', 2, { look: look('row') }, /cards row/);
-  await settled('n2');
-  assert.ok(readdirSync(join(root, '.lastword/looks')).includes('n2.2.json'));
-  await call('POST', '/api/dismiss', { ids: ['n2'] });
-  assert.equal(await editOf('n2'), undefined);
-  assert.ok(!readdirSync(join(root, '.lastword/looks')).some((name) => name.startsWith('n2.')));
-  assert.equal(source(), ORIGINAL);
+test('flipping puts one version in the code in place of another, and the original comes back byte for byte', async () => {
+  await made('n2');
+  assert.equal((await show('n2', 1)).versions.live, 1);
+  assert.match(source(), /cards grid/);
+  assert.equal(styles(), STYLES);
+
+  assert.equal((await show('n2', 2)).versions.live, 2);
+  assert.match(source(), /className="cards row"/);
+  assert.match(styles(), /overflow-x: auto/);
+
+  // A version with a file of its own, in a folder that was not there.
+  assert.equal((await show('n2', 3)).versions.live, 3);
+  assert.match(source(), /<Badge \/>/);
+  assert.equal(styles(), STYLES, 'the style sheet of the version before is as it was');
+  assert.equal(badge(), true);
+
+  const back = await show('n2', 0);
+  assert.equal(back.versions.live, undefined);
+  asOriginal();
+  assert.equal((await state()).activity.some((line) => /Put version/.test(line.text)), false, 'a flip is not a line of the activity');
+  await clear();
 });
 
-test('a version that cannot be built is put back, and the others are kept', async () => {
-  plan({ versions: VERSIONS, breakAt: 2 });
-  const from = runs().length;
+test('a version can be looked at while the others are still being said', async () => {
+  plan({ versions: VERSIONS, hangAt: 3 });
   await call('POST', '/api/edits', note('n3', 3));
   await call('POST', '/api/send', {});
-  await shoot('n3', 1, { look: look('grid') }, /cards grid/);
-  const done = await settled('n3');
-  assert.equal(source(), ORIGINAL);
-  // The second made a change before it failed: the next turn put that back, and no third was built.
-  assert.deepEqual(turnsSince(from), [{ count: 3, build: 1 }, { putBack: true }, { count: 3, build: 2, built: ['Cards in a 2×2 grid'] }, { putBack: true }]);
-  assert.deepEqual(workOf(runs().at(-1)).edits[0].made, [{ file: 'src/App.tsx', replaced: 'className="cards"', with: 'className="cards row"' }]);
-  assert.equal(done.status, 'landed');
-  assert.deepEqual(done.versions.list.map((version) => version.seen), ['shown']);
-  assert.match(done.versions.stopped, /^Version 2 could not be built\. It did not hold together\./);
-  await call('POST', '/api/dismiss', { ids: ['n3'] });
+  await until(async () => (await editOf('n3'))?.versions.list.length === 2, 'two versions to be said');
+  assert.equal((await editOf('n3')).status, 'working');
+  assert.equal((await show('n3', 2)).versions.live, 2);
+  assert.match(styles(), /overflow-x: auto/);
+
+  // Stopped, what was said stays to compare, and the one in the code stays in.
+  await call('POST', '/api/recall', { id: 'n3' });
+  const stopped = await settled('n3');
+  assert.deepEqual([stopped.status, stopped.versions.list.length, stopped.versions.live], ['landed', 2, 2]);
+  assert.deepEqual(await call('POST', '/api/versions/keep', { id: 'n3' }), { gone: true });
+  asOriginal();
+  await clear();
 });
 
-test('a version that cannot be put back fails the note, and holds up nothing else', async () => {
-  plan({ versions: VERSIONS, failBack: true });
+test('a version said while another is in the code is made from the code without it', async () => {
+  plan({ versions: [VERSIONS[2], VERSIONS[1], VERSIONS[0]], delay: 250 });
+  await call('POST', '/api/edits', note('n3b', 3));
+  await call('POST', '/api/send', {});
+  await until(async () => (await editOf('n3b'))?.versions.list.length === 1, 'the first version to be said');
+  // The one with a file and a folder of its own goes in while the others are still on their way.
+  assert.equal((await show('n3b', 1)).versions.live, 1);
+  assert.equal(badge(), true);
+  const done = await settled('n3b');
+  assert.deepEqual(done.versions.list, [LISTED[2], LISTED[1], LISTED[0]]);
+  assert.equal(done.versions.live, 1, 'it stays in while the agent ends');
+  assert.equal((await show('n3b', 2)).versions.live, 2);
+  assert.equal(source(), ORIGINAL.replace('className="cards"', 'className="cards row"'), 'made from the original, not from version 1');
+  assert.equal(badge(), false);
+  assert.equal((await show('n3b', 1)).versions.live, 1);
+  assert.equal(badge(), true, 'its folder is made again');
+  await show('n3b', 0);
+  asOriginal();
+  plan({});
+  await clear();
+});
+
+test('"Use this one" leaves the version in the code, with no agent, and a rejection puts the code back', async () => {
+  await made('n4');
   const from = runs().length;
-  await call('POST', '/api/edits', note('n8', 3));
-  await call('POST', '/api/send', {});
-  await shoot('n8', 1, { look: look('grid') }, /cards grid/);
-  const failed = await settled('n8');
-  assert.equal(failed.status, 'failed');
-  assert.equal(failed.result, 'The code may still hold one of the versions: it could not be put back. The file was changed since.');
-  assert.equal(failed.versions.dirty, true);
-  assert.match(source(), /cards grid/);
-  // It is not thrown away while the code may hold it.
-  await call('POST', '/api/dismiss', { ids: ['n8'] });
-  assert.ok(await editOf('n8'));
-  // Sent again, it is put back, and ends with what was pictured.
-  plan({ versions: VERSIONS });
-  await call('POST', '/api/send', { ids: ['n8'] });
-  const done = await settled('n8');
-  assert.equal(source(), ORIGINAL);
-  assert.deepEqual(turnsSince(from), [{ count: 3, build: 1 }, { putBack: true }, { putBack: true }]);
-  assert.equal(done.status, 'landed');
-  assert.equal(done.versions.stopped, 'No more were made after a version could not be put back.');
-  await call('POST', '/api/dismiss', { ids: ['n8'] });
-  assert.equal(await editOf('n8'), undefined);
+  await show('n4', 1);
+  const used = await call('POST', '/api/versions/use', { id: 'n4', version: 2 });
+  assert.deepEqual([used.status, used.direct, used.note, used.versions.chosen, used.versions.live], ['landed', true, 'Use version 2: One row that scrolls', 2, undefined]);
+  assert.equal(used.result, 'Version 2 is in the code: src/App.tsx, src/styles.css.');
+  assert.match(source(), /className="cards row"/);
+  assert.match(styles(), /overflow-x: auto/);
+
+  const rejected = await call('POST', '/api/reject', { id: 'n4' });
+  assert.equal(rejected.direct, true);
+  asOriginal();
+  assert.equal(runs().length, from, 'no agent was started for any of it');
+  await clear();
 });
 
-test('stopping the agent has the code put back, and nothing is offered', async () => {
-  plan({ versions: VERSIONS, hangAt: 1 });
+test('keeping the original ends the note with the code as it was', async () => {
+  await made('n5');
+  await show('n5', 3);
+  assert.deepEqual(await call('POST', '/api/versions/keep', { id: 'n5' }), { gone: true });
+  asOriginal();
+  assert.equal(await editOf('n5'), undefined);
+  assert.equal(existsSync(join(root, '.lastword/wrote/n5.json')), false);
+});
+
+test('a version whose change does not fit the code is not offered, and the others are', async () => {
+  const twice = { says: 'Says a text that is not there', changes: [{ file: 'src/App.tsx', from: 'className="plans"', to: 'className="x"' }] };
+  const secret = { says: 'Reads the keys', changes: [{ file: '.env', from: 'KEY=1', to: 'KEY=2' }] };
+  const edit = await made('n6', 3, [twice, VERSIONS[0], secret]);
+  assert.deepEqual(edit.versions.list.map((version) => version.notKept), [{ code: 'does-not-fit', file: 'src/App.tsx' }, undefined, { code: 'secret', file: '.env' }]);
+  assert.equal(edit.status, 'landed');
+  // Asked for all the same, it is tried again, and the version in the code stays.
+  assert.equal((await show('n6', 2)).versions.live, 2);
+  const refused = await show('n6', 1);
+  assert.deepEqual([refused.versions.live, refused.versions.refused], [2, { code: 'does-not-fit', file: 'src/App.tsx' }]);
+  assert.deepEqual(await show('n6', 4), { error: 'Only a version that is there to compare can be shown.' });
+  await clear();
+
+  const none = await made('n7', 2, [twice, secret]);
+  assert.deepEqual([none.status, none.result], ['failed', 'None of the versions fits the code as it is. The code is as it was.']);
+  asOriginal();
+  await clear();
+});
+
+test('versions that do not fit the code are asked for once more, with the reason, while the others can be looked at', async () => {
+  const misses = { says: 'One row that scrolls', changes: [{ file: 'src/App.tsx', from: 'className="plans"', to: 'className="row"' }] };
   const from = runs().length;
-  await call('POST', '/api/edits', note('n4', 2));
+  plan({ versions: [misses, VERSIONS[0], VERSIONS[2]], again: [VERSIONS[1]], delay: 150 });
+  await call('POST', '/api/edits', note('n20', 3));
   await call('POST', '/api/send', {});
-  await until(() => /cards grid/.test(source()) && runs().length > from, 'the first version to be in the code');
-  // Nothing else can be done with the note meanwhile: it is not thrown away, nor written over from the page.
-  await call('POST', '/api/dismiss', { ids: ['n4'] });
-  await call('DELETE', '/api/edits/n4');
-  assert.ok(await editOf('n4'));
-  plan({ versions: VERSIONS });
-  await call('POST', '/api/recall', { id: 'n4' });
-  const done = await settled('n4');
-  assert.equal(source(), ORIGINAL);
-  assert.deepEqual(turnsSince(from), [{ count: 2, build: 1 }, { putBack: true }]);
-  assert.deepEqual([done.status, done.result], ['failed', 'Stopped by you. The code is as it was.']);
-  const lines = await agent.activity();
-  assert.ok(lines.includes('stopped: Stopped.'));
-  // Sent again, the versions are made anew.
-  plan({ versions: VERSIONS });
-  await call('POST', '/api/send', { ids: ['n4'] });
-  await shoot('n4', 1, { look: look('grid') }, /cards grid/);
-  await shoot('n4', 2, { look: look('row') }, /cards row/);
-  assert.equal((await settled('n4')).versions.list.length, 2);
-  assert.equal(source(), ORIGINAL);
-  await call('POST', '/api/dismiss', { ids: ['n4'] });
+  await until(async () => (await editOf('n20')).versions.list.length === 2, 'the version that fits');
+  assert.equal((await show('n20', 2)).versions.live, 2);
+  await until(async () => (await editOf('n20')).versions.again, 'the first to be asked for again');
+  assert.deepEqual((await editOf('n20')).versions.again, [1]);
+
+  const edit = await settled('n20');
+  assert.deepEqual(edit.versions.list, [LISTED[1], LISTED[0], LISTED[2]]);
+  assert.deepEqual([edit.status, edit.versions.again, edit.versions.live], ['landed', undefined, 2]);
+  assert.equal(runs().length, from + 2);
+  const run = runs().at(-1);
+  const work = workOf(run);
+  assert.deepEqual(work.edits[0].versions, { count: 1, missed: [{ why: 'what it replaces in src/App.tsx does not stand there exactly once', ...misses }] });
+  assert.match(run.prompt, /Say each of these once more/);
+  assert.equal(work.code['src/App.tsx'], ORIGINAL, 'the code is handed over without the version that is in it');
+  assert.equal((await show('n20', 1)).versions.live, 1);
+  assert.match(source(), /cards row/);
+  await clear();
+
+  // Once is all: the same answer is not asked for a third time.
+  const same = await made('n21', 2, [misses, VERSIONS[0]]);
+  assert.deepEqual(same.versions.list.map((version) => version.notKept?.code), ['does-not-fit', undefined]);
+  assert.equal(runs().length, from + 4);
+  await clear();
+
+  // Stopped meanwhile, the others are there to compare.
+  plan({ versions: [misses, VERSIONS[0]], hangAgain: true });
+  await call('POST', '/api/edits', note('n22', 2));
+  await call('POST', '/api/send', {});
+  await until(async () => (await editOf('n22')).versions.again && runs().length === from + 6, 'the second run');
+  await call('POST', '/api/recall', { id: 'n22' });
+  const stopped = await settled('n22');
+  assert.deepEqual([stopped.status, stopped.versions.again, stopped.versions.list.map((version) => !version.notKept)], ['landed', undefined, [false, true]]);
+  await clear();
 });
 
-test('with no page open there are no pictures, and the person is told so', async () => {
-  tab.abort();
-  agent.hub.rounds.noPageMs = 500;
-  try {
-    plan({ versions: VERSIONS });
-    await call('POST', '/api/edits', note('n5', 3));
-    await call('POST', '/api/send', {});
-    const done = await settled('n5');
-    assert.equal(source(), ORIGINAL);
-    assert.equal(done.status, 'failed');
-    assert.equal(done.result, 'No page took a picture of version 1, so no more were made. Keep the page open while versions are made. The code is as it was.');
-    assert.deepEqual(done.versions.list.map((version) => version.seen), ['unseen']);
-    await call('POST', '/api/dismiss', { ids: ['n5'] });
-  } finally {
-    tab = await openTab();
-  }
+test('a version says what it reaches besides the element, and the page says when it does not run', async () => {
+  // The heading is only in the element. The badge is used in another file too, once the person has made one.
+  writeFiles(root, { 'src/parts/Badge.tsx': 'export const Badge = () => <b>new</b>;\n', 'src/Team.tsx': "import { Badge } from './parts/Badge';\nexport const Team = () => <p><Badge /></p>;\n" });
+  const bold = { says: 'A bold badge', changes: [{ file: 'src/parts/Badge.tsx', from: '<b>new</b>', to: '<b className="bold">new</b>' }] };
+  const edit = await made('n23', 2, [VERSIONS[0], bold]);
+  assert.deepEqual(edit.versions.list.map((version) => version.reach), [undefined, [{ component: 'Badge', places: 1 }]]);
+
+  const ran = (version, broken) => call('POST', '/api/versions/ran', { id: 'n23', version, broken });
+  await show('n23', 1);
+  await ran(1, 'x is not defined');
+  // Only the page that shows a version can tell.
+  await ran(2, 'x is not defined');
+  assert.deepEqual((await editOf('n23')).versions.list.map((version) => version.broken), ['x is not defined', undefined]);
+  await show('n23', 2);
+  assert.equal((await editOf('n23')).versions.list[0].broken, 'x is not defined', 'the mark stays when the person flips on');
+  await show('n23', 1);
+  await ran(1);
+  assert.equal((await editOf('n23')).versions.list[0].broken, undefined);
+  await show('n23', 0);
+  rmSync(join(root, 'src/Team.tsx'));
+  await clear();
 });
 
-test('a dev server that starts again has a version in the code put back first', async () => {
-  plan({ versions: VERSIONS, hangAt: 1 });
-  await call('POST', '/api/edits', note('n6', 2));
-  await call('POST', '/api/send', {});
-  await until(() => /cards grid/.test(source()), 'the first version to be in the code');
+test('a version follows a change the person made to its file since, when what it replaces still stands', async () => {
+  await made('n8', 2);
+  const edited = `// saved by the person meanwhile\n${ORIGINAL}`;
+  writeFileSync(join(root, 'src/App.tsx'), edited);
+  assert.equal((await show('n8', 1)).versions.live, 1);
+  assert.equal(source(), edited.replace('className="cards"', 'className="cards grid"'));
+  // The other one is made again too, once the first is out.
+  assert.equal((await show('n8', 2)).versions.live, 2);
+  assert.equal(source(), edited.replace('className="cards"', 'className="cards row"'));
+  await show('n8', 0);
+  assert.equal(source(), edited, 'what the person saved is kept');
+
+  // What it replaces is gone: it is not put in, and says why.
+  writeFileSync(join(root, 'src/App.tsx'), edited.replace('className="cards"', 'className="plans"'));
+  const refused = await show('n8', 1);
+  assert.deepEqual([refused.versions.live, refused.versions.refused, refused.versions.list[0].notKept], [undefined, { code: 'does-not-fit', file: 'src/App.tsx' }, { code: 'does-not-fit', file: 'src/App.tsx' }]);
+  await clear();
+});
+
+test('a file changed under the version in the code is left alone, and the note says which', async () => {
+  await made('n9', 2);
+  await show('n9', 2);
+  const saved = `${styles()}/* saved meanwhile */\n`;
+  writeFileSync(join(root, 'src/styles.css'), saved);
+  const app = source();
+  const stuck = await show('n9', 1);
+  assert.deepEqual([stuck.status, stuck.result, stuck.versions.live], ['failed', 'Version 2 is still in the code.', 2]);
+  assert.deepEqual(stuck.versions.refused, { code: 'changed-since', file: 'src/styles.css' });
+  assert.equal(source(), app, 'nothing was written');
+  assert.equal(styles(), saved);
+  // "Use this one" keeps the code as it is now.
+  const used = await call('POST', '/api/versions/use', { id: 'n9', version: 2 });
+  assert.deepEqual([used.status, used.result], ['landed', 'Last Word left the code as it is now, with version 2 in it.']);
+  assert.equal(styles(), saved);
+  await clear();
+});
+
+test('a hub that stops takes the version out on its way down, and one that was killed when it starts again', async () => {
+  await made('n10', 2);
+  await show('n10', 1);
   tab.abort();
   await agent.close();
-  // What the closing hub still had to write is written.
-  await pause(500);
-  plan({ versions: VERSIONS });
-  const from = runs().length;
-  await agent.start();
-  tab = await openTab();
-  await shoot('n6', 1, { look: look('grid') }, /cards grid/);
-  await shoot('n6', 2, { look: look('row') }, /cards row/);
-  const done = await settled('n6');
-  assert.equal(source(), ORIGINAL);
-  // The first thing done with the note after the start was putting back what the stopped run had built.
-  const turns = turnsSince(from);
-  assert.deepEqual(turns[0], { putBack: true });
-  const putBack = workOf(runs()[from]).edits[0];
-  assert.deepEqual(putBack.made, [{ file: 'src/App.tsx', replaced: 'className="cards"', with: 'className="cards grid"' }]);
-  // The run was cut off: the hub cannot be sure it heard of every change, and says so.
-  assert.equal(putBack.madeIsIncomplete, true);
-  assert.deepEqual(turns.slice(1), [{ count: 2, build: 1 }, { putBack: true }, { count: 2, build: 2, built: ['Cards in a 2×2 grid'] }, { putBack: true }]);
-  assert.equal(done.status, 'landed');
+  asOriginal();
+  await start();
+  assert.equal((await editOf('n10')).versions.live, undefined);
+
+  // Killed after a flip, before it had saved its state: that names no version, and the files hold the second.
+  await agent.editOf('n10');
+  const kept = ['.lastword/state.json', '.lastword/live.json', 'src/App.tsx', 'src/styles.css'];
+  const state0 = readFileSync(join(root, kept[0]), 'utf8');
+  await show('n10', 1);
+  await show('n10', 2);
+  const left = kept.map((file) => readFileSync(join(root, file), 'utf8'));
+  tab.abort();
+  await agent.close();
+  kept.forEach((file, index) => writeFileSync(join(root, file), index ? left[index] : state0));
+  await start();
+  asOriginal();
+  const edit = await editOf('n10');
+  assert.deepEqual([edit.status, edit.versions.live], ['landed', undefined]);
+  assert.equal(existsSync(join(root, '.lastword/live.json')), false);
+  assert.ok((await state()).activity.some((line) => line.text === 'Version 2 was still in the code when the dev server stopped. It was taken out.'));
+  await clear();
 });
 
-test('while a version is in the code, nothing else is handed out', async () => {
-  plan({ versions: VERSIONS });
-  await call('POST', '/api/edits', note('n7', 2));
-  await call('POST', '/api/send', {});
-  await until(async () => (await editOf('n7'))?.versions?.waiting === 1, 'the first version to wait for its picture');
-  // A retyped text sent now waits until the version is put back.
-  await call('POST', '/api/edits', { ...note('t1', 2), kind: 'text', versions: undefined, before: 'Plans', after: 'Plans' });
-  await call('POST', '/api/send', { ids: ['t1'] });
-  await pause(800);
-  assert.equal((await editOf('t1')).status, 'sent');
-  await call('PUT', '/api/edits/n7/versions/1', { look: look('grid') });
-  await shoot('n7', 2, { look: look('row') }, /cards row/);
-  await settled('n7');
-  await settled('t1', (edit) => edit.status !== 'sent' && edit.status !== 'working');
-  // "More like the first" is not a second round: the person uses one, or keeps the original.
+test('a page that leaves takes the version out, and one loaded again keeps it', async () => {
+  agent.hub.trial.goneMs = 300;
+  await made('n11', 2);
+  await show('n11', 1);
+  // Loaded again: the stream closes and opens within the grace.
+  tab.abort();
+  await pause(100);
+  tab = await openTab();
+  await pause(400);
+  assert.match(source(), /cards grid/);
+  tab.abort();
+  await until(() => source() === ORIGINAL, 'the version to come out once its page is gone');
+  tab = await openTab();
+  agent.hub.trial.goneMs = 8000;
+  await clear();
+});
+
+test('while a version is in the code nothing else is handed out, and a text in its file waits', async () => {
+  await made('n12', 2);
+  await show('n12', 1);
   const from = runs().length;
-  assert.ok((await call('POST', '/api/follow', { id: 'n7', note: 'More like the first, but tighter' })).error);
-  await pause(300);
-  assert.equal(runs().length, from);
-  assert.equal(source(), ORIGINAL);
-  await call('POST', '/api/versions/keep', { id: 'n7' });
-  assert.equal(await editOf('n7'), undefined);
+  await call('POST', '/api/edits', { ...note('m1', 0), versions: undefined, target: { callers: [], tag: 'page' }, note: 'Make the page calmer' });
+  await call('POST', '/api/send', { ids: ['m1'] });
+  await pause(900);
+  assert.equal(runs().length, from, 'the message waits');
+  await show('n12', 0);
+  await until(() => runs().length === from + 1, 'the message to go out once the version is out');
+  await agent.settled('n12');
+  await clear();
+});
+
+test("an agent of the person's own says the versions in its report, and changes no file", async () => {
+  plan({ mode: 'hang' });
+  await call('POST', '/api/edits', note('n13', 2));
+  await call('POST', '/api/agent/stop', {});
+  const bridge = (method, path, body) => call(method, `${path}?agent=mine`, body);
+  await bridge('POST', '/agent/waiting', { waiting: true });
+  await call('POST', '/api/send', {});
+  const work = await bridge('GET', '/agent/work');
+  assert.equal(work.edits[0].id, 'n13');
+  assert.equal(work.edits[0].versions.turn, 'make');
+  const reported = await bridge('POST', '/agent/results', { results: [{ id: 'n13', status: 'applied', versions: [VERSIONS[0], { says: 'Not a version' }, VERSIONS[1]] }] });
+  assert.deepEqual(reported, { results: [{ id: 'n13', status: 'landed', versions: 1 }] });
+  asOriginal();
+  assert.equal((await show('n13', 1)).versions.live, 1);
+  assert.match(source(), /cards grid/);
+  await clear();
+
+  // It hears which do not fit and why, and may say those once more. The page is shown none until then.
+  const misses = { says: 'One long column', changes: [{ file: 'src/App.tsx', from: 'className="plans"', to: 'className="column"' }] };
+  const says = async (id, versions) => (await bridge('POST', '/agent/results', { results: [{ id, status: 'applied', versions }] })).results[0];
+  const takes = async (id, versions) => {
+    await call('POST', '/api/edits', note(id, versions.length));
+    await call('POST', '/api/send', {});
+    await bridge('GET', '/agent/work');
+    return says(id, versions);
+  };
+  const told = await takes('n14', [VERSIONS[0], misses, VERSIONS[2]]);
+  assert.deepEqual(told, { id: 'n14', status: 'working', missed: [{ number: 2, why: 'what it replaces in src/App.tsx does not stand there exactly once' }] });
+  assert.match(verdict(told), /these do not fit the code: version 2 \(what it replaces in src\/App\.tsx does not stand there exactly once\)\. .* with only them in "versions"/);
+  assert.deepEqual((await editOf('n14')).versions.list, []);
+  assert.deepEqual(await says('n14', [VERSIONS[1]]), { id: 'n14', status: 'landed', versions: 3 });
+  assert.deepEqual((await editOf('n14')).versions.list.map((version) => version.says), [VERSIONS[0].says, VERSIONS[1].says, VERSIONS[2].says]);
+  await clear();
+
+  // One that goes on to other work without saying them again leaves the others to compare.
+  await takes('n15', [VERSIONS[0], misses]);
+  assert.deepEqual((await bridge('GET', '/agent/work')).edits, []);
+  assert.deepEqual((await editOf('n15')).versions.list.map((version) => version.notKept?.code), [undefined, 'does-not-fit']);
+  await clear();
+
+  // So does one that goes away.
+  await takes('n16', [misses, VERSIONS[0]]);
+  await bridge('POST', '/agent/bye', {});
+  assert.equal((await editOf('n16')).status, 'landed');
+  plan({ mode: 'apply' });
+  await clear();
+});
+
+/** Listens to the hub's writes as a dev server does, and gives what it hears, write by write. */
+async function devStream(query) {
+  const stop = new AbortController();
+  const response = await fetch(`http://127.0.0.1:${agent.hub.port}/dev/events?by=vite${query ?? ''}`, { headers: { 'x-lastword-token': agent.hub.token }, signal: stop.signal });
+  const told = [];
+  let hello;
+  void (async () => {
+    for await (const chunk of response.body.pipeThrough(new TextDecoderStream()))
+      for (const line of chunk.split('\n')) {
+        const said = line.startsWith('data: ') ? JSON.parse(line.slice(6)) : null;
+        if (said?.hello) hello = said.hello;
+        else if (said) told.push(said);
+      }
+  })().catch(() => undefined);
+  await until(() => hello, 'the hub to greet the dev server');
+  return { told, stop, hello };
+}
+const byFile = ({ files }) => [...files].sort((a, b) => a.file.localeCompare(b.file));
+
+test('a flip is one write to the dev server, with every file of both versions', async () => {
+  await made('n14', 3);
+  const { told, stop } = await devStream();
+  const first = await show('n14', 1);
+  const second = await show('n14', 2);
+  const third = await show('n14', 3);
+  await until(() => told.length === 3, 'three writes to be told');
+  assert.deepEqual(told.map(byFile), [
+    [{ file: 'src/App.tsx' }],
+    [{ file: 'src/App.tsx' }, { file: 'src/styles.css' }],
+    [{ file: 'src/App.tsx' }, { file: 'src/parts/Badge.tsx', event: 'add' }, { file: 'src/styles.css' }],
+  ]);
+  assert.deepEqual([first, second, third].map((edit) => edit.code), told.map((write) => write.number), 'the page is told which write shows it');
+  await show('n14', 0);
+  await until(() => told.length === 4, 'the write that takes it out');
+  assert.deepEqual(byFile(told[3]), [{ file: 'src/App.tsx' }, { file: 'src/parts/Badge.tsx', event: 'unlink' }]);
+  stop.abort();
+  await clear();
+});
+
+test('versions are read out of an answer while it is still being written', () => {
+  const answer = JSON.stringify({ versions: [VERSIONS[0], { says: 'With a brace } and a quote " in it', changes: [{ file: 'a.tsx', from: '{ x: "]" }', to: '' }] }, VERSIONS[2]], failed: '' });
+  const counts = Array.from({ length: answer.length + 1 }, (_, length) => saidSoFar(answer.slice(0, length)).length);
+  assert.deepEqual([...new Set(counts)], [0, 1, 2, 3], 'each version is there once its last brace is, and never before');
+  assert.equal(counts.indexOf(1), answer.indexOf('},{') + 1);
+  assert.deepEqual(saidSoFar(answer)[1], { says: 'With a brace } and a quote " in it', changes: [{ file: 'a.tsx', from: '{ x: "]" }', to: '' }] });
+  assert.deepEqual(saidSoFar('{"versions":[{"says":1,"changes":[]},{"says":"b","changes":[]}]}'), [], 'one that reads as no version ends the list');
+});
+
+test('a version is worked out only from changes that fit the code exactly, inside the project', () => {
+  const project = writeFiles(folder('said'), { 'src/a.tsx': 'one two one\n', 'src/b.css': '.a{}\n', '.env.local': 'S=1\n', 'node_modules/x/index.js': 'x\n', 'outside.txt': 'o\n' });
+  linkPackage(project, 'linked', 'src');
+  const why = (changes) => filesOf(project, changes).incomplete;
+  assert.deepEqual(filesOf(project, [{ file: 'src/a.tsx', from: 'two', to: '2' }, { file: 'src/a.tsx', from: 'one 2', to: '1 2' }]), {
+    files: [{ file: 'src/a.tsx', before: 'one two one\n', after: '1 2 one\n', calls: [{ tool: 'Edit', input: { at: 4, old_string: 'two', new_string: '2' } }, { tool: 'Edit', input: { at: 0, old_string: 'one 2', new_string: '1 2' } }] }],
+  });
+  assert.deepEqual(filesOf(project, [{ file: 'src/new/c.tsx', from: '', to: 'c\n' }]), {
+    files: [{ file: 'src/new/c.tsx', before: null, after: 'c\n', calls: [{ tool: 'Edit', input: { old_string: '', new_string: 'c\n' } }] }],
+    dirs: ['src/new'],
+  });
+  assert.equal(readFileSync(join(project, 'src/a.tsx'), 'utf8'), 'one two one\n', 'nothing is written');
+  assert.deepEqual(why([{ file: 'src/a.tsx', from: 'one', to: '1' }]), { code: 'does-not-fit', file: 'src/a.tsx' });
+  assert.deepEqual(why([{ file: 'src/a.tsx', from: 'three', to: '3' }]), { code: 'does-not-fit', file: 'src/a.tsx' });
+  assert.deepEqual(why([{ file: 'src/gone.tsx', from: 'x', to: 'y' }]), { code: 'does-not-fit', file: 'src/gone.tsx' });
+  assert.deepEqual(why([{ file: 'src/b.css', from: '', to: 'x' }]), { code: 'in-the-way', file: 'src/b.css' });
+  assert.deepEqual(why([{ file: 'src/a.tsx', from: 'two', to: 'two' }]), { code: 'no-changes' });
+  assert.deepEqual(why([]), { code: 'no-changes' });
+  assert.deepEqual(why([{ file: '.env.local', from: 'S=1', to: 'S=2' }]), { code: 'secret', file: '.env.local' });
+  assert.deepEqual(why([{ file: '../outside.txt', from: 'o', to: 'p' }]), { code: 'not-allowed', file: '../outside.txt' });
+  assert.deepEqual(why([{ file: 'node_modules/x/index.js', from: 'x', to: 'y' }]), { code: 'not-allowed', file: 'node_modules/x/index.js' });
+  assert.deepEqual(why([{ file: 'node_modules/linked/a.tsx', from: 'two', to: '2' }]), { code: 'not-allowed', file: 'node_modules/linked/a.tsx' });
+  assert.deepEqual(filesOf(project, [{ file: join(project, 'src/a.tsx'), from: 'two', to: '2' }]).files[0].file, 'src/a.tsx', 'a path from the root of the disk is taken from the project folder');
+});
+
+test('one version is swapped for another in one write', () => {
+  const one = { files: [{ file: 'a', before: 'A', after: 'A1' }, { file: 'b', before: 'B', after: 'B1' }] };
+  const two = { files: [{ file: 'a', before: 'A', after: 'A2' }, { file: 'new/c', before: null, after: 'C2' }], dirs: ['new'] };
+  assert.deepEqual(planSwap(one, two), {
+    changes: [{ file: 'a', from: 'A1', to: 'A2' }, { file: 'b', from: 'B1', to: 'B' }, { file: 'new/c', from: null, to: 'C2' }],
+    make: ['new'],
+    clear: [],
+  });
+  assert.deepEqual(planSwap(two, one), {
+    changes: [{ file: 'a', from: 'A2', to: 'A1' }, { file: 'new/c', from: 'C2', to: null }, { file: 'b', from: 'B', to: 'B1' }],
+    make: [],
+    clear: ['new'],
+  });
+  assert.deepEqual(planSwap(two), { changes: [{ file: 'a', from: 'A2', to: 'A' }, { file: 'new/c', from: 'C2', to: null }], make: [], clear: ['new'] });
+  // Made from different code, they do not follow one another.
+  assert.deepEqual(planSwap(one, { files: [{ file: 'a', before: 'other', after: 'A3' }] }), { ok: false, why: { code: 'changed-since', file: 'a' } });
 });

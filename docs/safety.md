@@ -16,7 +16,7 @@ Whatever it holds of your project is behind a secret token. The page sends the t
 
 Only what [What Last Word writes](what-it-writes.md) describes, only inside your project, and never into a file that may hold secrets. It never commits.
 
-**A version you try is in your files.** Someone who commits meanwhile commits that version. See [While you try a version](versions.md#while-you-try-a-version).
+**The version you look at is in your files**, and never more than one. What your code was is on disk before the version goes in, so it comes back also when the dev server is killed. Someone who commits meanwhile commits that version. See [While a version is on show](versions.md#while-a-version-is-on-show). The agent that makes versions gets no tool that writes a file or runs a command.
 
 ## What it starts
 
@@ -43,7 +43,8 @@ Everything is in `.lastword/` in your project. Only your user can read that fold
 | `settings.json` | The model and the effort you picked |
 | `hub.json`, `hub.log` | The server's port and token, and its log |
 | `files/` | Copies of the files that were changed since your oldest open note, as they were after each change |
-| `wrote/` | For a note: the pieces Claude Code replaced, and copies of the files it changed for each version |
+| `wrote/` | For a note: the pieces Claude Code replaced. For its versions: what the agent said each one changes |
+| `live.json` | While a version is in your code: copies of the files it changed, as they were and as they are |
 | `looks/` | How an element looked before a note: its HTML and styles, with the data that was in it |
 | `clips/` | Clips you recorded for a note |
 

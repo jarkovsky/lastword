@@ -21,16 +21,22 @@ const large = (file) => ({ files: [{ file, before: 'a'.repeat(3.5 * MB), after: 
 test('the files of the notes touched longest ago go first when there are too many', () => {
   const root = folder('ledger');
   const { edits, ledger } = openProject(root, true);
-  edits.put(note('trying', { updatedAt: 1, versions: { count: 2, list: [], live: 1, dirty: true, chosen: 1 } }));
+  edits.put(note('trying', { updatedAt: 1, versions: { count: 2, list: [{ says: 'One' }], live: 1 } }));
   edits.put(note('newer', { updatedAt: 3 }));
   edits.put(note('older', { updatedAt: 2 }));
   edits.put(note('newest', { updatedAt: 4 }));
   edits.put(note('working', { updatedAt: 0, status: 'working' }));
-  for (const id of ['trying', 'newer', 'older', 'newest', 'working']) ran(ledger, edits.get(id), large(`src/${id}.txt`));
+  edits.put(note('used', { updatedAt: 3, versions: { count: 2, list: [{ says: 'One' }], chosen: 1 } }));
+  // What was said of a version is kept, whatever its age.
+  const said = [{ file: 'src/trying.txt', from: 'a', to: 'b' }];
+  ledger.setVersion('trying', 1, said);
+  for (const id of ['newer', 'older', 'newest', 'working']) ran(ledger, edits.get(id), large(`src/${id}.txt`));
+  ledger.endVersions('used', 1, large('src/used.txt'));
 
-  const why = (id) => ledger.putBack(edits.get(id), 'a test').why.code;
+  assert.deepEqual(ledger.version('trying', 1), said);
+  const why = (id) => ledger.putBack(edits.get(id)).why.code;
   // The one that went says so. The others are only not found in the project.
-  assert.deepEqual(['newer', 'older', 'newest', 'working'].map(why), ['changed-since', 'let-go', 'changed-since', 'changed-since']);
+  assert.deepEqual(['newer', 'older', 'newest', 'working', 'used'].map(why), ['changed-since', 'let-go', 'changed-since', 'changed-since', 'changed-since']);
   const kept = join(root, '.lastword');
   const sizes = ['wrote', 'files'].flatMap((name) => readdirSync(join(kept, name)).map((file) => statSync(join(kept, name, file)).size));
   assert.ok(sizes.reduce((sum, size) => sum + size, 0) <= 32 * MB);
@@ -74,7 +80,7 @@ test('a note is put back only when all that was kept of its changes is still the
     for (const { name } of kept) rmSync(join(dir, name), { force: true });
     for (const { name, history } of left) writeFileSync(join(dir, name), JSON.stringify(history));
     const again = openProject(root, true);
-    const done = again.ledger.putBack(again.edits.get('n'), 'a test');
+    const done = again.ledger.putBack(again.edits.get('n'));
     return [done.why ?? done.files, readFileSync(join(root, 'a.css'), 'utf8'), readFileSync(join(root, 'b.css'), 'utf8')];
   };
   const gone = (file) => [{ code: 'record-gone', file }, 'three\n', 'two\n'];
@@ -97,10 +103,10 @@ test('a change that the agent has not told of yet is not put on record as somebo
   // The next run has written the file, and the hub has not read yet that it did. The change lies right beside the first.
   const files = [{ file: 'a.css', before: first, after: second, calls: call('p { top: 0; }', 'p { top: 2px; }') }];
   ledger.began([edits.get('b')], { settle: () => null, wrote: () => {}, end: () => ({ files }) });
-  assert.deepEqual(ledger.putBack(edits.get('a'), 'a test').why, { code: 'changed-since', file: 'a.css' });
+  assert.deepEqual(ledger.putBack(edits.get('a')).why, { code: 'changed-since', file: 'a.css' });
   ledger.ended([]);
   // Now it has. The two are told apart.
-  assert.equal(ledger.putBack(edits.get('a'), 'a test').ok, true);
+  assert.equal(ledger.putBack(edits.get('a')).ok, true);
   assert.equal(readFileSync(join(root, 'a.css'), 'utf8'), 'h1 { top: 0; }\np { top: 2px; }\n');
 });
 
@@ -126,7 +132,7 @@ test('a note is said to be in doubt when the agent wrote its file in the moment 
     ran(ledger, edits.get('a'), { files: [{ file: 'a.css', before, after: first, calls: [{ tool: 'Edit', input: { old_string: 'h1 { top: 0; }', new_string: 'h1 { top: 1px; }' } }] }] });
     const wrote = { files: [], incomplete: { code: 'changed-meanwhile', file } };
     ledger.began([edits.get('b')], { settle: () => null, wrote: () => {}, end: () => wrote });
-    assert.equal(ledger.putBack(edits.get('a'), 'a test').ok, true);
+    assert.equal(ledger.putBack(edits.get('a')).ok, true);
     Object.assign(edits.get('a'), { undo: true, direct: true });
     ledger.ended([]);
     const { status: stands, undo, direct, result } = edits.get('a');

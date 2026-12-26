@@ -467,49 +467,32 @@ test('what a cancelled wait had taken is handed to the next one', async () => {
   }
 });
 
-test('versions of a note are built one at a time, once each is pictured', async () => {
+test('versions of a note are said in the report, and no file is changed for them', async () => {
   await page('POST', '/api/edits', { ...edit('m10', 'Old words', ''), kind: 'note', note: 'Try other layouts', versions: { count: 2 } });
   await page('POST', '/api/send', { ids: ['m10'] });
-  const take = async () => {
-    const message = await waitForEdits(5);
-    return { message, note: JSON.parse(message.match(/\{[\s\S]*\}/)[0]).edits.find((item) => item.id === 'm10') };
-  };
-  const versionsOf = async () => (await hubState()).edits.find((item) => item.id === 'm10').versions;
-
-  let got = await take();
-  assert.equal(got.note.note, 'Try other layouts');
-  assert.deepEqual(got.note.versions, { count: 2, build: 1 });
-  assert.match(got.message, /Build the one "build" numbers now/);
-  assert.match(got.message, /report_edits answers once the page has taken its picture/);
+  const message = await waitForEdits(5);
+  const note = JSON.parse(message.match(/\{[\s\S]*\}/)[0]).edits.find((item) => item.id === 'm10');
+  assert.equal(note.note, 'Try other layouts');
+  assert.deepEqual(note.versions, { count: 2 });
+  assert.match(message, /Change no file for it: Last Word puts each version in the code itself/);
+  assert.match(message, /Report the note applied, with the versions in "versions" of its result/);
   // What the agent is told to do comes before the data.
-  assert.ok(got.message.indexOf('Build the one') < got.message.indexOf('"build": 1'));
-  const reported = reportEdits([{ id: 'm10', status: 'applied', note: 'A grid of two' }]);
-  await soon(async () => (await versionsOf()).waiting === 1, 100, 40);
-  await page('PUT', '/api/edits/m10/versions/1', { look: { html: '<div>grid</div>', width: 20, height: 10, mark: 'grid' } });
-  assert.match(await reported, /m10: the page has taken the picture of this version\. Its next step, putting it back, is waiting for you\./);
+  assert.ok(message.indexOf('Change no file for it') < message.indexOf('"count": 2'));
+  const tool = (await client.listTools()).tools.find((one) => one.name === 'report_edits');
+  assert.deepEqual(tool.inputSchema.properties.results.items.properties.versions.items.required, ['says', 'changes']);
 
-  got = await take();
-  assert.deepEqual(got.note.versions, { putBack: true });
-  assert.equal('note' in got.note, false);
-  // The hub did not see what this agent changed: it goes by what it did itself.
-  assert.equal(got.note.madeIsIncomplete, true);
-  assert.match(got.message, /A note with "putBack" holds one of its versions in the code: put the code back exactly as it was before the note/);
-  assert.doesNotMatch(got.message, /Build the one "build"/);
-  assert.match(await reportEdits([{ id: 'm10', status: 'applied' }]), /m10: recorded\. Its next step is waiting for you\./);
-
-  got = await take();
-  assert.deepEqual(got.note.versions, { count: 2, build: 2, built: ['A grid of two'] });
-  // No page is open to take this one: the hub says so after a moment, and no more are built.
-  assert.match(await reportEdits([{ id: 'm10', status: 'applied', note: 'One long column' }]), /m10: no page took a picture of this version/);
-  got = await take();
-  assert.deepEqual(got.note.versions, { putBack: true });
-  assert.match(await reportEdits([{ id: 'm10', status: 'applied' }]), /m10: the code is as it was, and the versions are ready for the person to compare\./);
-
+  // The versions reach the hub as they were said. This hub writes no source file, so it can show none of them.
+  const versions = [
+    { says: 'A grid of two', changes: [{ file: 'src/App.tsx', from: '<h1>', to: '<h1 className="grid">' }] },
+    { says: 'One long column', changes: [{ file: 'src/App.tsx', from: '<h1>', to: '<h1 className="column">' }] },
+  ];
+  assert.match(await reportEdits([{ id: 'm10', status: 'applied', versions }]), /m10: none of the versions can be put in the code as it is/);
   const kept = (await hubState()).edits.find((item) => item.id === 'm10');
-  assert.equal(kept.status, 'landed');
-  assert.deepEqual(kept.versions.list.map((version) => [version.says, version.seen]), [['A grid of two', 'shown'], ['One long column', 'unseen']]);
-  assert.equal(kept.versions.dirty, undefined);
+  assert.equal(kept.status, 'failed');
+  assert.equal(kept.result, 'Last Word is set to write no code itself, so it cannot show versions. The code is as it was.');
+  assert.deepEqual(kept.versions.list.map((version) => [version.says, version.notKept.code]), [['A grid of two', 'writes-nothing'], ['One long column', 'writes-nothing']]);
   assert.match(await waitForEdits(0), /Nothing is waiting/);
+  await page('POST', '/api/dismiss', { ids: ['m10'] });
 });
 
 test('the bridge answers a ping, and says what it does not do', async () => {

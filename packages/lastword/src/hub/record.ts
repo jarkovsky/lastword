@@ -2,6 +2,7 @@ import type { BackReason, Refusal } from '../shared/why.js';
 import type { Census } from './census.js';
 import { bytesAt } from './files.js';
 import { fromRoot, placeIn, plainPath, safeName } from './paths.js';
+import { type Reading, type Swap, readings, swapped } from './replace.js';
 import { secretLike } from './secrets.js';
 
 /** One file as one run of the agent left it, whole: what it held before and after. `null` is no file. */
@@ -177,46 +178,15 @@ function whatMade(before: string | null, after: string | null, calls: Call[]): C
   return null;
 }
 
-/** One way to read a file. */
-export interface Reading {
-  /** What the agent sees when the file holds this text. Undefined when the file cannot be read this way. */
-  see(text: string | null): string | null | undefined;
-  /** What the file holds when the agent sees this. */
-  write(seen: string | null): string | null;
-  /** The line ends are Windows ones, which the agent does not see. */
-  lf: boolean;
+/**
+ * A replacement whose place in a file is known, as a call: as the agent sees the file, whose own calls stand beside it.
+ * `tool` is what Last Word calls its own.
+ */
+export function callAt(text: string, { at, from, to }: Swap, tool = 'Edit'): Call {
+  const { see } = readings(text).filter((reading) => reading.see(text) !== undefined).at(-1)!;
+  const [before, old_string, new_string] = [text.slice(0, at), from, to].map((piece) => see(piece) ?? piece);
+  return { tool, input: { at: before.length, old_string, new_string } };
 }
-
-/** The ways Claude Code may have read a file: it hides a byte-order mark and Windows line ends from the agent, and writes them back. */
-export function readings(text: string | null): Reading[] {
-  const found: Reading[] = [{ see: (one) => one, write: (seen) => seen, lf: false }];
-  if (text === null) return found;
-  const bom = text.startsWith('\ufeff') ? '\ufeff' : '';
-  const bare = (one: string | null): string | null | undefined => (one === null ? null : one.startsWith(bom) ? one.slice(bom.length) : undefined);
-  if (bom) found.push({ see: bare, write: (seen) => (seen === null ? null : bom + seen), lf: false });
-  if (!text.includes('\r\n')) return found;
-  found.push({
-    see: (one) => {
-      const seen = bare(one);
-      // Every line end is a Windows one, as the agent's tool writes them back.
-      return !seen ? seen : /(^|[^\r])\n/.test(seen) ? undefined : seen.replaceAll('\r\n', '\n');
-    },
-    write: (seen) => (seen === null ? null : bom + seen.replaceAll('\n', '\r\n')),
-    lf: true,
-  });
-  return found;
-}
-
-/** A place in a text, what stood there, and what was put there. */
-export interface Swap {
-  at: number;
-  from: string;
-  to: string;
-  /** The file was written whole: what was changed in it is not said. */
-  whole?: boolean;
-}
-
-export const swapped = (text: string, { at, from, to }: Swap): string => text.slice(0, at) + to + text.slice(at + from.length);
 
 /**
  * What the calls replaced in a file, one place after another as the agent saw the file, when that makes the one text

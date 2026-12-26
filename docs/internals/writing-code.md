@@ -1,17 +1,17 @@
 # Writing source files
 
-Read this before you change `src/core`, or `direct.ts`, `texts.ts`, `restore.ts`, `record.ts`, `census.ts`, `ledger.ts`, `histories.ts`, `apart.ts`, `needed.ts`, `names.ts` or `carry.ts` in `src/hub`. Paths are in `packages/lastword`. What a user is promised is in [What Last Word writes](../what-it-writes.md).
+Read this before you change `src/core`, or `direct.ts`, `texts.ts`, `restore.ts`, `record.ts`, `census.ts`, `ledger.ts`, `histories.ts`, `apart.ts`, `needed.ts`, `names.ts`, `replace.ts` or `carry.ts` in `src/hub`. Paths are in `packages/lastword`. What a user is promised is in [What Last Word writes](../what-it-writes.md).
 
 ## Write two things, and only when certain
 
 Nothing the dev server runs writes a source file, but for:
 
 - **the words of a retyped text.** `placeFor` in `src/hub/direct.ts` decides whether the place is certain; `rewriteText` in `src/core/write.ts` makes the change;
-- **code that the hub's own agent wrote for a note**, taken out again, by `Ledger.putBack` in `src/hub/ledger.ts`. A version of a note is also put in again, exactly as it was.
+- **code that an agent wrote for a note.** What the hub's own agent changed is taken out again when the person rejects the note, by `Ledger.putBack` in `src/hub/ledger.ts`. The version of an element that the person looks at is put in and taken out, by `Trial` in `src/hub/trial.ts`.
 
 Each says no when it is not sure. The change then goes to the agent, which can read around the place.
 
-To widen either, add a test for the new case and one for its nearest refusal: in `test/write.test.js` or `test/direct.test.js` for words, in `test/apart.test.js`, `test/one-note.test.js`, `test/restore.test.js` or `test/trial.test.js` for code. In the same commit, change [What Last Word writes](../what-it-writes.md) and [Safety](../safety.md).
+To widen either, add a test for the new case and one for its nearest refusal: in `test/write.test.js` or `test/direct.test.js` for words, in `test/apart.test.js`, `test/one-note.test.js`, `test/restore.test.js`, `test/versions.test.js` or `test/one-version.test.js` for code. In the same commit, change [What Last Word writes](../what-it-writes.md) and [Safety](../safety.md).
 
 (`lastword setup` writes your app's config, once, when you run it.)
 
@@ -32,7 +32,7 @@ Output folders (`dist`, `build`, `out`, `coverage`, `public`) are left out only 
 - A traced place and a prop are written only from stamps no older than the files they name, and only when every element of the file stays where it was. An edit keeps its stamps to be put back with.
 - The changed file must parse, have the same structure as before, and read as typed at that place.
 - The file is read once more just before it is replaced, and must be as it was. The new text goes into a file beside it, which is renamed over it (`replaceFile` in `src/hub/files.ts`).
-- Nothing is written into a file that holds a version of a note. The version could not be taken out again.
+- A file that holds a version of a note is written without the version, which [steps aside](notes-and-versions.md#the-version-on-show-is-the-code) meanwhile. What was found with the version in the code has to be the same text without it.
 
 ## Let the page prove what was written
 
@@ -63,7 +63,9 @@ The record is marked `incomplete`, and never written from, when:
 
 Never repair such a record. The agent puts the code back instead.
 
-`.lastword/wrote` holds one file for each note, with what is known of its runs. `.lastword/files` holds one for each file, with its history. Together they take at most 32 MB. The oldest notes are let go first, but not one that an agent has in hand or whose version is in the code.
+`.lastword/wrote` holds one file for each note, with what is known of its runs and what an agent said of its versions. `.lastword/files` holds one for each file, with its history. Together they take at most 32 MB. The oldest notes are let go first, but not one that an agent has in hand. What a version in the code replaced is kept apart from them, in `.lastword/live.json`.
+
+**A version on show is in no history.** The histories say what the code is without it, so that flipping leaves no trace in them. It is out of the files whenever they are compared with a history ([it steps aside](notes-and-versions.md#the-version-on-show-is-the-code)). A run that puts back a version which the hub could not take out is in none either. The version that the person uses becomes a change of its note (`Ledger.endVersions`), with its replacements as the calls (`filesOf` in `src/hub/said.ts`). From then on it is rejected like any other.
 
 ## Take out one note's changes, and leave all others
 
@@ -83,7 +85,7 @@ A change can need a note without touching its lines: it uses a class, an import 
 
 - `src/hub/names.ts` lists what a file brings and what it uses, each named by how it is used: `class:badge`, `import:Star`, `read:title`. A new kind of use needs a line in both lists, and one in [What Last Word writes](../what-it-writes.md#what-another-change-may-use).
 - What counts is a change that stays and uses such a name more often than the file did before the note. A colour, an address, a comment and the words on the page are no names.
-- **The files are read as they are on disk now**, and not as their histories last had them: the person may have saved one, and the agent may be at work in one. A file without a history counts when it was touched since the note was made (`ProjectIndex.touchedSince`). It is only looked for when a name goes with the note, so most rejections cost no look at the project.
+- **The files are read as they are on disk now**, and not as their histories last had them: the person may have saved one, and the agent may be at work in one. A file without a history counts when it was touched since the note was made (`ProjectIndex.touchedSince`). One that only a version was in and out of holds what it did, and does not count (`Ledger.lend`). It is only looked for when a name goes with the note, so most rejections cost no look at the project.
 - It says no too often rather than too seldom.
 
 One such file is enough, and nothing is written for the note at all. After a rejection the histories hold the files without that note, so the others can still be rejected, in any order. A note that is resolved keeps its changes in the histories while an older note is open. A folder that was made for the note and is still in use is left to the notes with files in it, and goes with the last of them (`Ledger.leaveTo`).
@@ -98,7 +100,7 @@ When you change `without`, try it on many made-up files as well: make a file, le
 
 - Before the first write, every file must be byte for byte as the record says, inside the project through no link, outside `node_modules`, `.git` and `.lastword`, and no file that may hold secrets.
 - Each file goes to one beside it and is renamed over it, after one more check. If one fails, those already written go back. Every file is read back.
-- What is about to be written is noted first, in `.lastword/writing.json`. A hub that was killed undoes the write when it starts again (`recover`), and touches only files that still hold what it wrote. If one was changed since, nothing more is put back until the person deletes that file.
+- What is about to be written is noted first, in `.lastword/writing.json`. A hub that was killed undoes the write when it starts again (`recover`), and touches only files that still hold what it wrote. If one was changed since, nothing more is put back until the person deletes that file. A write that is done renames that note to `written.json` until nothing of it is left beside the files.
 
 ## Never copy or write a file that may hold secrets
 
@@ -108,10 +110,12 @@ When you change `without`, try it on many made-up files as well: make a file, le
 
 The hub keeps two records of its own agent's work on a note. Neither is ever told to a page.
 
-- **The histories of the files**, for the hub itself. `Notes.reject` in `src/hub/notes.ts` takes the note's changes out at once. The note is then marked `direct`, its thread gets a turn `by: 'lastword'`, and no agent is called. When the hub could not, it tries once more when the agent would take the note: what stood in the way, such as a version in the code, may be gone.
+- **The histories of the files**, for the hub itself. `Notes.reject` in `src/hub/notes.ts` takes the note's changes out at once. The note is then marked `direct`, its thread gets a turn `by: 'lastword'`, and no agent is called. A file that someone has put back already, as with `git checkout`, is left as it is (`Histories.without`). When the hub could not do it, it tries once more when the agent would take the note: what stood in the way, such as a version that could not be taken out, may be gone.
 - **Replacements** (`Made`), for an agent. They are read from the tool calls (`src/hub/claude.ts`), in order, including those of runs that were stopped or that put things back. Undone last first, they lead back to the original code. A list with a gap says so (`MadeLog.partial`), and the agent is told.
 
-A note that an agent of the person's own took (`Work.take`) or reported on is always put back by an agent, whatever is kept. With `direct` off, the hub puts nothing back.
+The code goes first, then the state that says the note is put back, and last the record of the note (`Ledger.tookOut`). A hub that is killed before the state is saved leaves a note that can be rejected again. One that is killed after it drops the record when it starts.
+
+A note that an agent of the person's own took (`Work.take`) or reported on is always put back by an agent, whatever is kept. One that such an agent only said versions for is not: it changed no file, and the hub knows what the version changed that was used. With `direct` off, the hub puts nothing back.
 
 ## Give each refusal a code
 
@@ -123,7 +127,7 @@ The reason is kept on the edit as `notWritten`. Never show the dev server's own 
 
 When code around a note's element changes, the note must follow it or say it is lost. There are three ways to follow, tried in this order. None of them guesses.
 
-1. **The hub carries the place across the change** (`carryPlaces` in `src/hub/carry.ts`). It needs the whole file before and after, so it works for what its own agent was seen to write and for what Last Word wrote itself.
+1. **The hub carries the place across the change** (`carryPlaces` in `src/hub/carry.ts`). It needs the whole file before and after, so it works for what its own agent was seen to write and for what Last Word wrote itself. Retyped texts are carried in the same way, with the place of their words.
 2. **The page counts elements of the same tag in the file** (`EditTarget.among`, read by `Finder.placed` in `src/client/finder.ts`). There must be as many as before, and every other one must read as it did.
 3. **The page counts elements written at the same place** (`Look.index`), such as the cards of a list. There must be as many as when the picture was taken.
 
