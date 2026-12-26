@@ -1,8 +1,6 @@
 /**
- * The length of a recorded film, written into it. A browser records WebM as it goes and never goes back to say
- * how long it was, so a player shows no length and cannot seek in it well. The length belongs in the segment's
- * information, as one more element at its end. A film laid out in any other way than the browser lays it out is
- * left as it is: it still plays.
+ * Writes the length of a recorded film into it: a browser never goes back to say it, so a player could not seek. A film laid
+ * out in another way than browsers do is left as it is.
  */
 
 const EBML = 0x1a45dfa3;

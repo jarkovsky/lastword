@@ -1,4 +1,4 @@
-import { icon } from './styles.js';
+import { icon } from './icons.js';
 
 /** The pieces the editor's own interface is built from: elements, its kinds of buttons, and its text boxes. */
 
@@ -35,22 +35,6 @@ export const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 export const MOD = isMac ? '⌘' : 'Ctrl ';
 export const ALT = isMac ? '⌥' : 'Alt+';
 
-/** A toolbar button. It never takes focus, so the caret stays where the person is typing. */
-export function tool(label: string, content: Child[], action: () => void, extra = ''): HTMLButtonElement {
-  return h(
-    'button',
-    {
-      class: `tool ${extra}`,
-      type: 'button',
-      title: label,
-      'aria-label': label,
-      onmousedown: keepCaret,
-      onclick: () => action(),
-    },
-    ...content,
-  );
-}
-
 export function button(label: string, action: () => void, extra = '', content: Child[] = []): HTMLButtonElement {
   return h('button', { class: `btn ${extra}`, type: 'button', onclick: () => action() }, ...content, label);
 }
@@ -70,9 +54,9 @@ export function line(name: string, label: string, action: () => void, hint: Chil
 }
 
 /** A number with a button on each side of it. */
-export function counter(count: number, change: (to: number) => void, keep = false): HTMLElement {
+export function counter(count: number, change: (to: number) => void): HTMLElement {
   const press = (label: string, sign: string, to: number): HTMLElement =>
-    h('button', { type: 'button', 'aria-label': label, onmousedown: keep ? keepCaret : undefined, onclick: () => change(to) }, sign);
+    h('button', { type: 'button', 'aria-label': label, onmousedown: keepCaret, onclick: () => change(to) }, sign);
   return h('span', { class: 'stepper', title: 'How many to write' }, press('Fewer', '−', count - 1), h('span', null, String(count)), press('More', '+', count + 1));
 }
 

@@ -1,20 +1,3 @@
-/**
- * Which pictures of a recording tell its story. The recorder keeps more samples than an agent is handed, and most
- * of them say little: a page that stood still for seven seconds needs one picture of it, and the moment it jumped
- * needs the picture right after the jump, however short the jump was.
- *
- * The pictures kept stand for the samples after them, each until the next one kept, as a person reads a row of
- * pictures with their times. So the samples are cut into runs that each start with a kept picture, the fewest
- * runs in which every sample looks like the start of its run; and when no number of runs up to the most that
- * may be kept does that, the runs that leave the least unlike, as found by trying every way to cut them. The
- * first and the last sample are always kept. So a page that stood still gives two pictures, a jump gives the
- * picture where it happened, a flash the picture of it and the one where it went, and steady motion pictures
- * spread over it.
- *
- * Samples are compared by a small grey copy of each (`signature`), which the recorder makes. This module has
- * no part in making them, so it can be tried on numbers alone.
- */
-
 /** How far the grey of a point must move to count as changed: well above what squeezing a video leaves behind. */
 const CHANGED = 24;
 /** How many points must change for one sample to look unlike another: more than a moving pointer makes. */
@@ -31,10 +14,8 @@ export function difference(a: ArrayLike<number>, b: ArrayLike<number>): number {
 export const alike = (a: ArrayLike<number>, b: ArrayLike<number>): boolean => difference(a, b) < NOTICED;
 
 /**
- * Whether the middle of three frames in a row showed something for that frame alone: three quarters of what
- * changed in it, at least, is back as before in the next. Something that moves on brings back only the place it
- * left, half of what changed at most, so a flash is told apart from motion; a flash in the middle of a movement
- * larger than itself, such as a scroll, is not.
+ * Whether the middle of three frames showed something for that frame alone: three quarters of what changed in it is back as
+ * before in the next. Something that moves on brings back half of it at most.
  */
 export function flashed(before: ArrayLike<number>, during: ArrayLike<number>, after: ArrayLike<number>): boolean {
   let changed = 0;
@@ -48,11 +29,8 @@ export function flashed(before: ArrayLike<number>, during: ArrayLike<number>, af
 }
 
 /**
- * The samples to keep, by their index, in order: at most `most`, always the first and the last. `flashes` are the
- * samples that showed something for themselves alone, which the recorder tells as it sees every frame; each is
- * kept first, with the sample that shows it gone: it lasts one sample, so by how unlike the rest it is, any
- * movement around it would outweigh it. Flashes take half of the places between the first and the last at most,
- * the largest first.
+ * Picks the few pictures that tell what happened, by their index, always with the first and the last. `flashes` showed
+ * something for one sample only: any movement around them would outweigh them, so they are kept first.
  */
 export function pickFrames(signatures: ArrayLike<number>[], most: number, flashes: number[] = []): number[] {
   const count = signatures.length;

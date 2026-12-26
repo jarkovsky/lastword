@@ -1,22 +1,8 @@
 import { inUi } from './dom.js';
 
 /**
- * The numbers a page draws with CSS counters, for a picture of an element. The browser tells a script
- * what `content` says (`counter(step)`), never the number it draws, so the number is worked out again
- * from the page: every `counter-reset`, `counter-increment` and `counter-set` before the element, in
- * the order the browser meets them, and who each counter belongs to.
- *
- * A picture that shows a wrong number is worse than one that shows none. Wherever the page holds
- * something whose effect on a counter is not certain, that counter is given up and a pseudo-element
- * that draws it is pictured without its text:
- * - `list-item`, the counter of lists: what a browser gives it in `content` is its own, and differs
- *   from the numbers it draws beside the items (a `value` or `reversed` list shows that);
- * - a counter drawn in a style the page may have defined itself (`@counter-style`), or in one not drawn here;
- * - a counter drawn where none is set, a `reversed()` one, or one set from a `::marker`;
- * - a counter set inside an element with `display: contents`, whose children count where it stands;
- * - a counter set on a `::before` or `::after` of an image, a field or anything else that draws no such box;
- * - every counter, when an element before or around the pictured one has a shadow root of its own,
- *   whose counting is out of sight. A closed shadow root cannot be seen by a script at all.
+ * Works out the numbers that CSS counters draw: a script is told `counter(step)`, never the number. Where the effect of
+ * something on a counter is not certain, that counter is given up, since a wrong number is worse than none.
  */
 
 type Which = '::before' | '::after';
@@ -163,9 +149,7 @@ function parentOf(owner: Owner): Element | null {
 }
 
 /**
- * The counters of a page as they stand at each `::before` and `::after` inside one element, read once
- * for a picture of it. The page is followed in the order the browser counts in: an element, its
- * `::before`, its children, its `::after`. Elements that are not drawn count nothing.
+ * The counters of a page as they stand at each `::before` and `::after` inside one element, read once for a picture of it.
  */
 export class CounterBook {
   private readonly root: Element;

@@ -1,7 +1,5 @@
 /**
- * A press on a part of the editor's interface that is a drag only once it has moved. The drag is followed
- * with pointer events on the window and cancels nothing, so a press that stays put still ends in the click
- * it was; the click that ends a drag is dropped.
+ * A press that is a drag only once it has moved. Nothing is cancelled, so a press that stays put still ends in its click.
  */
 export class Drag {
   /** A press that is not let go yet: a drag once it has moved. */
@@ -29,9 +27,7 @@ export class Drag {
   }
 
   /**
-   * Follows a press. Once it has moved, `move` is told how far the element is to be moved from where it was
-   * at the press, never out of the window, where it could not be taken hold of again. `drop` is called when
-   * a drag is let go, with the element still moved and marked as `dragging`.
+   * Follows a press. `move` hears how far the element is to go, never out of the window, and `drop` when it is let go there.
    */
   follow(event: PointerEvent, move: (x: number, y: number) => void, drop: () => void): void {
     if (event.button !== 0 || this.press) return;

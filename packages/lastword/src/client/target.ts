@@ -1,11 +1,5 @@
 import { CLONE_ATTR, STAMP_ATTR, blockFor, cloneOf, directTextNodes, inUi, textAt, textNodesIn } from './dom.js';
 
-/**
- * What the person points at on the page: the text under the pointer and the block it is in, or else the nearest
- * element with a place in the code, and what a person would call it. It reads the page alone, nothing of what the
- * editor holds, so it stands apart from the editor that follows the pointer.
- */
-
 export interface Target {
   block: HTMLElement;
   /** The framework's text node the person pointed at, when there is one. */

@@ -22,18 +22,8 @@ html[${MODE_ATTR}="locked"], html[${MODE_ATTR}="locked"] * { cursor: not-allowed
 `;
 
 /**
- * Styles for the editor's own interface. One sheet is shared by the editor's
- * element and by every pin, each of which has a shadow root of its own.
- *
- * Two materials. The editor's own controls (the round button, the tools, the agent's card, the card of an
- * element, menus, tips and toasts) are glass: a translucent fill that blurs the page behind it, a lit rim and
- * a soft shadow. Inside a card everything is a plain fill, never glass on glass. What it draws on the page
- * itself (outlines, name tags, markers) is ink, solid and thin, since it has to read on whatever is under it.
- * One accent, ink, for what is switched on and for the one button that does what the view is for; red and
- * green only for what failed and what landed, and green for the light that says an agent is there.
- *
- * Everything takes one tone, light or dark, read from the page (`tone.ts`). Each tone is one block of
- * custom properties on the editor's element; pins are its children and take them from it.
+ * Styles for the editor's own element and for every pin. Its controls are glass, with plain fills inside; what it draws on
+ * the page is ink. Each tone, light or dark (`tone.ts`), is one block of custom properties.
  */
 export const css = `
 :host {
@@ -173,9 +163,6 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 }
 .tool:hover { background: var(--fill-hover); }
 .tool:active { background: var(--fill-strong); }
-.tool[disabled] { opacity: .35; pointer-events: none; }
-.tool.primary { background: var(--ink); color: var(--ink-text); padding: 0 11px; }
-.tool.primary:hover { background: var(--ink-hover); }
 /* A key stands back from the word it goes with by its colour, which keeps 4.5:1; on a filled button it is the button's own colour, a little lighter. */
 kbd { font: 11px ui-sans-serif, system-ui, sans-serif; color: var(--muted); }
 .key { display: inline-block; min-width: 16px; padding: 0 3px; border: 1px solid var(--line-strong); border-radius: 4px; font-size: 10px; line-height: 14px; text-align: center; }
@@ -352,9 +339,7 @@ button.field:hover { border-color: var(--edge-on); }
 /* The agent's line for a version, asked for in a few words, is shown whole on up to two lines. Two are always kept,
    so that a shorter line does not make the card shorter while the person flips. */
 .versions .says { margin-top: 6px; padding: 0 4px; height: 36px; font-size: 12.5px; line-height: 18px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
-/* The tab of the version that is in the code now, to try: a dot of ink, the one accent. A tried version has not
-   landed, and green is for what landed and for the agent that is there. On the tab on show, which is ink, the dot
-   takes the ink's text. */
+/* The version that is in the code now has a dot of ink: green is for what has landed. */
 .versions .tab.live { position: relative; }
 .versions .tab.live::after { content: ''; position: absolute; top: 4px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--ink); }
 .versions .tab.live.on::after { background: var(--ink-text); }
@@ -435,7 +420,6 @@ button.field:hover { border-color: var(--edge-on); }
 .dock.open .thread { display: flex; animation: arrive .18s var(--ease) both; transform-origin: 50% 100%; }
 .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .pane .top { display: flex; align-items: center; gap: 6px; padding: 8px 8px 8px 12px; font-size: 12.5px; color: var(--muted); border-bottom: 1px solid var(--line); min-height: 44px; }
-.pane .top b { color: var(--text); font-weight: 500; }
 .list { overflow: auto; padding: 4px; flex: 1; min-height: 0; }
 .group { display: flex; align-items: center; gap: 6px; padding: 8px 8px 3px; font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
 .group button { text-transform: none; letter-spacing: 0; font-size: 11.5px; font-weight: 500; color: var(--text); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; }
@@ -554,33 +538,3 @@ button.field:hover { border-color: var(--edge-on); }
   :host(${HOST_TAG}[${DARK_ATTR}]) { --glass: #1e1e22; --glass-thin: #1e1e22; }
 }
 `;
-
-const paths: Record<string, string> = {
-  pointer: '<path d="M3.6 2.9l9.2 3.9-3.9 1.5-1.5 3.9z"/>',
-  type: '<path d="M3.6 4.6V3.2h8.8v1.4M8 3.2v9.6M6.2 12.8h3.6"/>',
-  pencil: '<path d="M11.2 2.6l2.2 2.2L6 12.2l-2.8.6.6-2.8z"/>',
-  layers: '<path d="M8 2.6l5.4 2.7L8 8 2.6 5.3zM2.6 8L8 10.7 13.4 8M2.6 10.7L8 13.4l5.4-2.7"/>',
-  note: '<path d="M8 2.9c3 0 5.3 1.9 5.3 4.4S11 11.7 8 11.7c-.5 0-1-.05-1.5-.16L3.4 13l.75-2.5C3.2 9.7 2.7 8.6 2.7 7.3 2.7 4.8 5 2.9 8 2.9z"/>',
-  check: '<path d="M3.4 8.6l3 3 6.2-6.8"/>',
-  x: '<path d="M4 4l8 8M12 4l-8 8"/>',
-  send: '<path d="M13.4 2.6L2.6 6.6l4.4 2 2 4.4z"/>',
-  lock: '<path d="M5.2 7.4V5.6a2.8 2.8 0 015.6 0v1.8M4 7.4h8v5.4H4z"/>',
-  undo: '<path d="M5.4 3.6L2.6 6.4l2.8 2.8M3 6.4h6.2a3.4 3.4 0 010 6.8H7"/>',
-  alert: '<path d="M8 4.4v4.4M8 11.4v.2"/>',
-  down: '<path d="M4 6l4 4 4-4"/>',
-  left: '<path d="M10 4L6 8l4 4"/>',
-  right: '<path d="M6 4l4 4-4 4"/>',
-  code: '<path d="M5.6 4.8L2.6 8l3 3.2M10.4 4.8l3 3.2-3 3.2"/>',
-  stop: '<path d="M4.6 4.6h6.8v6.8H4.6z"/>',
-  play: '<path d="M5.4 3.6l6.4 4.4-6.4 4.4z"/>',
-  file: '<path d="M4.2 2.6h5l2.6 2.6v8.2H4.2zM9 2.8v2.6h2.6"/>',
-  search: '<path d="M7.2 11.4a4.2 4.2 0 100-8.4 4.2 4.2 0 000 8.4zM10.4 10.4l3 3"/>',
-  hide: '<path d="M2.2 8s2.1-3.8 5.8-3.8S13.8 8 13.8 8s-2.1 3.8-5.8 3.8S2.2 8 2.2 8z"/><path d="M3.2 12.8l9.6-9.6"/>',
-  eye: '<path d="M2.2 8s2.1-3.8 5.8-3.8S13.8 8 13.8 8s-2.1 3.8-5.8 3.8S2.2 8 2.2 8z"/><circle cx="8" cy="8" r="1.8"/>',
-  clock: '<circle cx="8" cy="8" r="5.4"/><path d="M8 5.2V8l1.9 1.4"/>',
-  record: '<circle cx="8" cy="8" r="5"/><circle cx="8" cy="8" r="1.6"/>',
-};
-
-export function icon(name: string): string {
-  return `<svg viewBox="0 0 16 16" aria-hidden="true">${paths[name] ?? ''}</svg>`;
-}

@@ -19,7 +19,7 @@ export interface Room {
 export function measureRoom(session: Session, node: Text, wordings: string[], box: () => DOMRect | null): Room | null {
   const around: Element[] = [];
   for (let element = node.parentElement; element; element = element.parentElement) if (element.getClientRects().length) around.push(element);
-  const taken = session.measure(node, wordings, () => ({ box: box(), corners: around.map((element) => element.getBoundingClientRect()) }));
+  const taken = session.overlay.measure(node, wordings, () => ({ box: box(), corners: around.map((element) => element.getBoundingClientRect()) }));
   const boxes = taken.flatMap((one) => one.box ?? []);
   if (!boxes.length) return null;
 

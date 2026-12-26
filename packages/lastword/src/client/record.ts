@@ -3,23 +3,6 @@ import { alike, flashed, pickFrames } from './frames.js';
 import { MotionWatch, elementAt, motionOf, seconds } from './motion.js';
 import { withDuration } from './webm.js';
 
-/**
- * Recording the page for a clip. The browser captures the tab only when the person agrees to its own question,
- * each time; nothing here asks it any other way.
- *
- * The browser sends a frame of the tab whenever what it shows changes, up to sixty a second, and none while it
- * stands still. Every one of those frames is read as it comes (`MediaStreamTrackProcessor`, which, unlike a video
- * element's callback, skips none when the page is busy) and compared by a small grey signature. A picture is kept
- * of a frame that looks unlike the last picture kept, so a change that lasts a single frame is in the pictures:
- * the frame that shows it, and the one after it that shows it gone. While something moves without a pause, a
- * picture is kept at most every `MOTION_GAP` seconds, and the last frame of it once it stops; a frame that shows
- * something for itself alone is kept meanwhile as well, with the one after it. When the recording
- * ends, `pickFrames` chooses the few pictures that tell what happened. Seeking in a recorded video to take
- * pictures from it is unreliable, and a model reads pictures, not video.
- *
- * The film itself is recorded beside it, for the person to watch again. No agent is pointed at it.
- */
-
 /** While the page changes on every frame, at most one picture is kept in so many seconds. */
 const MOTION_GAP = 0.1;
 /** The longest side of a picture: wide enough for a model to read a page's words, small enough to stay light. */
@@ -34,7 +17,7 @@ const HEAD = 4096;
 /** How fast the film is recorded: enough for a page's words to stay sharp while it moves. */
 const FILM_BITS = 2_500_000;
 
-export interface Shot {
+interface Shot {
   /** Seconds from the start of the recording. */
   at: number;
   blob: Blob;
@@ -107,7 +90,7 @@ interface Sample {
 /** A frame read, with the canvas it is drawn on. */
 type Drawn = Omit<Sample, 'picture'> & { canvas: HTMLCanvasElement };
 
-/** A recording that runs from a captured stream until it is stopped, reaches the limit, or the browser ends the capture. */
+/** Reads every frame of the tab and keeps those that look different, until it is stopped, the limit, or the end of the capture. */
 export class Recording {
   /** Frames are drawn into these in turn, so the frame before the last is still there to keep when the last shows it was a flash. */
   private readonly canvases = [document.createElement('canvas'), document.createElement('canvas')];
@@ -140,9 +123,8 @@ export class Recording {
   private filmed = 0;
 
   /**
-   * `mask` is where the editor's own control lies over the page, in the window: its clock changes every second,
-   * which says nothing about the page, so that part is left out when pictures are compared. It stays in them.
-   * `watched` is the element a note is about, whose movement is noted as numbers.
+   * `mask` is where the editor's own control lies: its clock ticks, so it is left out when frames are compared. `watched` is
+   * the element whose movement is noted.
    */
   constructor(
     private readonly stream: MediaStream,
