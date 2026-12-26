@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { addToNextConfig, addToViteConfig } from '../dist/commands/config.js';
-import { folder } from './support.js';
+import { folder, writeFiles } from './support.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 
@@ -92,6 +92,22 @@ test('setup wires a project in one command, and running it twice changes nothing
     },
   });
   assert.match(execFileSync(process.execPath, [cli, 'setup', '--mcp'], { cwd: app, encoding: 'utf8' }), /already connects your agent\./);
+});
+
+test('setup --channel connects an agent that an edit wakes, and says how to start it', () => {
+  const app = folder('setup-channel');
+  writeFiles(app, { 'node_modules/lastword/dist/cli.js': '', 'vite.config.js': 'export default { plugins: [] };\n' });
+  const setup = (...args) => execFileSync(process.execPath, [cli, 'setup', ...args], { cwd: app, encoding: 'utf8' });
+  const connected = () => JSON.parse(readFileSync(join(app, '.mcp.json'), 'utf8')).mcpServers.lastword;
+  const bridge = ['./node_modules/lastword/dist/cli.js', 'mcp'];
+
+  assert.match(setup('--channel'), /claude --dangerously-load-development-channels server:lastword/);
+  assert.deepEqual(connected(), { command: 'node', args: [...bridge, '--channel'] });
+  assert.match(setup('--channel'), /already connects your agent\./);
+
+  // Without the channel, the bridge that was connected gives way to one that is asked for work.
+  assert.doesNotMatch(setup('--mcp'), /--dangerously-load-development-channels/);
+  assert.deepEqual(connected(), { command: 'node', args: bridge });
 });
 
 test('setup connects an agent in an .mcp.json that lists no server yet, and leaves one it cannot read alone', () => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startHub } from '../dist/hub/server.js';
 
@@ -16,6 +16,23 @@ export function folder(prefix) {
   const path = realpathSync(mkdtempSync(join(tmpdir(), `lw-${prefix}-`)));
   folders.push(path);
   return path;
+}
+
+/** What a dev server makes in a demo's folder, which a copy starts without. */
+const MADE = new Set(['.lastword', '.next', '.vite', '.vite-temp', 'next-env.d.ts']);
+
+/**
+ * A copy of the demo in `examples/<name>`, in a git-ignored folder of the workspace, gone when the test file ends. It is
+ * as deep in the workspace as the demo is, so the relative links in its `node_modules` lead where the demo's do.
+ */
+export function demoCopy(name) {
+  const workspace = fileURLToPath(new URL('../../../', import.meta.url));
+  const copies = join(workspace, '.demos');
+  mkdirSync(copies, { recursive: true });
+  const root = mkdtempSync(join(copies, `${name}-`));
+  folders.push(root);
+  cpSync(join(workspace, 'examples', name), root, { recursive: true, verbatimSymlinks: true, filter: (path) => !MADE.has(basename(path)) });
+  return root;
 }
 
 /** Writes files by their path in `root`, making the folders they need. A value that is not a string is written as JSON. */
