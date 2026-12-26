@@ -24,6 +24,7 @@ After an update, restart your dev server.
 - **A version that does not run says so.** Its tab gets a red mark, and the card says what went wrong. Flip on, and the page is right again without loading.
 - **A version that changes more than its element says so:** a component that is also used elsewhere, a style rule that applies to other elements on the page, or a list whose other items change with it.
 - While a version is in your code, the agent's card says what waits for it.
+- A version you flip to while the agent is at work goes in by itself once the agent has finished, as long as the card is open.
 - An editor that you left open is there sooner on the first load after an update. The browser asks for all of its scripts at once.
 - **Hold to see original** no longer stays away from a note's card that you closed and opened again while the picture was on its way.
 - **Nothing the editor draws is cut off by the edge of the window**, also when you edit a header at the very top. A card that has no room beside its text scrolls inside itself, and does not cover the text.

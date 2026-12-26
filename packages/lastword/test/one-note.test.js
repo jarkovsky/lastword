@@ -392,6 +392,32 @@ describe('one note of several is rejected', () => {
     assert.deepEqual([app(), css()], [app_.replace('The end', 'Bye'), css_]);
   });
 
+  test('what was written before the agent began on a note is not built on it', async () => {
+    // The person retypes a text and pins a note at once. The note styles something that is in that file already.
+    const pinned = note('a', 'Style the cards', { createdAt: Date.now() });
+    plan({ mode: 'apply', notes: { 'Style the cards': { changes: [inCss('.lead {', '.grid { gap: 8px; }\n\n.lead {')] } } });
+    writeFiles(root, { 'src/App.tsx': APP.replace('"cards"', '"cards grid"') });
+    await call('POST', '/api/edits', pinned);
+    await call('POST', '/api/edits', { ...note('t', undefined), kind: 'text', before: 'The end', after: 'Bye', target: { parent: 'src/App.tsx:12:7', callers: [], tag: 'footer' } });
+    await call('POST', '/api/send', { ids: ['a', 't'] });
+    await allDone(['a', 't']);
+    assert.equal((await editOf('t')).direct, true);
+    // Saved again since, with nothing in it that uses what the note brought.
+    const saved = app().replace('Read on', 'Read more');
+    writeFiles(root, { 'src/App.tsx': saved });
+    assert.equal((await reject('a')).direct, true);
+    assert.deepEqual([app(), css()], [saved, CSS]);
+
+    // One more use since the agent began is built on it.
+    await call('POST', '/api/edits', { ...pinned, id: 'b' });
+    await call('POST', '/api/send', { ids: ['b'] });
+    await settled('b');
+    writeFiles(root, { 'src/App.tsx': saved.replace('className="lead"', 'className="lead grid"') });
+    plan({ mode: 'hang' });
+    assert.deepEqual((await reject('b')).notWritten, { code: 'built-on', file: 'src/App.tsx' });
+    await agent.stop();
+  });
+
   test('a note whose changes were placed by quoting a line comes out, also when that line was changed since', async () => {
     const h1 = '<h1 className="title">Welcome</h1>';
     // As Claude Code adds a rule and an element: it quotes the line they go beside.

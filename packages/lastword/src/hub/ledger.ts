@@ -40,6 +40,8 @@ const madeOf = (changes: Change[]): MadeLog => ({ list: changes.map(({ file, fro
 interface Ran extends Pick<Wrote, 'dirs' | 'incomplete'> {
   /** Which file each of its changes was in: a history that does not hold them all is no record of the note. */
   changed?: string[];
+  /** When the person chose the version. */
+  used?: number;
 }
 
 /** What is kept for one note. */
@@ -83,6 +85,8 @@ export class Ledger {
   private readonly sizes = new Map<string, number>();
   /** The record that stands for each run under way, until it says what it did. */
   private readonly begun = new Map<string, Ran>();
+  /** What a file held when the agent first began on a note, by the note's id. Only this hub knows it: a census is not kept on disk. */
+  private readonly atFirst = new Map<string, (file: string) => string | null | undefined>();
   /** What files held before a version went into them, and when they were last touched by then. */
   private readonly lent = new Map<string, { text: string; touched: number }>();
   /** What Last Word changed in the code itself, for agents that read the code before. */
@@ -128,6 +132,10 @@ export class Ledger {
     const undoes = !!note && inRound(note);
     this.underWay = { note: note?.id ?? '', undoes, turn, files: [], back: [] };
     if (!note || undoes) return;
+    if (!this.atFirst.has(note.id)) {
+      const own = new Map(this.meanwhile);
+      this.atFirst.set(note.id, (file) => (own.has(file) ? own.get(file) : turn.held(file)));
+    }
     const cut = incomplete('killed');
     this.begun.set(note.id, cut);
     this.keep(note.id, { turns: [...this.of(note.id), cut] });
@@ -229,6 +237,7 @@ export class Ledger {
   /** Nothing is left to put back for a note: the code is as it was before it, or it is resolved. */
   forget(id: string): void {
     this.begun.delete(id);
+    this.atFirst.delete(id);
     this.histories.forget(id);
     this.keep(id, { turns: [], versions: [], made: undefined });
   }
@@ -263,7 +272,7 @@ export class Ledger {
     const has = this.histories.of(id);
     for (const one of wrote.files) if (!has.includes(one.file)) this.histories.add(id, one);
     const changes = chosen && this.version(id, chosen);
-    this.keep(id, { versions: [], turns: [ranOf(wrote)], made: changes ? madeOf(changes) : NOT_SEEN });
+    this.keep(id, { versions: [], turns: [{ ...ranOf(wrote), used: Date.now() }], made: changes ? madeOf(changes) : NOT_SEEN });
     this.letGo();
   }
 
@@ -298,7 +307,7 @@ export class Ledger {
       const now = textIn(this.root, file);
       return now === undefined ? [] : { file, before, now, then: then.has(file) ? then.get(file)! : now };
     });
-    const wanting = leftWanting(files, () => this.touchedSince(edit.createdAt));
+    const wanting = leftWanting(files, () => this.touchedSince(edit));
     if (wanting !== undefined) return refused('built-on', wanting);
     const changes = rest.map(({ file, now }) => ({ file, from: now, to: then.get(file)! }));
     const done = this.put({ changes, make: [], clear: clearing(this.dirsOf(id)) }, edit);
@@ -333,14 +342,15 @@ export class Ledger {
     }
   }
 
-  /** The files that are not followed and were touched since, whoever did it. What they held before that is not known. */
-  private touchedSince(time: number): Moments[] {
+  /** The files that are not followed and were touched since a note was made, whoever did it. What they held before that may not be known. */
+  private touchedSince({ id, createdAt }: Edit): Moments[] {
     // A disk may keep times in whole seconds.
-    const since = time - 1000;
+    const since = (this.of(id)[0]?.used ?? createdAt) - 1000;
+    const before = this.atFirst.get(id);
     return this.index.touchedSince(since, USING).flatMap((file) => {
       const now = this.histories.has(file) || secretLike(file) ? null : textIn(this.root, file);
       const lent = this.lent.get(file);
-      return now && !(lent?.text === now && lent.touched < since) ? { file, before: null, now, then: now } : [];
+      return now && !(lent?.text === now && lent.touched < since) ? { file, before: before?.(file) ?? null, now, then: now } : [];
     });
   }
 
@@ -451,7 +461,7 @@ export class Ledger {
       // An earlier version kept what each run wrote with the note, and did not say by which calls.
       const turns = kept.turns.map((turn) => ({ ...turn, ...noSecrets({ files: [], ...turn }) }));
       for (const one of turns.flatMap((turn) => turn.files)) this.histories.add(edit.id, one);
-      this.keep(edit.id, { ...kept, turns: turns.map((turn) => ranOf(turn, turn.changed)) });
+      this.keep(edit.id, { ...kept, turns: turns.map((turn) => ({ ...ranOf(turn, turn.changed), ...(turn.used ? { used: turn.used } : {}) })) });
     }
     this.histories.keepOnly((note) => {
       const { turns, versions } = this.notes.get(note) ?? NOTHING;

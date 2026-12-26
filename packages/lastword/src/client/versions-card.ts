@@ -63,10 +63,11 @@ export class VersionsCard {
     popover.update();
   }
 
-  /** The note on the open card changed: its first version is put on show as soon as it is there. */
+  /** The note on the open card changed: its first version is put on show as soon as it is there, and one that had to wait for the agent. */
   follow(edit: Edit | undefined): void {
-    const first = this.editor.flip.first(edit);
-    if (edit && first) this.show(edit.id, first);
+    const { flip } = this.editor;
+    const next = flip.first(edit) ?? flip.after(edit);
+    if (edit && next) this.show(edit.id, next);
   }
 
   /** The arrow keys flip through the versions, one for each press, and O shows the original while it is held. */

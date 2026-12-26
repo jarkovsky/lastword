@@ -235,6 +235,24 @@ describe('around the element whose versions are flipped', () => {
     assert.equal(demo.lines('claude.jsonl').length, runs, 'no agent was started for either');
   });
 
+  test('a version asked for while the agent is at work goes in by itself once that is done', async (page) => {
+    await compare(page, TWO);
+    plan({ mode: 'apply', delay: 700, changes: [to(styles, 'h1 {', 'h1 { word-spacing: 1px;')] });
+    await page.keyboard.press('Escape');
+    await pinNote(page, page.locator('.hero h1'), 'Wider letters');
+    await until(async () => (await edits()).length === 2, 'the note to be kept');
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits()).some((edit) => edit.status === 'working'), 'the agent to begin');
+    await openCard(page, 'A note. 2 versions');
+    await page.keyboard.press('ArrowRight');
+    await ui(page, '.popover:has-text("it goes in once the agent has finished")').waitFor();
+    assert.equal((await versioned()).versions.live, undefined);
+    await shown(page, 1);
+    assert.equal((await edits()).every((edit) => edit.status === 'landed'), true);
+    assert.match(read(source), /All in one place/);
+    assert.match(read(styles), /word-spacing/);
+  });
+
   test('a decision right after quick keys takes the version on show, and leaves nothing in the console', async (page) => {
     const problems = problemsOf(page);
     await compare(page, ['a', 'b', 'c'].map((name) => ({ says: name, changes: [to(source, GRID, `<div className="grid" data-version="${name}">`)] })));

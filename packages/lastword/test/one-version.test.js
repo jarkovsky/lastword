@@ -285,7 +285,7 @@ function answered({ hub, root, note }, id, tag, file, from, into, more = {}) {
   const after = before.replace(from, into);
   writeFileSync(join(root, file), after);
   const calls = [{ tool: 'Edit', input: { old_string: from, new_string: into } }];
-  hub.ledger.began([note(id)], { wrote: () => undefined, end: () => ({ files: [{ file, before, after, calls }] }) });
+  hub.ledger.began([note(id)], { held: () => undefined, wrote: () => undefined, end: () => ({ files: [{ file, before, after, calls }] }) });
   hub.ledger.ended([]);
 }
 
@@ -550,9 +550,9 @@ test('a file that only a version was in and out of was touched by nobody since a
   it.show('title', 0);
   it.asOriginal();
 
-  // Saved by the person, it may be built on the note.
+  // One more use of the class, saved by the person, may be built on the note.
   answered(it, 'main', 'main', 'src/foot.css', 'footer { margin: 0; }', '.plan footer { margin: 1px; }', { createdAt: Date.now() });
-  it.write('src/Side.tsx', files['src/Side.tsx'].replace('Small', 'Mine'));
+  it.write('src/Side.tsx', files['src/Side.tsx'].replace('Small', '<b className="plan">Mine</b>'));
   for (const number of [2, 1]) it.show('title', number);
   assert.deepEqual(it.hub.notes.reject('main').notWritten, { code: 'built-on', file: 'src/Side.tsx' });
 });

@@ -57,7 +57,7 @@ const BACK = {
   'write-failed': '{file} could not be written',
   'not-read-back': '{file} did not read back as written',
   'writes-nothing': 'the dev server is set to write nothing itself',
-  'agent-at-work': 'the agent is at work in the code; try it once it has finished',
+  'agent-at-work': 'the agent is at work in the code; it goes in once the agent has finished',
   'cut-short': 'an earlier put-back was cut short, and a file has changed since: Last Word puts nothing back until .lastword/writing.json is deleted',
   unknown: 'Last Word was not sure it could put it back exactly',
 } as const;

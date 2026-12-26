@@ -61,6 +61,11 @@ export class Turn {
     private readonly root = census.root,
   ) {}
 
+  /** What a file held when the run began; undefined when that is not known. */
+  held(file: string): string | null | undefined {
+    return textOf(this.census.before(file));
+  }
+
   /** Whether a call names this file. */
   names(file: string): boolean {
     return this.calls.some((call) => this.fileOf(call) === file);
@@ -134,7 +139,7 @@ export class Turn {
 
   /** What these calls made of a file. Null when they do not explain what it holds, undefined when that is not known. */
   private made(file: string, calls: Call[]): Made | null | undefined {
-    const before = this.written.has(file) ? this.written.get(file) : textOf(this.census.before(file));
+    const before = this.written.has(file) ? this.written.get(file) : this.held(file);
     const after = textIn(this.census.root, file);
     if (before === undefined || after === undefined) return undefined;
     const by = whatMade(before, after, calls);
