@@ -25,7 +25,7 @@ In a monorepo it reads the app's own folder. A text written inside a shared pack
 - **Notes are not proved.** The page can show that a new text arrived. For a note there is only the agent's word and your eyes.
 - **The original of an element is a copy, not a screenshot.** Videos and frames are empty boxes in it, animations stand still, and an element with more than a thousand others inside has none.
 - **Versions of an element are as fast as your dev server.** With Vite a flip takes about a twentieth of a second. With Next.js on Turbopack it takes as long as Turbopack needs to notice a changed file, about a seventh of a second where the system tells it in time. See [`LASTWORD_POLL`](configuration.md) for a computer where it does not.
-- **A version that changes two files can show a mix of both for a frame or two**, since the dev server sends each file on its own.
+- **A version that changes a component and a style sheet can show a mix of both for a moment in Next.js**, which sends each on its own.
 - **Everything that reads your files sees the version you look at**, such as a type checker or tests that watch them. It is in your files as if you had saved it.
 - **A clip is a few pictures.** Up to sixty frames a second are looked at, and the agent gets at most eight. <kbd>Esc</kbd> ends the recording, so a clip cannot show what <kbd>Esc</kbd> does in your app.
 - **Input methods.** Next to a hidden word that still takes up room (`visibility: hidden`), Chrome may drop what an input method for Japanese or Chinese composes.

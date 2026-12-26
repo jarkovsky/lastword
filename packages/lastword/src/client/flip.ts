@@ -15,6 +15,8 @@ export class Flip {
   /** What the dev server last answered, until the state it sends says the same or something newer. */
   private answered: { id: string; number: number; at: number } | null = null;
   private asking = false;
+  /** The write that put the last version in, or took it out. */
+  private write: number | undefined;
   private askedAt = -SETTLE_MS;
   /** The notes whose first version was put on show by itself, or whose person flipped. */
   private readonly begun = new Set<string>();
@@ -45,15 +47,22 @@ export class Flip {
     void this.ask();
   }
 
-  /** Keys pressed while one version is put in are answered with the last of them only. */
+  /**
+   * Asks for one version at a time, the next only once the page has the one before. Of the keys pressed meanwhile the
+   * last counts: a page that is sent more than it can take shows each of them late.
+   */
   private async ask(): Promise<void> {
     if (this.asking) return;
     this.asking = true;
     const { api, session, tab } = this.editor;
     while (this.wanted) {
+      await session.code.arrived(this.write);
       const { id, number } = this.wanted;
       const answer = await api.showVersion(id, number, tab, session.page).catch(() => null);
-      if (answer) this.answered = { id, number: answer.versions?.live ?? 0, at: answer.updatedAt };
+      if (answer) {
+        this.answered = { id, number: answer.versions?.live ?? 0, at: answer.updatedAt };
+        this.write = answer.code;
+      }
       if (this.wanted?.id === id && this.wanted.number === number) this.wanted = null;
     }
     this.asking = false;

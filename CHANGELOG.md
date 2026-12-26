@@ -12,6 +12,10 @@ After an update, restart your dev server.
 - A page that missed a change is brought up to date by itself. So is one that ran an older code last, which can happen when a file changes twice within a moment. The card no longer says that the page "may not have the code" when it is known to have it.
 - With Next.js on Turbopack, on a computer that tells of saved files late, Turbopack is set to look at the files itself. It says so when the dev server starts. `LASTWORD_POLL=off` turns that off.
 - **Versions of an element are the real thing.** Flipping puts each version into your code, and your running page shows it: hover it, click it, resize it. No pictures are taken, and no page has to stay open while versions are made. The agent says all of them in one run and changes no file. **Try it** is gone, since flipping is trying. An agent session of your own makes versions the same way.
+- **Flipping keeps up with the arrow keys**, and with Vite no frame shows half of a version. The same goes for any change of a component together with its style sheet that Last Word or the agent writes at once.
+- **Your code is safe under a version.** One version is in your code at a time, in the whole project. What was there is on disk before it goes in, and comes back byte for byte, also after a crash.
+- A text you retype, or another note you reject, is written at once while a version is on show. The version steps aside for it.
+- A version that does not fit your code is asked for once more by itself. Versions work in files with Windows line ends.
 - An editor that you left open is there sooner on the first load after an update. The browser asks for all of its scripts at once.
 - **Hold to see original** no longer stays away from a note's card that you closed and opened again while the picture was on its way.
 - **Nothing the editor draws is cut off by the edge of the window**, also when you edit a header at the very top. A card that has no room beside its text scrolls inside itself, and does not cover the text.

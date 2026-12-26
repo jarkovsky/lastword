@@ -23,6 +23,8 @@ const RELOAD_MS = 1500;
 const RELOAD_AGAIN_MS = 1000;
 /** How long a dev server is given to take a write. After that nothing is known of the write, as without a dev server that listens. */
 const TAKEN_MS = 4000;
+/** How long the next version waits, at most, for the page to have the one before. */
+const ARRIVES_MS = 1000;
 
 /**
  * What this page has of the code that the hub knows was written. The hub numbers its writes and tells the dev server
@@ -40,9 +42,14 @@ export class Code {
   private readonly asked = new Set<number>();
   /** Whether what the page missed was asked for once more since it last had everything. */
   private askedAll = false;
+  /** Looks again whether a write that is waited for has arrived. */
+  private readonly waiting = new Set<() => void>();
 
   constructor(private readonly session: Session) {
-    window.addEventListener(CODE_EVENT, () => session.later(0));
+    window.addEventListener(CODE_EVENT, () => {
+      this.heard();
+      session.later(0);
+    });
     document.addEventListener('visibilitychange', () => session.later(0));
     window.addEventListener('focus', () => this.look());
   }
@@ -56,6 +63,30 @@ export class Code {
     const at = performance.now() - state.ago;
     this.takenAt = before?.run === state.run && before.taken === state.taken ? Math.min(this.takenAt, at) : at;
     if (!before) this.look();
+    this.heard();
+  }
+
+  private heard(): void {
+    for (const look of this.waiting) look();
+  }
+
+  /**
+   * Waits until the page has write `number`, or its dev server where the page is not told of updates. Not for long: the
+   * write may not compile, or be missed. Without a dev server that listens there is nothing to wait for.
+   */
+  arrived(number: number | undefined): Promise<void> {
+    const there = (): boolean => !number || !this.state?.by || this.has(number) || !!this.broken || (!this.told && this.state.taken >= number);
+    if (there()) return Promise.resolve();
+    return new Promise((resolve) => {
+      const end = (): void => {
+        clearTimeout(late);
+        this.waiting.delete(look);
+        resolve();
+      };
+      const look = (): void => void (there() && end());
+      const late = setTimeout(end, ARRIVES_MS);
+      this.waiting.add(look);
+    });
   }
 
   /** The person came to the page, maybe from saving a file. Vite's page has it look itself (`src/vite.ts`), and Turbopack takes no word. */

@@ -52,10 +52,8 @@ const WHICH = () => {
   const grid = document.querySelector('.features .grid');
   const card = document.querySelector('.features .card');
   if (!grid || !card) return 'gone';
-  if (document.querySelector('.features .tally')) return 3;
-  if (getComputedStyle(card).borderRadius === '24px') return 2;
-  if (grid.dataset.version === 'columns') return 1;
-  return 0;
+  const marks = [grid.dataset.version === 'columns', getComputedStyle(card).borderRadius === '24px', !!document.querySelector('.features .tally')];
+  return marks.filter(Boolean).length > 1 ? 'two at once' : marks.indexOf(true) + 1;
 };
 const shows = (page) => page.evaluate(WHICH);
 const showing = async (page, number) => {
@@ -71,7 +69,7 @@ const showing = async (page, number) => {
 /**
  * Has the page time each flip: from the key going down to the first frame in which its own elements show the version
  * next to the one they showed, on the side the key points to. `between` counts the frames on the way that showed
- * neither: a version of two files reaches the page as two updates. The times are kept in `window.__flips`.
+ * neither of the two. The times are kept in `window.__flips`.
  */
 const timeFlips = (page) =>
   page.evaluate((which) => {
@@ -182,7 +180,8 @@ describe('versions of an element, in the code itself', () => {
       if (of.length) t.diagnostic(`  to ${to ? `version ${to}` : 'the original'}: median ${median(of).toFixed(0)} ms of ${of.length}`);
     }
     const mixed = flips.filter((flip) => flip.between);
-    t.diagnostic(`  ${mixed.length} of ${flips.length} flips drew a frame between two versions, ${Math.max(0, ...mixed.map((flip) => flip.between))} frames at most`);
+    // One version changes a component and the other a style sheet, and the page never shows half of a flip.
+    assert.deepEqual(mixed, [], 'no frame was drawn between two versions');
     assert.ok(times.length >= 30, `${times.length} flips were timed`);
     assert.ok(median(times) < 250, `the median flip took ${median(times).toFixed(0)} ms`);
 
@@ -198,6 +197,53 @@ describe('versions of an element, in the code itself', () => {
     }
     await until(async () => !(await note()).versions.live, 'the version to be out of the code');
     asItWas();
+    assert.deepEqual(problems, [], 'the page wrote no error');
+  });
+
+  test('keys pressed faster than the page follows end with the page, the files and the card on the same version', async (page, t) => {
+    const problems = problemsOf(page);
+    let loads = 0;
+    page.on('load', () => loads++);
+    await compare(page);
+    // The same keys at each run: a walk through the versions, back and forth.
+    let seed = 7;
+    const chance = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    // Which write the page had as each swap was asked for, and which write the swap before it was.
+    await page.evaluate(() => {
+      const ask = window.fetch;
+      window.__swaps = [];
+      let before = 0;
+      window.fetch = async (...asked) => {
+        if (!String(asked[0]).includes('/api/versions/show')) return ask(...asked);
+        window.__swaps.push({ before, has: window.__lastWordCode.has });
+        const answer = await ask(...asked);
+        before = (await answer.clone().json()).code ?? before;
+        return answer;
+      };
+    });
+    let at = 0;
+    for (let round = 1; round <= 8; round++) {
+      for (let key = 0; key < 12; key++) {
+        const right = at === 0 || (at < 3 && chance() < 0.6);
+        at += right ? 1 : -1;
+        await page.keyboard.press(right ? 'ArrowRight' : 'ArrowLeft');
+        await page.waitForTimeout(10 + chance() * 130);
+      }
+      await showing(page, at);
+      // It is not on its way to another one.
+      await pause(400);
+      assert.equal(await shows(page), at, `round ${round}: the page stays on version ${at}`);
+      const { versions } = await note();
+      assert.equal(versions.live ?? 0, at, `round ${round}: the code holds version ${at}`);
+      assert.match(await tab(page, at || 'Original').getAttribute('class'), /\bon\b/, `round ${round}: the card is on version ${at}`);
+      assert.equal(/data-version="columns"/.test(read(source)), at === 1);
+      assert.equal(/border-radius: 24px/.test(read(styles)), at === 2);
+      assert.equal(existsSync(join(demo.root, badge)), at === 3);
+    }
+    const swaps = await page.evaluate(() => window.__swaps);
+    t.diagnostic(`${swaps.length} swaps for 96 keys`);
+    assert.deepEqual(swaps.filter(({ before, has }) => has < before), [], 'each is asked for once the page has the one before');
+    assert.equal(loads, 0, 'the page was never loaded again');
     assert.deepEqual(problems, [], 'the page wrote no error');
   });
 

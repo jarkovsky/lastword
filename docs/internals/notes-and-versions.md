@@ -120,6 +120,6 @@ More rules:
 
 ### Comparing versions
 
-`Flip` in `src/client/flip.ts` knows which version is on show: the one in the code, or the one asked for while the hub has not answered. Keys pressed meanwhile are answered with the last of them only. <kbd>O</kbd> held puts the original in the code and the version back at the release.
+`Flip` in `src/client/flip.ts` knows which version is on show: the one in the code, or the one asked for while the hub has not answered. The next one is asked for only once the page has the one before (`Code.arrived`), and of the keys pressed meanwhile the last counts. So a page never falls behind the keys, and it ends on the same version as the files and the card. <kbd>O</kbd> held puts the original in the code and the version back at the release.
 
 The card keeps clear of the most room the element has taken so far (`Flip.room`). Where the window has no such room, the card steps back to its tabs while a tab or an arrow key is held (`Peek.hold`).
