@@ -15,7 +15,7 @@ export class Outline {
     look: string,
   ) {
     this.el = h('div', { class: `outline ${look}` });
-    this.pin = pins.create(layer, true);
+    this.pin = pins.create(layer, { clipped: true });
     this.pin.root.append(this.el);
   }
 

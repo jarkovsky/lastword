@@ -135,7 +135,7 @@ class Marker {
     private readonly editor: Editor,
     readonly element: Element,
   ) {
-    this.pin = editor.stage.pins.create(4, true);
+    this.pin = editor.stage.pins.create(4, { clipped: true });
     this.pin.root.append(this.button);
   }
 

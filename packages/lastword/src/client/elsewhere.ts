@@ -27,7 +27,9 @@ export class Elsewhere implements Part {
     const { elementCards, popover, session, wordings } = this.editor;
     const edit = session.edits.get(this.asked);
     const request = session.state.variations.find((one) => one.id === this.asked);
-    const here = edit ? session.finder.anchors(edit).length > 0 : !!request && !!session.finder.textFor(request);
+    const text = request && session.finder.textFor(request);
+    // The card of versions writes the first of them into its text, which React has to have by then.
+    const here = edit ? session.finder.anchors(edit).length > 0 : !!text && session.hydration.settledFor(text.parentElement);
     const left = this.until - Date.now();
     // What the person opens meanwhile comes first.
     const busy = !!popover.card || !!session.typing.active;

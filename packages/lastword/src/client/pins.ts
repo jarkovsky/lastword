@@ -1,4 +1,4 @@
-import { PIN_ATTR, PIN_TAG } from './dom.js';
+import { PIN_ATTR, PIN_TAG, STAYS_ATTR } from './dom.js';
 import { SHEETS } from './host.js';
 
 /** Whether the browser can attach one element to another (CSS anchor positioning). */
@@ -152,9 +152,13 @@ export class Pins {
     return performance.now() - this.scrolledAt > SCROLL_SETTLE_MS;
   }
 
-  /** Makes a pin. `layer` orders pins that overlap; `clipped` hides it when its element is scrolled out of a panel. */
-  create(layer: number, clipped = false): Pin {
+  /**
+   * Makes a pin. `layer` orders pins that overlap; `clipped` hides it when its element is scrolled out of a panel, and
+   * `stays` keeps it in sight while "Hold to see original" is held.
+   */
+  create(layer: number, { clipped = false, stays = false } = {}): Pin {
     const el = document.createElement(PIN_TAG);
+    el.toggleAttribute(STAYS_ATTR, stays);
     el.style.cssText = `z-index:${layer};display:none;${clipped ? `position-visibility:${VISIBLE};` : ''}`;
     const root = el.attachShadow({ mode: 'open' });
     this.made(root);

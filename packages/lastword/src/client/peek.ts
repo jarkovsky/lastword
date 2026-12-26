@@ -1,7 +1,7 @@
 import type { Look } from '../shared/protocol.js';
 import { button, glyph, h } from './build.js';
 import { originalKey, showsOriginal } from './choices.js';
-import { PEEK_ATTR, STAYS_ATTR, VEILED_ATTR } from './dom.js';
+import { PEEK_ATTR, VEILED_ATTR } from './dom.js';
 import type { Editor } from './editor.js';
 import { whenReleased } from './held.js';
 import { groundOf, lookElement } from './look.js';
@@ -30,10 +30,8 @@ export class Peek implements Part {
 
   constructor(private readonly editor: Editor) {
     // Under everything else the editor draws: the picture stands where the element is.
-    this.lookPin = editor.stage.pins.create(0, true);
+    this.lookPin = editor.stage.pins.create(0, { clipped: true, stays: true });
     this.lookPin.root.append(this.lookBox);
-    // While a button is held, these two stay in sight and the rest steps back.
-    for (const pin of [editor.popover.pin, this.lookPin]) pin.el.setAttribute(STAYS_ATTR, '');
   }
 
   get held(): boolean {

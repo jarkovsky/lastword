@@ -5,7 +5,7 @@ import { Host } from './host.js';
 import { Launcher } from './launcher.js';
 import { take, usesModeKey } from './mode-keys.js';
 import { needsPage } from './status.js';
-import { thisBrowser, thisTab } from './storage.js';
+import { thisBrowser } from './storage.js';
 import { tabName } from './tab.js';
 
 /** What stands by on every page until the editor is called: the round button, and what brings in the rest. */
@@ -15,7 +15,7 @@ export class Standby {
   readonly launcher = new Launcher(this.host.el, () => this.setOpen(true));
   /** The tab this page is in, by a name that a page loaded again in it has as well. */
   readonly tab = tabName();
-  /** What the person has asked for, which the editor begins with. */
+  /** Whether the editor is to be in sight, and the mode a key has asked for. The one a tab was left in is the editor's to know. */
   open = thisBrowser.recall('open') === '1';
   mode: Mode = 'off';
   private state: HubState = { edits: [], variations: [], agent: { connected: false, waiting: false }, activity: [] };
@@ -26,8 +26,6 @@ export class Standby {
   constructor(config: ClientConfig) {
     this.api = new HubClient(config);
     this.host.root.append(this.launcher.el);
-    const kept = thisTab.recall('mode');
-    if (this.open && (kept === 'edit' || kept === 'note')) this.mode = kept;
     window.addEventListener('keydown', (event) => !this.editor && usesModeKey(event, this) && take(event), { capture: true });
     this.api.subscribe(
       (state) => this.hear(state, true),
@@ -66,10 +64,13 @@ export class Standby {
     try {
       const { Editor } = await bringEditor();
       this.editor = new Editor(this);
+      this.editor.setOpen(this.open);
+      if (this.mode !== 'off') this.editor.setMode(this.mode);
       this.editor.hear(this.state, this.online);
     } catch (error) {
-      // The next press tries again.
+      // The button stays, or comes back: the next press tries again.
       this.loading = this.open = false;
+      this.launcher.update(this.state, this.online, this.open);
       console.error('Last Word could not be loaded. Is the dev server still running?', error);
     }
   }

@@ -27,7 +27,7 @@ export class Pointing implements Part {
   constructor(private readonly editor: Editor) {
     const { pins } = editor.stage;
     this.outline = new Outline(pins, 1, 'hover');
-    this.labelPin = pins.create(3, true);
+    this.labelPin = pins.create(3, { clipped: true });
     this.labelPin.root.append(this.label);
 
     const capture = { capture: true };

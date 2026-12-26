@@ -6,8 +6,8 @@ import { Clips } from './clips.js';
 import { ElementCards } from './element-cards.js';
 import { Elsewhere } from './elsewhere.js';
 import { Flip } from './flip.js';
-import { Keyboard } from './keyboard.js';
 import type { Host } from './host.js';
+import { Keyboard } from './keyboard.js';
 import type { Launcher } from './launcher.js';
 import { Markers } from './markers.js';
 import { NoteBox } from './note-box.js';
@@ -63,7 +63,7 @@ export class Editor {
   readonly elsewhere: Elsewhere;
 
   /** Whether the interface is in sight. Hidden, the page looks as it does without the editor. */
-  open: boolean;
+  open = thisBrowser.recall('open') === '1';
   mode: Mode = 'off';
 
   constructor(standby: Standby) {
@@ -72,7 +72,6 @@ export class Editor {
     this.tab = standby.tab;
     this.host = host;
     this.launcher = launcher;
-    this.open = standby.open;
     this.session = new Session(this.api, {
       changed: () => this.stage.render(),
       notify: (message) => this.toast.show(message),
@@ -113,8 +112,8 @@ export class Editor {
       launcher.stepAside();
       stage.wake();
     });
-    if (this.open) this.appear();
-    this.setMode(standby.mode);
+    const mode = thisTab.recall('mode');
+    if (this.open && (mode === 'edit' || mode === 'note')) this.setMode(mode);
     stage.render();
   }
 
@@ -135,18 +134,11 @@ export class Editor {
   setOpen(open: boolean): void {
     if (this.open === open) return;
     this.open = open;
-    if (open) this.appear();
-    else {
-      thisBrowser.remember('open', '0');
-      this.putAway();
-    }
-    this.stage.render();
-  }
-
-  private appear(): void {
-    thisBrowser.remember('open', '1');
+    thisBrowser.remember('open', open ? '1' : '0');
     // A page can change its colours in ways nothing tells of, such as a rule of its style sheets.
-    this.host.readTone();
+    if (open) this.host.readTone();
+    else this.putAway();
+    this.stage.render();
   }
 
   /** Closes everything that lies over the page, and switches the mode off. */

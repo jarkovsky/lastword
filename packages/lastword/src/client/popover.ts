@@ -38,7 +38,7 @@ export class Popover implements Part {
 
   constructor(private readonly editor: Editor) {
     // Over the agent's card, where the two meet.
-    this.pin = editor.stage.pins.create(201);
+    this.pin = editor.stage.pins.create(201, { stays: true });
     this.pin.root.append(this.el);
     // It grows with what comes in late, such as the pictures of a clip.
     new ResizeObserver(() => editor.stage.wake()).observe(this.el);

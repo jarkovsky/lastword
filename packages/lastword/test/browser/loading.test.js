@@ -74,6 +74,17 @@ test('a press on the button, or a key, that comes before the editor is loaded is
   await tidy(page);
 });
 
+test('the key of the mode a tab was left in keeps it on when it comes before the editor', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open('', 'edit');
+  const release = await holdBack(page);
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('last-word-root'));
+  await page.keyboard.press('Alt+E');
+  release();
+  await ui(page, '.rail .tool.on[data-mode="edit"]').waitFor();
+  await tidy(page);
+});
+
 test('an editor that could not be loaded is loaded by the next press', { skip, timeout: TIMEOUT }, async () => {
   const page = await open('', 'off', { hidden: true });
   await page.route('**/client/editor.js*', (route) => route.abort());
@@ -81,6 +92,10 @@ test('an editor that could not be loaded is loaded by the next press', { skip, t
   await click(page, ui(page, '.launcher.on'));
   await page.waitForTimeout(500);
   assert.equal(await ui(page, '.launcher.on').isVisible(), true);
+  // The same on a page that was left with the editor in sight.
+  await page.evaluate(() => localStorage.setItem('lastword:open', '1'));
+  await page.reload();
+  await ui(page, '.launcher.on').waitFor();
   await page.unroute('**/client/editor.js*');
   await click(page, ui(page, '.launcher.on'));
   await ui(page, '.rail').waitFor();
