@@ -7,6 +7,7 @@ After an update, restart your dev server.
 ## Unreleased
 
 - An editor that you left open is there sooner on the first load after an update. The browser asks for all of its scripts at once.
+- **Hold to see original** no longer stays away from a note's card that you closed and opened again while the picture was on its way.
 
 ## 0.6.0 (2026-12-26)
 

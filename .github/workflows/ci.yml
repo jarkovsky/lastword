@@ -33,9 +33,14 @@ jobs:
       - run: pnpm test
 
   browser:
-    name: Browser tests
+    name: Browser tests (part ${{ matrix.part }} of 4)
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      # Each part is every fourth file, on a machine of its own. One browser runs at a time on each: some tests measure time.
+      matrix:
+        part: [1, 2, 3, 4]
     env:
       # Without a browser these tests are skipped. Here they must fail.
       LASTWORD_REQUIRE_BROWSER: '1'
@@ -50,4 +55,6 @@ jobs:
       - run: pnpm --filter lastword exec playwright-core install --with-deps --no-shell chromium
       # Some tests measure words. The runner has neither this font nor another one of about its width.
       - run: sudo apt-get install -y fonts-inter
-      - run: pnpm test:browser
+      - run: pnpm build
+      - run: node --test --test-concurrency=1 --test-shard=${{ matrix.part }}/4 "test/browser/*.test.js"
+        working-directory: packages/lastword
