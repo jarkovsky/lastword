@@ -1,6 +1,6 @@
 # Telling the dev server of a write
 
-Read this before you change `src/hub/devservers.ts`, `src/follow.ts`, `src/webpack.ts`, `src/client/code.ts`, what `src/vite.ts` does in `hotUpdate`, or the bridge it serves. Paths are in `packages/lastword`.
+Read this before you change `src/hub/devservers.ts`, `src/follow.ts`, `src/webpack.ts`, `src/client/code.ts`, `src/sheets.ts`, what `src/vite.ts` does in `hotUpdate`, or the bridge it serves. Paths are in `packages/lastword`.
 
 ## Why
 
