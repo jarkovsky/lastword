@@ -1,4 +1,5 @@
 import type { ClientConfig } from '../shared/protocol.js';
+import { Standby } from './standby.js';
 import { thisBrowser } from './storage.js';
 
 declare global {
@@ -22,11 +23,7 @@ function start(): void {
     console.info("Last Word stays out of a browser that a program drives. To have it there, run localStorage.setItem('lastword:driven', '1') and load the page again.");
     return;
   }
-  // A script that cannot be had is told of by the browser, and is no error of the app.
-  const missing = (): void => undefined;
-  void import('./standby.js').then(({ Standby }) => new Standby(config), missing);
-  // Asked for at the same time: a page with the editor in sight needs both.
-  if (thisBrowser.recall('open') === '1') import('./editor.js').catch(missing);
+  new Standby(config);
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
