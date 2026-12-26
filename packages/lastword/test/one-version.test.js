@@ -304,6 +304,52 @@ test('a text typed under a version is written into the code without it, and the 
   assert.equal(it.hub.work.waiting().edits, 0, 'nothing is handed out while the version is in');
 });
 
+test('a text typed under a version is never written where the same words stand by chance', () => {
+  const label = "const label = 'Start now';\n\n";
+  const app = label + APP.replace('<Plans />', '<button>{label}</button>').replace('Made with care', '<a href="/signup">Create an account</a>');
+  // The version puts words into the button that the code without it has in a link alone.
+  const link = 'export const Join = () => <a href="/signup">Create an account</a>;\n';
+  for (const [files, more] of [
+    [{ 'src/App.tsx': app.replace('Create an account', 'Log in'), 'src/Join.tsx': link }, []],
+    [{ 'src/App.tsx': app }, [to('src/App.tsx', '<a href="/signup">Create an account</a>', '<a href="/signup">Log in</a>')]],
+  ]) {
+    const it = project(files);
+    ask(it, 'cta', 'button', [{ says: 'Says what happens', changes: [to('src/App.tsx', '{label}', 'Create an account'), ...more] }], files['src/App.tsx']);
+    it.show('cta', 1);
+    it.hub.work.save(typed(it, 't1', 'button', 'Create an account', 'Create your account'));
+    it.hub.work.send(['t1']);
+    assert.deepEqual([it.note('t1').status, it.note('t1').notWritten], ['sent', { code: 'holds-version' }]);
+    assert.equal(it.note('cta').versions.live, 1, 'the version stays on show');
+    it.show('cta', 0);
+    it.asOriginal('the link has its words');
+  }
+});
+
+test('a text from a list that a version changed elsewhere is written where the page shows it', () => {
+  const list = "export const plans = [\n  { name: 'Small', price: '10' },\n  { name: 'Large', price: '20' },\n];\n";
+  const app = APP.replace("import { Plans } from './Plans';", "import { plans } from './plans';").replace('<Plans />', '{plans.map((plan) => <h2 key={plan.name}>{plan.name}</h2>)}');
+  const files = { 'src/App.tsx': app, 'src/plans.ts': list };
+  const it = project(files);
+  ask(it, 'title', 'h1', [
+    { says: 'A free plan first', changes: [to('src/plans.ts', '= [\n', "= [\n  { name: 'Free', price: '0' },\n")] },
+    { says: 'The large plan first', changes: [to('src/plans.ts', "name: 'Small', price: '10' },\n  { name: 'Large'", "name: 'Large', price: '20' },\n  { name: 'Small'")] },
+  ], app);
+  it.show('title', 1);
+  it.hub.work.save(typed(it, 't1', 'h2', 'Large', 'Big'));
+  it.hub.work.send(['t1']);
+  assert.deepEqual([it.note('t1').status, it.note('t1').direct], ['landed', true]);
+  assert.match(it.read('src/plans.ts'), /'Free'[^]*'Small'[^]*'Big'/);
+  it.hub.work.save(typed(it, 't2', 'h2', 'Big', 'Large'));
+  it.hub.work.send(['t2']);
+  // Its words now stand where another plan is without the version: that is not the one that was retyped.
+  it.show('title', 2);
+  it.hub.work.save(typed(it, 't3', 'h2', 'Small', 'Tiny'));
+  it.hub.work.send(['t3']);
+  assert.deepEqual(it.note('t3').notWritten, { code: 'holds-version' });
+  it.show('title', 0);
+  it.asOriginal();
+});
+
 test('a file with Windows line ends and a byte-order mark takes a version of several lines, and keeps both', () => {
   const windows = (text) => text.replaceAll('\n', '\r\n');
   const files = { 'src/App.tsx': `\ufeff${windows(APP)}`, 'src/styles.css': windows(CSS) };

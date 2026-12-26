@@ -77,12 +77,18 @@ export class Texts {
     this.index.refresh(true);
     // All are placed before any is written: a write moves what the page's stamps name.
     const placed = edits.map((edit): Placed => ({ edit, place: placeFor(this.index, edit, packages, stampsFrom) }));
-    const under = (one: Placed): boolean => !('why' in one.place) && this.trial.holds(one.place.source.file);
-    this.writeAll(placed.filter((one) => !under(one)), done);
+    const under = (place: Placed['place']): place is Place => !('why' in place) && this.trial.holds(place.source.file);
+    this.writeAll(placed.filter(({ place }) => !under(place)), done);
     // The page shows the version that is in the code, and the words are to outlast it: they go where they stand without it.
-    const held = placed.filter(under).map(({ edit, place }) => ({ edit, file: 'why' in place ? '' : place.source.file, as: this.trial.without(edit) }));
-    this.trial.aside(held.map((one) => one.file), (without) => {
-      const again = held.map(({ edit, as }): Placed => ({ edit, place: without && as ? placeFor(this.index, as, packages, Infinity) : { why: 'holds-version' } }));
+    const held = placed.flatMap(({ edit, place }) => (under(place) ? [{ edit, source: place.source, as: this.trial.without(edit), start: this.trial.textWithout(place.source) }] : []));
+    this.trial.aside(held.map((one) => one.source.file), (without) => {
+      const again = held.map(({ edit, source, as, start }): Placed => {
+        const place = without && as ? placeFor(this.index, as, packages, Infinity) : null;
+        // The same words may stand somewhere else then. Those not written in the element itself have to be the very ones it showed.
+        const own = place && !('why' in place) && !place.guessed && !place.fromStamps;
+        const same = place && !('why' in place) && place.source.file === source.file && place.source.start === start;
+        return { edit, place: own || same ? place : { why: 'holds-version' } };
+      });
       this.writeAll(again, done);
     });
     return done;

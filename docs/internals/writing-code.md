@@ -32,7 +32,7 @@ Output folders (`dist`, `build`, `out`, `coverage`, `public`) are left out only 
 - A traced place and a prop are written only from stamps no older than the files they name, and only when every element of the file stays where it was. An edit keeps its stamps to be put back with.
 - The changed file must parse, have the same structure as before, and read as typed at that place.
 - The file is read once more just before it is replaced, and must be as it was. The new text goes into a file beside it, which is renamed over it (`replaceFile` in `src/hub/files.ts`).
-- Nothing is written into a file that holds a version of a note. The version could not be taken out again.
+- A file that holds a version of a note is written without the version, which [steps aside](notes-and-versions.md#the-version-on-show-is-the-code) meanwhile. What was found with the version in the code has to be the same text without it.
 
 ## Let the page prove what was written
 

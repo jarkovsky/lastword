@@ -1,6 +1,6 @@
-import { type Change, type Edit, type Versions, inRound, offered } from '../shared/protocol.js';
+import { type Change, type Edit, type SourceRange, type Versions, inRound, offered } from '../shared/protocol.js';
 import type { BackReason, Refusal } from '../shared/why.js';
-import { type FileChange, pinNotes, placesBefore, placesWithout } from './carry.js';
+import { type FileChange, pinNotes, placesBefore, placesWithout, textBefore } from './carry.js';
 import type { DevServers } from './devservers.js';
 import { type Edits, type InRound, holdsVersion, pinned } from './edits.js';
 import type { Ledger } from './ledger.js';
@@ -197,6 +197,11 @@ export class Trial {
   without(edit: Edit): Edit | null {
     const places = placesBefore(edit, changesOf(this.held?.into));
     return places && { ...edit, target: { ...edit.target, ...places } };
+  }
+
+  /** Where a text that the code holds now starts in its file without the version, or null when that is not certain. */
+  textWithout(source: SourceRange): number | null {
+    return textBefore(source, changesOf(this.held?.into));
   }
 
   /** The version in the code is the person's own from now on: there is nothing to take out. */

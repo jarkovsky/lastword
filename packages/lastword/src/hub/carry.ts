@@ -1,5 +1,5 @@
 import { parseStamp } from '../core/stamp.js';
-import type { Edit } from '../shared/protocol.js';
+import type { Edit, SourceRange } from '../shared/protocol.js';
 
 /**
  * Follows an element through a change of its file, from the whole text before and after. Edits hold the places of
@@ -24,6 +24,9 @@ interface Sides {
   /** The lines found once in each text, in the same order in both (`fixedPoints`). */
   anchors: { from: number; to: number }[];
 }
+
+/** Whether what is followed through a change is at a place in a text. */
+type Stands = (text: string, at: number) => boolean;
 
 /** Read once for each change: a write moves every place of every note in its files. */
 const sidesKept = new WeakMap<FileChange, Sides>();
@@ -71,6 +74,16 @@ export function carryPlaces(notes: Edit[], changes: FileChange[]): boolean {
 /** Where the element of an edit was before the changes, or null when that is not certain. */
 export const placesBefore = (edit: Edit, changes: FileChange[]): Places | null => carried(placesOf(edit), byFile(backward(changes)));
 
+/** Where a text of a file started before the changes, or null when that is not certain. */
+export function textBefore({ file, start, end }: SourceRange, changes: FileChange[]): number | null {
+  const change = byFile(backward(changes)).get(file);
+  if (!change) return start;
+  const { from, to } = change;
+  if (from === null || to === null) return null;
+  const text = from.slice(start, end);
+  return carryOffset(from, to, sidesOf(change, from, to), start, text, (one, at) => one.startsWith(text, at));
+}
+
 /**
  * Where each note is pinned in the code without the version `changes` puts in. `before` holds where they were when it
  * went in: they go back to exactly that. A note made since is followed back out of the version.
@@ -111,7 +124,8 @@ export function carryStamps(stamps: string[], changes: Map<string, FileChange>):
     if (change.from === null || change.to === null) return null;
     const sides = sidesOf(change, change.from, change.to);
     const at = offsetOf(change.from, sides.fromStarts, place.line, place.column);
-    const moved = at === null ? null : carryOffset(change.from, change.to, sides, at);
+    const opening = at === null ? undefined : NAME.exec(change.from.slice(at, at + 200))?.[0];
+    const moved = at === null || !opening ? null : carryOffset(change.from, change.to, sides, at, opening, (text, start) => opensAt(text, start, opening));
     if (moved === null) return null;
     const line = lineAt(sides.toStarts, moved);
     carried.push(`${place.file}:${line + 1}:${moved - sides.toStarts[line] + 1}`);
@@ -120,18 +134,18 @@ export function carryStamps(stamps: string[], changes: Map<string, FileChange>):
 }
 
 /**
- * Where the element that opens at `at` in `from` opens in `to`, or null when that is not certain. One whose words
- * changed, or that got a new line above it, is followed; one that got a twin beside it is not.
+ * Where `piece`, which is at `at` in `from`, is in `to`, or null when that is not certain. `stands` says whether it is at
+ * a place in a text. One whose surroundings changed, or that got a new line above it, is followed; one that got a twin
+ * beside it is not.
  */
-function carryOffset(from: string, to: string, { fromStarts, toStarts, anchors }: Sides, at: number): number | null {
-  const opening = NAME.exec(from.slice(at, at + 200))?.[0];
-  if (!opening || !opensAt(from, at, opening)) return null;
+function carryOffset(from: string, to: string, { fromStarts, toStarts, anchors }: Sides, at: number, piece: string, stands: Stands): number | null {
+  if (!stands(from, at)) return null;
   const line = lineAt(fromStarts, at);
   const own = anchors.find((anchor) => anchor.from === line);
   // Its whole line is found once in each text.
   if (own) {
     const moved = toStarts[own.to] + (at - fromStarts[line]);
-    return opensAt(to, moved, opening) ? moved : null;
+    return stands(to, moved) ? moved : null;
   }
   // Otherwise it lies in the stretch between the fixed points around it, in what did not change at either end.
   const before = anchors.filter((anchor) => anchor.from < line).at(-1);
@@ -143,18 +157,18 @@ function carryOffset(from: string, to: string, { fromStarts, toStarts, anchors }
   const was = from.slice(fromStart, fromEnd);
   const is = to.slice(toStart, toEnd);
   const into = at - fromStart;
-  if (count(was, opening) !== count(is, opening)) return null;
+  if (count(was, piece, stands) !== count(is, piece, stands)) return null;
   let head = 0;
   while (head < was.length && head < is.length && was[head] === is[head]) head++;
   let tail = 0;
   while (tail < was.length && tail < is.length && was[was.length - 1 - tail] === is[is.length - 1 - tail]) tail++;
-  // The opening with the character after its name, which ends the name.
+  // The piece with the character after it, which ends the name of an element.
   const found = new Set<number>();
-  if (into + opening.length + 1 <= head) found.add(toStart + into);
+  if (into + piece.length + 1 <= head) found.add(toStart + into);
   if (into >= was.length - tail) found.add(toStart + is.length - (was.length - into));
   if (found.size !== 1) return null;
   const [moved] = found;
-  return opensAt(to, moved, opening) ? moved : null;
+  return stands(to, moved) ? moved : null;
 }
 
 /** Whether an element of the name `opening` (`<h2`) opens at `at`: the name is followed by what ends a name. */
@@ -163,10 +177,10 @@ function opensAt(text: string, at: number, opening: string): boolean {
   return text.startsWith(opening, at) && next !== undefined && !NAME_CHAR.test(next);
 }
 
-/** How many elements of the name `opening` open in a text. */
-function count(text: string, opening: string): number {
+/** How many times a piece stands in a text. */
+function count(text: string, piece: string, stands: Stands): number {
   let found = 0;
-  for (let at = text.indexOf(opening); at !== -1; at = text.indexOf(opening, at + 1)) if (opensAt(text, at, opening)) found++;
+  for (let at = text.indexOf(piece); at !== -1; at = text.indexOf(piece, at + 1)) if (stands(text, at)) found++;
   return found;
 }
 
