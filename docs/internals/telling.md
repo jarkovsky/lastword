@@ -18,6 +18,7 @@ A dev server learns of a changed file from the system's watcher. On a computer t
 Both need the token.
 
 - `GET /dev/events?by=…&run=…&since=…` is a stream. Its first message is `{ hello: CodeState }`. Then one `{ number, files: [{ file, event? }], again? }` for each write. `since` is the last number the dev server heard from the hub named `run`: what it missed while the stream was down is told at once. `followHub` in `src/follow.ts` listens and opens the stream again when it drops.
+- A hub that is started again has another `run` and counts from 1. A dev server that knew the one before is told all that the new one wrote so far.
 - `POST /dev/took { number, at }` says that whoever asks the dev server from `at` on gets every write up to `number`.
 - `POST /api/again { since }`, from a page, has every write after `since` told once more, as one new write marked `again`.
 
@@ -33,8 +34,9 @@ Both need the token.
 - Before the update, the page is sent `lastword:told` with the write's number and the update's timestamp, or `none` when no update follows.
 - The bridge is a script Vite serves at `@lastword/bridge.js`, so it hears Vite's events, which the editor does not: it is loaded from the hub. It keeps `window.__lastWordCode = { run, has, broken? }` and sends the event `lastword:code` when that changes. The page has a write when the update with its timestamp was applied.
 - A page that is loaded gets `has` written into it by `transformIndexHtml`: its scripts are asked for after that, so they are no older.
-- `Code` in `src/client/code.ts` answers for the editor. `has` is certain. `shows` adds the time a framework needs to draw. `bring` has a write told once more to a page that missed it, and then loads the page again, once, when `mayReload` allows.
-- Where `Code` knows, the editor waits out no time and says nothing of a page that may not have the code. Where it does not know, the times in `proof.ts` and `looks.ts` still hold: under Next.js, for a write the hub did not make, and when no dev server listens.
+- `Code` in `src/client/code.ts` answers for the editor. `has` is certain. `shows` adds the time a framework needs to draw. `sure` adds the time after which what is not shown is not there: what a page does show is believed at once, and that it shows nothing new is said only then. `bring` has a write told once more to a page that missed it, and then loads the page again, once, when `mayReload` allows.
+- A page can have the code and still show the old words: a framework keeps the state of the app over an update. Before an edit is said not to show, such a page is loaded again, once for each edit, when `mayReload` allows (`Proof.overdue`).
+- Where `Code` knows, the editor says nothing of a page that may not have the code. Where it does not know, the times in `proof.ts` and `looks.ts` still hold: under Next.js, for a write the hub did not make, and when no dev server listens.
 
 ## Next.js
 

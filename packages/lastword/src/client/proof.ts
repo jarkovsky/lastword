@@ -30,8 +30,10 @@ export class Proof {
   private readonly told = new Map<string, string>();
   /** Since when each edit has been unproven. */
   private readonly since = new Map<string, number>();
-  /** Edits the server already sends in the page, while this page still shows the old version. */
+  /** Edits that the page would show if it were loaded again: the server sends them already, or the page has their code. */
   private readonly behind = new Set<string>();
+  /** False once the page could not be loaded again for want of a place to remember it. */
+  private reloads = true;
   private fetching = false;
   private fetchedAt = 0;
 
@@ -123,8 +125,15 @@ export class Proof {
     // Known to be on the server, it waits for the page to be loaded again.
     if (!unproven(edit) || this.behind.has(edit.id)) return false;
     const { code } = this.session;
-    // The page is known to run the code of the edit: what it shows is what that code gives, and no time has to pass.
-    if (code.shows(edit.code)) return true;
+    if (code.shows(edit.code)) {
+      if (!code.sure(edit.code)) return false;
+      if (code.loadedWith(edit.code) || !this.reloads || reloadedFor().has(edit.id)) return true;
+      // The page has the code and does not show it: a framework keeps the state of the app over an update, and that can hold the
+      // old words. A page that is loaded again holds nothing old.
+      this.behind.add(edit.id);
+      this.session.later(0);
+      return false;
+    }
     // It is known not to, yet: it is brought up to date, and nothing is said of the edit before.
     if (code.bring(edit.code)) return false;
     const waited = Date.now() - (this.since.get(edit.id) ?? Date.now());
@@ -190,7 +199,8 @@ export class Proof {
     // Every edit that is waiting on this page is covered by the one reload.
     for (const edit of this.session.pageEdits()) if (unproven(edit)) reloaded.add(edit.id);
     // Not remembered, a reload could repeat for ever: the page is left as it is.
-    if (!thisTab.remember('reloaded', [...reloaded].slice(-200).join(' '))) return false;
+    this.reloads = thisTab.remember('reloaded', [...reloaded].slice(-200).join(' '));
+    if (!this.reloads) return false;
     location.reload();
     return true;
   }

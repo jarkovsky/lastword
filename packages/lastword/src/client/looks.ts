@@ -140,8 +140,8 @@ export class Looks {
     // What was compared before the page drew that code says nothing of it.
     const { like, moved, wait } = this.compare(edit, pictured, known ? code.drawnAt(edit.code) : 0);
     const age = Date.now() - edit.updatedAt;
-    // Without that, code that was just changed, or just put back, is given a time to show.
-    const settling = !known && (coming || age < GRACE_MS) && (like || !!edit.undo);
+    // Not yet what it should be: the page may still be drawing it. Without knowing the code, a time is all there is to go by.
+    const settling = known ? like !== !!edit.undo && !code.sure(edit.code) : (coming || age < GRACE_MS) && (like || !!edit.undo);
     if (like || age < GRACE_MS * 2) this.session.later(wait);
     return { ...pictured, state: settling ? 'settling' : !like ? 'changed' : moved ? 'moved' : 'same' };
   }
