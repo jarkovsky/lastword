@@ -79,6 +79,8 @@ export function statusLine(edit: Edit, agent: HubState['agent']): string {
       if (edit.stopped) return 'Stopped. The code has its changes';
       if (edit.undo) return edit.direct ? 'Put back by Last Word' : 'Put back, says the agent';
       if (edit.confirmedBy === 'agent') return 'Done, says the agent';
+      // Only a text can be looked for on the page.
+      if (edit.kind === 'note' && edit.direct) return 'Done by Last Word';
       if (edit.direct) return edit.confirmedBy === 'page' ? 'Landed. Written straight into the code' : 'Written into the code. Checking the page';
       return edit.confirmedBy === 'page' ? 'Landed. The page shows it' : 'Landed. Found in the code';
     case 'failed':
