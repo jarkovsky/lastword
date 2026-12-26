@@ -23,11 +23,11 @@ export class Hydration {
     const loaded = (): void => {
       window.setTimeout(() => {
         this.settled = true;
-        session.refresh();
+        session.pageChanged();
       }, SETTLE_MS);
       window.setTimeout(() => {
         this.patient = true;
-        session.refresh();
+        session.pageChanged();
       }, PATIENT_MS);
     };
     if (document.readyState === 'complete') loaded();

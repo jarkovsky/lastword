@@ -86,11 +86,18 @@ export class Session {
 
   /** Brings the page in line with the edits, and what shows them in line with both. */
   refresh(): void {
+    this.finder.lookAgain();
     this.proof.update();
     this.shots.update(this.pageEdits());
     this.looks.forget();
     this.finder.forget();
     this.hooks.changed();
+  }
+
+  /** The page changed, or more of it may be changed now. Without an edit there is nothing to keep in step with it. */
+  pageChanged(): void {
+    const { edits, variations } = this.state;
+    if (edits.length || variations.length || this.typing.active) this.later(0);
   }
 
   /** Has `refresh` run once more after a while. Whatever needs it later than something else asks again then. */

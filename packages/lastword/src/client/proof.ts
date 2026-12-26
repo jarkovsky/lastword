@@ -21,6 +21,9 @@ const SHOWN = new Set<Edit['status']>(['pending', 'sent', 'working', 'applied'])
 /** Whether the code is said to hold an edit that this page has yet to show by itself. Words found in the code may be others like them. */
 const unproven = (edit: Edit | undefined): boolean => !!edit && (edit.status === 'applied' || (edit.status === 'landed' && edit.confirmedBy === 'source'));
 
+/** Whether this page shows an edit until it does so by itself. */
+const isShown = (edit: Edit): boolean => SHOWN.has(edit.status) || unproven(edit);
+
 /** Keeps the page showing every edit that is on its way, and tells the hub what the page shows by itself: the only proof that one landed. */
 export class Proof {
   /** What the hub was last told the page shows for each edit, so that the same is not told twice. */
@@ -45,19 +48,21 @@ export class Proof {
     }
     if (typing.active || (this.behind.size && this.loadAgain())) return;
     overlay.keepOnly(known);
-    for (const edit of this.session.pageEdits()) {
+    const here = this.session.pageEdits();
+    for (const edit of here) {
       if (edit.kind === 'text') this.updateText(edit);
       else if (edit.kind === 'block') this.updateBlock(edit);
     }
+    const shown = here.filter((edit) => edit.kind === 'text' && isShown(edit));
+    void this.session.mirrors.look(shown).then((found) => found && this.session.refresh());
   }
 
   private updateText(edit: Edit): void {
-    const { finder, hydration, mirrors, overlay } = this.session;
+    const { finder, hydration, overlay } = this.session;
     if (gaveUp(edit)) return overlay.release(edit.id, true);
-    if (!SHOWN.has(edit.status) && !unproven(edit)) return this.letGo(edit);
+    if (!isShown(edit)) return this.letGo(edit);
     const nodes = finder.locate(edit);
     const shown = overlay.show(edit, nodes);
-    void mirrors.look(edit).then((found) => found && this.session.refresh());
     if (isWaiting(edit)) return;
     const after = normalize(edit.after);
     for (const node of nodes) if (!overlay.editOn(node) && normalize(node.data) === after) this.report(edit.id, node.data);
