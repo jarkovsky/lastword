@@ -87,6 +87,16 @@ test('an editor that could not be loaded is loaded by the next press', { skip, t
   await tidy(page);
 });
 
+test('a page loaded again asks for one script, and gets the rest from its browser', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open('', 'off', { hidden: true });
+  await page.waitForTimeout(500);
+  await page.reload();
+  await ui(page, '.launcher.on').waitFor();
+  const fetched = await page.evaluate(() => performance.getEntriesByType('resource').filter((entry) => /\/(client|shared)\/[\w-]+\.js/.test(entry.name) && entry.transferSize > 0).map((entry) => entry.name));
+  assert.ok(fetched.length <= 1, fetched.join(' '));
+  await tidy(page);
+});
+
 test('hidden or not, a page loaded again shows what was changed and not sent, and says how much waits', { skip, timeout: TIMEOUT }, async () => {
   const page = await open();
   await retype(page, page.locator('main h1'), 'Paid sooner');

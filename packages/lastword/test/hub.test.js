@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -118,14 +118,35 @@ test('nobody else on the machine can look into the folder that holds the token a
   assert.equal(statSync(join(older, '.lastword')).mode & 0o777, 0o700);
 });
 
-test('serves the editor script', async () => {
-  const response = await fetch(`${base}/client/editor.js`);
+test('serves the scripts at addresses that name their build, which a browser keeps, and finds the build anew for every page', async () => {
+  const found = await fetch(`${base}/client/start.js`, { redirect: 'manual' });
+  assert.equal(found.status, 302);
+  assert.equal(found.headers.get('cache-control'), 'no-store');
+  const address = found.headers.get('location');
+  assert.match(address, /^\/build\/\w+\/client\/start\.js$/);
+
+  const response = await fetch(base + address);
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type'), /javascript/);
+  assert.match(response.headers.get('cache-control'), /immutable/);
+  assert.equal((await fetch(new URL('../shared/protocol.js', base + address))).status, 200);
+  // A page from before the last build gets the files there are now, and its browser does not keep them for that build.
+  const older = await fetch(base + address.replace(/\/build\/\w+/, '/build/0123456789ab'));
+  assert.equal(older.status, 200);
+  assert.equal(older.headers.get('cache-control'), 'no-store');
+
+  // Another build has another address, though a package manager gave its files the time and the length of the old ones.
+  const script = fileURLToPath(new URL('../dist/client/start.js', import.meta.url));
+  const { atime, mtime } = statSync(script);
+  utimesSync(script, atime, mtime);
+  assert.notEqual((await fetch(`${base}/client/start.js`, { redirect: 'manual' })).headers.get('location'), address);
+
   // Nothing outside the editor's own folder can be read through it.
   assert.notEqual(await raw('/client/../hub/main.js'), 200);
   assert.notEqual(await raw('/client/..%2fhub/main.js'), 200);
   assert.notEqual(await raw('/client/%2e%2e/hub/main.js'), 200);
+  assert.notEqual(await raw('/build/0/client/..%2fhub/main.js'), 200);
+  assert.notEqual(await raw('/build/0/shared/%2e%2e/hub/main.js'), 200);
 });
 
 test('an edit goes from the page to the agent and is confirmed in source', async () => {
