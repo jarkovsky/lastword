@@ -9,6 +9,12 @@ export const windowBox = (): DOMRect => new DOMRect(0, 0, document.documentEleme
 /** Whether two boxes have no part in common. */
 export const apart = (one: DOMRect, other: DOMRect): boolean => one.right <= other.left || one.left >= other.right || one.bottom <= other.top || one.top >= other.bottom;
 
+/** The smallest box that holds two others. */
+export function around(one: DOMRect, other: DOMRect): DOMRect {
+  const [left, top] = [Math.min(one.left, other.left), Math.min(one.top, other.top)];
+  return new DOMRect(left, top, Math.max(one.right, other.right) - left, Math.max(one.bottom, other.bottom) - top);
+}
+
 /** Whether any of a box is in the window. */
 export const inWindow = (box: DOMRect): boolean => !apart(box, windowBox());
 

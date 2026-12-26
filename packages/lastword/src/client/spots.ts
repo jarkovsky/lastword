@@ -105,8 +105,10 @@ export class Spots {
     const left = (from: DOMRect): Spot[] => (from.left - GAP - width >= EDGE ? [{ side: 'left', dx: from.left - rect.left, dy: level, tall: most }] : []);
 
     // A card that grows stays on its side for as long as there is enough room: it does not jump away from who types in it.
+    // Where it would lie on the element around its part, it stays only while it is whole.
     const stays = kept?.side === 'below' ? under(rect) : kept?.side === 'above' ? over(rect) : null;
-    if (stays && !keep && stays.tall >= Math.min(height, ENOUGH_ROOM) && clear(stays)) return stays;
+    const enough = (spot: Spot): boolean => spot.tall >= height || (spot.tall >= ENOUGH_ROOM && apart(boxAt(spot, rect, width, spot.tall), around));
+    if (stays && !keep && enough(stays) && clear(stays)) return stays;
 
     const places = [
       ...(keep ? [under(keep), over(keep), ...right(keep), ...left(keep)] : []),

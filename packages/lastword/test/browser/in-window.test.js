@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe } from 'node:test';
 import { until } from '../support.js';
 import { viteDemo } from './support/demo.js';
-import { click, clickMarker, switchOn } from './support/input.js';
+import { click, clickMarker, pinNote, switchOn } from './support/input.js';
 import { noteField, rect, typed, ui } from './support/ui.js';
 import { outOfWindow } from './support/window.js';
 
@@ -109,6 +109,30 @@ describe('the edges of the window', () => {
         await ui(page, '.popover .item').waitFor({ state: 'detached' });
       }
     }
+  });
+
+  test('a card that outgrows the room under an element goes beside it, and not over it', { mode: 'note' }, async (page) => {
+    plan({ mode: 'apply' });
+    const element = page.locator('.card').nth(1);
+    await pinNote(page, element, 'Say it in another way', 0.5, 0.03);
+    await page.keyboard.press('Escape');
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0].status === 'landed', 'the note to be answered');
+
+    // Under what the element says there is room for the card as it opens, and a little more.
+    await element.evaluate((one) => window.scrollBy({ top: one.getBoundingClientRect().bottom - (window.innerHeight - 290), behavior: 'instant' }));
+    await page.waitForTimeout(400);
+    const marker = await ui(page, '.marker').boundingBox();
+    await page.mouse.click(marker.x + marker.width / 2, marker.y + marker.height / 2);
+    await ui(page, '.popover .item').waitFor();
+    await page.waitForTimeout(260);
+    const [opened, box] = [await rect(ui(page, '.popover')), await rect(element)];
+    assert.ok(opened.top > box.top + box.height / 2, 'the card opens under the element');
+    await click(page, ui(page, '.popover textarea'));
+    await page.keyboard.type(LONG);
+    await whole(page, 'the card with an answer');
+    const [grown, now] = [await rect(ui(page, '.popover')), await rect(element)];
+    assert.ok(grown.left >= now.right || grown.right <= now.left || grown.top >= now.bottom || grown.bottom <= now.top, 'the element is in sight');
   });
 
   test('a card that is taller than the room there is scrolls inside itself', { mode: 'note' }, async (page) => {

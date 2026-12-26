@@ -1,3 +1,4 @@
+import { around } from './bounds.js';
 import { type Child, h, solid } from './build.js';
 import { linesOf } from './dom.js';
 import type { Editor } from './editor.js';
@@ -87,13 +88,12 @@ export class Popover implements Part {
     const element = card.element?.isConnected ? card.element : null;
     // The card of a marker keeps clear of the whole element, not only of the words that are marked.
     const own = card.kind === 'items' ? element?.getBoundingClientRect() : undefined;
-    const left = own ? Math.min(own.left, rect.left) : rect.left;
     this.editor.spots.put('pop', this.pin, this.el, {
       subject: card,
       anchor: card.anchor?.() ?? element,
       rect,
       wide: card.wide,
-      around: own && new DOMRect(left, rect.top, Math.max(own.right, rect.right) - left, rect.height),
+      around: own && around(own, rect),
       keep: (own && card.compared?.(own)) ?? undefined,
       words: () => (element ? linesOf(element) : []),
     });

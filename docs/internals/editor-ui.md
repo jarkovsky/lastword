@@ -103,7 +103,7 @@ One rule, in one place: `Pins.place` in `src/client/pins.ts` moves a pin as far 
 
 - **An outline** is laid over its element, wherever that is, and is not moved (`laid`). It is drawn 4 pixels outside the element, or less where the window ends sooner.
 - **A card** is put by `Spots.put` in `src/client/spots.ts`, the one next to a text and the one of a marker alike. It takes the first place that has room for all of it. When none has, it is fitted into the most room under or over its element and scrolls inside itself. Only when there is hardly any does it lie over the element, where it hides the fewest words.
-- **A card that grows** stays on its side while that has enough room, so that it does not jump away from the person who types in it.
+- **A card that grows** stays on its side while that has enough room, so that it does not jump away from the person who types in it. Where staying would leave it on the element, it stays only while it is whole.
 - **In the middle of a scroll** nothing is decided anew: each part keeps its place against its element. The browser holds it there, and a script would be a frame behind.
 - **The agent's card** gives way before the tools do: its conversation first, then the box for writing.
 
