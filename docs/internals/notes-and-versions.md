@@ -86,4 +86,4 @@ It does so only when every file is as it put it in. Otherwise it writes nothing,
 
 A version is shown as its picture, in a pin over the element at its own size (`src/client/flip.ts`). The page is not changed, and flipping moves nothing of the editor's. The version being tried is the element itself.
 
-The card first keeps clear of the element and of its largest picture (`keep` in `Spots.beside`), and is kept short for that. Where the window has no such room, the card steps back to its tabs while a tab or an arrow key is held (`Peek.hold`).
+The card first keeps clear of the element and of its largest picture (`keep` in `Spots.put`), and is kept short for that. Where the window has no such room, the card steps back to its tabs while a tab or an arrow key is held (`Peek.hold`).

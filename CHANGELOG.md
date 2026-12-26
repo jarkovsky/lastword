@@ -8,6 +8,7 @@ After an update, restart your dev server.
 
 - An editor that you left open is there sooner on the first load after an update. The browser asks for all of its scripts at once.
 - **Hold to see original** no longer stays away from a note's card that you closed and opened again while the picture was on its way.
+- **Nothing the editor draws is cut off by the edge of the window**, also when you edit a header at the very top. A card that has no room beside its text scrolls inside itself, and does not cover the text.
 
 ## 0.6.0 (2026-12-26)
 

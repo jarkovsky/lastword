@@ -1,8 +1,12 @@
 import { h } from './build.js';
+import { windowBox } from './bounds.js';
 import type { Pin, Pins } from './pins.js';
 
 /** How far outside the box of its element an outline is drawn. */
 const AWAY = 4;
+
+/** The same for an edge of the element that is `room` from the edge of the window: no farther out than that. An edge that is out of the window takes its line with it. */
+const away = (room: number): number => (room < 0 ? AWAY : Math.min(AWAY, room));
 
 /** The line around an element. Every outline is the same box, so that picking what the pointer is over moves nothing. */
 export class Outline {
@@ -15,7 +19,7 @@ export class Outline {
     look: string,
   ) {
     this.el = h('div', { class: `outline ${look}` });
-    this.pin = pins.create(layer, { clipped: true });
+    this.pin = pins.create(layer, { clipped: true, laid: true });
     this.pin.root.append(this.el);
   }
 
@@ -26,10 +30,13 @@ export class Outline {
       this.pin.show(false);
       return null;
     }
-    const size = { width: `${Math.round(rect.width + 2 * AWAY)}px`, height: `${Math.round(rect.height + 2 * AWAY)}px` };
+    const view = windowBox();
+    const left = away(rect.left);
+    const top = away(rect.top);
+    const size = { width: `${Math.round(rect.width + left + away(view.right - rect.right))}px`, height: `${Math.round(rect.height + top + away(view.bottom - rect.bottom))}px` };
     // Written only when it changes: this runs on every frame.
     if (this.el.style.width !== size.width || this.el.style.height !== size.height) Object.assign(this.el.style, size);
-    this.pins.place(this.pin, element, rect.left - AWAY, rect.top - AWAY);
+    this.pins.place(this.pin, element, rect.left - left, rect.top - top);
     return rect;
   }
 }

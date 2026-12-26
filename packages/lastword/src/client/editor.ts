@@ -78,10 +78,7 @@ export class Editor {
       mayReload: () => !this.unsaved,
     });
     this.stage = new Stage(this, host);
-    this.spots = new Spots(
-      () => this.stage.pins.settled,
-      () => this.agentCard.box,
-    );
+    this.spots = new Spots(this.stage.pins, () => this.agentCard.box);
     this.clips = new Clips(this);
     this.outbox = new Outbox(this);
     this.rail = new Rail(this);
