@@ -35,7 +35,8 @@ It checks every file before it writes any. If one cannot be written, the others 
 The agent puts the note back instead when:
 
 - a file was also changed by something else, such as you saving it;
-- the run was stopped or killed, or carried other changes too;
+- the dev server was killed while Claude Code worked, or Claude Code was stopped before it had said all it changed;
+- the run carried other changes too;
 - a file may hold secrets, such as `.env` or a private key. Last Word keeps no copy of those and never writes them;
 - a file is outside your project, behind a link, in `node_modules` or a build folder, not text, or larger than 1 MB;
 - the project has more than 20,000 files or 32 MB of text, or one run changed more than 50 files;

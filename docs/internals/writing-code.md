@@ -55,7 +55,8 @@ The record is marked `incomplete`, and never written from, when:
 - something else changed one of the files, or the run carried other edits;
 - a file is outside the project, behind a link, not text, or larger than is kept;
 - a file may hold secrets;
-- the run was cut off. `Ledger.began` in `src/hub/ledger.ts` marks a run as cut off from its start until `Ledger.ended`, so that a killed hub leaves a record that says so;
+- the run was stopped before it had said all it changed, and a file it did not name has changed;
+- the hub was killed during the run. `Ledger.began` in `src/hub/ledger.ts` marks a run as cut off from its start until `Ledger.ended`, so that a killed hub leaves a record that says so;
 - an agent of the person's own did the work.
 
 Never repair such a record. The agent puts the code back instead.
