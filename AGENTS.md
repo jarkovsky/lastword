@@ -15,7 +15,7 @@ Run these in the root of the repository.
 | `pnpm test:browser` | Compile, then drive both demos in a real browser |
 | `pnpm dev`, in `examples/vite-demo` or `examples/next-demo` | Start a demo with the editor in it |
 
-The browser tests need a Chromium: an installed Chrome, or `pnpm --filter lastword exec playwright-core install --no-shell chromium`. Without one they are skipped, and so is a demo whose dev server is already running.
+The browser tests need a Chromium: an installed Chrome, or `pnpm --filter lastword exec playwright-core install --no-shell chromium`. Without one they are skipped, or fail when `LASTWORD_REQUIRE_BROWSER` is 1. Each test file runs on a copy of its demo, in the git-ignored `.demos`, so a demo you are running can stay up.
 
 ## Where things are
 
@@ -40,7 +40,7 @@ Unit tests are in `packages/lastword/test`, browser tests in `test/browser` belo
 
 **The bridge owns stdout.** `lastword mcp` speaks MCP over it. Nothing in `src/mcp`, or in what that imports, may print there.
 
-**Two packages are installed with this one**, the parser and `magic-string`, because what it brings lands in someone's lockfile. The MCP SDK is for the tests only; `src/mcp/stdio.ts` speaks the few messages needed. Test: "what is installed with the package is the parser and the text patcher, and nothing else".
+**Two packages are installed with this one**, the parser and `magic-string`, because what it brings lands in someone's lockfile. The MCP SDK is for the tests only; `src/mcp/stdio.ts` speaks the few messages needed. Test: "the parser and the text patcher are all that is installed with it".
 
 **Nothing installs or fetches a package.** The name on npm belongs to others, and fetching it would run their code. `setup` never runs a package manager. Whatever the tool writes or prints uses `npx --no lastword` or the path of the installed `dist/cli.js`.
 

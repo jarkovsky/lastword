@@ -18,7 +18,7 @@ const seen = (extra = {}) => ({
   ...extra,
 });
 
-test('a transition is handed over with its timing, its keyframes and when it started on the clip’s clock', () => {
+test('a transition is handed over with its timing, its keyframes and its start', () => {
   assert.deepEqual(movementOf(seen(), 1000), {
     kind: 'transition',
     property: 'transform',
@@ -52,7 +52,7 @@ test('an endless animation says so, and what is long or many is cut and counted'
   assert.equal(movementOf(seen({ kind: 'script', timing: { duration: 'auto' } }), 0).duration, 0);
 });
 
-test('what moved is put in the order it started, as many as are kept, and the rest counted', () => {
+test('what moved is put in the order it started, and the rest counted', () => {
   assert.equal(motionOf([], 0), undefined);
   const many = Array.from({ length: 15 }, (_, index) => seen({ element: `src/App.tsx:${index + 1}:3`, startedAt: 2000 - index * 100 }));
   const motion = motionOf(many, 0);

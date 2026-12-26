@@ -28,7 +28,7 @@ It hears no clicks, no keys typed into an edit, and no pointer movement (`src/cl
 
 ### Never cancel what comes before `mousedown`
 
-An edit starts from `mousedown`. A browser that sees `pointerdown` or `touchstart` cancelled sends no mouse events after it. `cancelsDefault` in `src/client/events.ts` decides. Test: "what comes before mousedown is never cancelled, or a real mouse could not start an edit".
+An edit starts from `mousedown`. A browser that sees `pointerdown` or `touchstart` cancelled sends no mouse events after it. `cancelsDefault` in `src/client/events.ts` decides. Test: "what comes before mousedown is never cancelled".
 
 ### Never type over hidden words or data
 
@@ -93,7 +93,7 @@ A marker, a tool and the round button change only their fill. No lift, no scale,
 
 A marker hides none of the words it marks (`markerSpot` in `src/client/marker-spot.ts`). It sits past the end of their last line, or above the end of their first line when there is no room. On something that holds blocks of its own, such as a card, it sits on the top edge.
 
-Test: "nothing the editor draws moves or grows under the pointer, and picking what is under it moves no outline".
+Test: "nothing the editor draws moves or grows under the pointer".
 
 ## Where things stand
 
@@ -114,7 +114,7 @@ The tools and the head of the agent's card can be dragged (`src/client/drag.ts`)
 
 `CardHead.fit` in `src/client/card-head.ts` fits it to its width each time it is drawn, shown or resized. The agent's own words give way first, then the word on **Stop**, then the later parts of where the changes stand, which are counted together. What is left out is in the buttons' titles.
 
-Something new in the head needs a place in that order, and a case in the test "the head of the agent's card cuts no word, in any state, in each of its places and as narrow as a phone".
+Something new in the head needs a place in that order, and a case in the test "the head of the agent's card cuts no word, even as narrow as a phone".
 
 ## Keyboard and explanations
 
@@ -124,7 +124,7 @@ Tab from the last stop goes to the first, and Shift+Tab from the first to the la
 
 Hidden, the editor is its button alone, and Tab passes it like any button of the page.
 
-Test: "Tab and Shift+Tab go round the editor from every card and box that takes the keyboard, and never into the page".
+Test: "Tab goes round the editor from every card and box, never into the page".
 
 ### Explain what a word cannot
 

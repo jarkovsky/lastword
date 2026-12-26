@@ -7,19 +7,19 @@ const shown = (pieces) => pieces.map((piece) => (piece.kind === 'changed' ? `[${
 /** `count` words that say where they are: w1 w2 w3, from `from` on. */
 const words = (from, count) => Array.from({ length: count }, (_, k) => `w${from + k}`).join(' ');
 
-test('one changed word is marked in both wordings, and the rest of the sentence is left as it is', () => {
+test('one changed word is marked in both wordings, and nothing else is', () => {
   const { before, after } = wordDiff('Send your invoices in seconds.', 'Send your invoices in minutes.');
   assert.equal(shown(before), 'Send your invoices in [seconds].');
   assert.equal(shown(after), 'Send your invoices in [minutes].');
 });
 
-test('words that change together are marked as one, not one by one with the spaces between them left out', () => {
+test('words that change together are marked as one', () => {
   const { before, after } = wordDiff('Create stunning invoices that delight.', 'Make plain invoices fast that delight.');
   assert.equal(shown(before), '[Create stunning] invoices that delight.');
   assert.equal(shown(after), '[Make plain] invoices [fast ]that delight.');
 });
 
-test('a change that is mostly new words keeps the few that stayed, and no mark starts or ends with a space', () => {
+test('a change that is mostly new words keeps the few that stayed', () => {
   const { before, after } = wordDiff(
     'Effortlessly create stunning invoices that elevate your brand and delight your customers.',
     'Invoices that look good.',
@@ -60,7 +60,7 @@ test('the same wording twice, and an empty one, are not marked', () => {
   assert.deepEqual(wordDiff('', 'New words'), { before: [], after: [{ text: 'New words', kind: 'changed' }] });
 });
 
-test('a long text keeps a few words on each side of a change and leaves out the rest of what stayed the same', () => {
+test('a long text keeps a few words on each side of a change', () => {
   const was = `${words(1, 30)} old ${words(31, 30)} gone ${words(61, 30)}`;
   const now = `${words(1, 30)} new ${words(31, 30)} here ${words(61, 30)}`;
   const { before, after } = wordDiff(was, now);
@@ -75,13 +75,13 @@ test('a long text keeps a few words on each side of a change and leaves out the 
   assert.equal(shown(short.before), `${words(1, 12)} [old]`);
 });
 
-test('words added in the middle of a long text keep their place between the two runs around them', () => {
+test('words added in the middle of a long text keep their place', () => {
   const { before, after } = wordDiff(`${words(1, 40)} ${words(41, 40)}`, `${words(1, 40)} added ${words(41, 40)}`);
   assert.equal(shown(before), `… ${words(33, 8)} ${words(41, 8)} …`);
   assert.equal(shown(after), `… ${words(33, 8)} [added ]${words(41, 8)} …`);
 });
 
-test('two very long texts that differ throughout are marked between what they start and end with', () => {
+test('two very long texts are marked between what they start and end with', () => {
   const many = (word) => Array.from({ length: 400 }, (_, k) => `${word}${k}`).join(' ');
   const { before, after } = wordDiff(`Start ${many('a')} end.`, `Start ${many('b')} end.`);
   assert.equal(before[0].text, 'Start ');

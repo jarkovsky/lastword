@@ -64,7 +64,7 @@ test('refuses callers without the token, and hosts that are not this machine', a
   assert.equal(await raw('/health'), 200);
 });
 
-test('the stream of events opens with a ticket that serves once, for that stream and for a few seconds, and never with the token in its address', async (t) => {
+test('the stream opens with a ticket that serves once, never with the token', async (t) => {
   /** Opens the stream as a page's browser does, with no header unless one is given, and closes it again: gives how it was answered. */
   const stream = async (query, headers = {}) => {
     const stop = new AbortController();
@@ -102,14 +102,14 @@ test('the stream of events opens with a ticket that serves once, for that stream
   assert.equal(await stream(`ticket=${many.at(-1)}`), 200);
 });
 
-test('a request that is not JSON, or is too large, is told so, and is no failure of the hub', async () => {
+test('a request that is not JSON, or is too large, is told so', async () => {
   const post = (body) => fetch(`${base}/api/dismiss`, { method: 'POST', headers: { 'x-lastword-token': hub.token }, body });
   assert.equal((await post('{"ids":')).status, 400);
   assert.equal((await post(JSON.stringify({ ids: ['x'.repeat(3 * 1024 * 1024)] }))).status, 413);
   assert.equal((await post('{"ids":[]}')).status, 200);
 });
 
-test('nobody else on the machine can look into the folder that holds the token and what the agent wrote', async () => {
+test('nobody else on the machine can read the folder that holds the token', async () => {
   assert.equal(statSync(join(root, '.lastword')).mode & 0o777, 0o700);
   // One that an earlier release made, open to everyone, is closed.
   const older = folder('hub-older');
@@ -118,7 +118,7 @@ test('nobody else on the machine can look into the folder that holds the token a
   assert.equal(statSync(join(older, '.lastword')).mode & 0o777, 0o700);
 });
 
-test('serves the scripts at addresses that name their build, which a browser keeps, and finds the build anew for every page', async () => {
+test('the scripts are served at addresses that name their build', async () => {
   const found = await fetch(`${base}/client/start.js`, { redirect: 'manual' });
   assert.equal(found.status, 302);
   assert.equal(found.headers.get('cache-control'), 'no-store');
@@ -178,7 +178,7 @@ test('an edit goes from the page to the agent and is confirmed in source', async
   assert.equal(state.edits[0].confirmedBy, 'source');
 });
 
-test('the page can confirm an edit before the agent reports, and the report does not undo that', async () => {
+test('a report does not undo what the page has confirmed', async () => {
   await call('POST', '/api/edits', edit('b1', 'New words', 'Newer words'));
   await call('POST', '/api/send', { ids: ['b1'] });
   await call('GET', '/agent/work?agent=t');
@@ -246,7 +246,7 @@ test('an edit the agent has in hand cannot be replaced from the page', async () 
   assert.equal(kept.before, 'New words');
 });
 
-test('an agent that asks again gets back what it took and never reported; another agent does not', async () => {
+test('an agent that asks again gets back what it took and never reported', async () => {
   // "a2" is still in the hands of agent "t": the person turned its change down, or stopped it.
   const other = (await call('GET', '/agent/work?agent=other')).body;
   assert.deepEqual(other.edits, []);
@@ -327,7 +327,7 @@ test('an edit sent before the dev server was restarted is still confirmed in the
   }
 });
 
-test('a picture of how a note\'s element looked is kept beside the note, and goes with it', async () => {
+test("the picture of a note's element is kept beside it, and goes with it", async () => {
   const note = { ...edit('look-note', '', ''), kind: 'note', note: 'Make this stand out' };
   const look = { html: '<header style="color:red">Old words</header>', width: 320, height: 48.5, mark: 'abc123', index: 1, of: 3 };
   const file = join(root, '.lastword/looks/look-note.json');
@@ -397,7 +397,7 @@ test('edits are kept on disk', async () => {
   }
 });
 
-test('a place in the code is opened in the person\'s editor, and only inside the project', async () => {
+test('a place in the code is opened, and only inside the project', async () => {
   // A script stands in for the editor, so no real one is opened.
   const editor = fileURLToPath(new URL('./fixtures/fake-editor.mjs', import.meta.url));
   // Should it not start, no real one is found in its place: there is only node on the path, not even `ps` to list what runs.

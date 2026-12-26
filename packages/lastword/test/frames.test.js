@@ -15,7 +15,7 @@ test('a page that stood still is two pictures: how it was at the start and at th
   assert.equal(difference(flat(120), flat(130)), 0);
 });
 
-test('one sudden change is kept at the moment it happened, however long the page stands after it', () => {
+test('one sudden change is kept at the moment it happened', () => {
   assert.deepEqual(pickFrames(samples((index) => flat(index < 23 ? 120 : 250)), 8), [0, 23, 49]);
   // A small part of the page that changes, such as the words on a button, is a change too.
   const label = samples((index) => flat(120).map((grey, point) => (index >= 31 && point < 6 ? 255 : grey)));
@@ -50,7 +50,7 @@ test('a recording of one or two samples is kept whole', () => {
   assert.deepEqual(pickFrames([flat(1), flat(1)], 8), [0, 1]);
 });
 
-test('a frame that shows something for itself alone is a flash, and a thing that moves on is not', () => {
+test('a frame that shows something for itself alone is a flash', () => {
   // A bar of dark points that moves along a row one point a frame: each frame differs from the one before, and nothing comes back.
   const bar = (from) => flat(240).map((grey, point) => (point >= from && point < from + 20 ? 30 : grey));
   assert.equal(flashed(bar(10), bar(11), bar(12)), false);

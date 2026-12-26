@@ -1,20 +1,16 @@
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
-import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { Demo, click, retype, typed, ui, until, viteDev } from './support.js';
+import { until } from '../support.js';
+import { viteDemo } from './support/demo.js';
+import { click, retype } from './support/input.js';
+import { typed, ui } from './support/ui.js';
 
 /**
  * What a page loads of the editor, and when: the round button at once, and all the rest when it is called for. A press
  * that comes before the rest is there is not lost.
  */
 
-const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/vite-demo/', import.meta.url))), ['src/App.tsx']);
-const { skip, open, recorded, tidy } = demo;
-const TIMEOUT = 60_000;
-
-before(() => demo.start(viteDev));
-after(() => demo.stop());
+const demo = viteDemo();
+const { recorded, test } = demo;
 
 const script = (url) => /\/client\/\w[\w-]*\.js/.test(url);
 /** Keeps the editor itself from coming until it is let through. */
@@ -28,8 +24,7 @@ async function holdBack(page) {
   return release;
 }
 
-test('a hidden editor loads its button, and the rest once the page has loaded and is idle', { skip, timeout: TIMEOUT }, async () => {
-  const page = await open('', 'off', { hidden: true });
+test('a hidden editor loads its button first, and the rest when the page is idle', { hidden: true }, async (page) => {
   const release = await holdBack(page);
   const asked = [];
   page.on('request', (request) => script(request.url()) && asked.push(request.url().replace(/.*\//, '')));
@@ -41,11 +36,9 @@ test('a hidden editor loads its button, and the rest once the page has loaded an
   assert.ok(asked.length <= 25, `${asked.length} files with the button: ${asked}`);
   assert.equal(await page.evaluate(() => document.readyState), 'complete', 'not before the page has loaded');
   release();
-  await tidy(page);
 });
 
-test('a press on the button, or a key, that comes before the editor is loaded is done once it is', { skip, timeout: TIMEOUT }, async () => {
-  const page = await open('', 'off', { hidden: true });
+test('a press that comes before the editor is done once it is there', { hidden: true }, async (page) => {
   const calls = {
     'a click': () => click(page, ui(page, '.launcher')),
     'the key that shows it': () => page.keyboard.press('Alt+L'),
@@ -71,22 +64,18 @@ test('a press on the button, or a key, that comes before the editor is loaded is
     await page.keyboard.press('Alt+L');
     await ui(page, '.launcher.on').waitFor();
   }
-  await tidy(page);
 });
 
-test('the key of the mode a tab was left in keeps it on when it comes before the editor', { skip, timeout: TIMEOUT }, async () => {
-  const page = await open('', 'edit');
+test('the key of a mode never switches it off before the editor is there', async (page) => {
   const release = await holdBack(page);
   await page.reload();
   await page.waitForFunction(() => document.querySelector('last-word-root'));
   await page.keyboard.press('Alt+E');
   release();
   await ui(page, '.rail .tool.on[data-mode="edit"]').waitFor();
-  await tidy(page);
 });
 
-test('an editor that could not be loaded is loaded by the next press', { skip, timeout: TIMEOUT }, async () => {
-  const page = await open('', 'off', { hidden: true });
+test('an editor that could not be loaded is loaded by the next press', { hidden: true }, async (page) => {
   await page.route('**/client/editor.js*', (route) => route.abort());
   await page.reload();
   await click(page, ui(page, '.launcher.on'));
@@ -99,21 +88,17 @@ test('an editor that could not be loaded is loaded by the next press', { skip, t
   await page.unroute('**/client/editor.js*');
   await click(page, ui(page, '.launcher.on'));
   await ui(page, '.rail').waitFor();
-  await tidy(page);
 });
 
-test('a page loaded again asks for one script, and gets the rest from its browser', { skip, timeout: TIMEOUT }, async () => {
-  const page = await open('', 'off', { hidden: true });
+test('a page loaded again asks for one script only', { hidden: true }, async (page) => {
   await page.waitForTimeout(500);
   await page.reload();
   await ui(page, '.launcher.on').waitFor();
   const fetched = await page.evaluate(() => performance.getEntriesByType('resource').filter((entry) => /\/(client|shared)\/[\w-]+\.js/.test(entry.name) && entry.transferSize > 0).map((entry) => entry.name));
   assert.ok(fetched.length <= 1, fetched.join(' '));
-  await tidy(page);
 });
 
-test('hidden or not, a page loaded again shows what was changed and not sent, and says how much waits', { skip, timeout: TIMEOUT }, async () => {
-  const page = await open();
+test('a page loaded again with the editor hidden shows what was changed', async (page) => {
   await retype(page, page.locator('main h1'), 'Paid sooner');
   await recorded();
   await page.keyboard.press('Alt+L');
@@ -122,5 +107,4 @@ test('hidden or not, a page loaded again shows what was changed and not sent, an
   await page.locator('main h1:text-is("Paid sooner")').waitFor();
   assert.equal(await ui(page, '.launcher .badge').textContent(), '1');
   assert.equal(await ui(page, '.rail').isVisible(), false);
-  await tidy(page);
 });

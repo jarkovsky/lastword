@@ -17,7 +17,7 @@ after(() => {
   }
 });
 
-test('a dev server that finds a hub on its way out waits for it to go, and starts another', async () => {
+test('a dev server that finds a hub on its way out waits, and starts another', async () => {
   const root = folder('ensure');
   // A hub between deciding to stop and being gone: it still answers, and takes on nobody.
   const leaving = await startHub(root, { onParent: () => false });

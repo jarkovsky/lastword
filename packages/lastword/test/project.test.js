@@ -94,7 +94,7 @@ test('does not look inside node_modules', () => {
   assert.equal(index.count('Get paid faster'), 1);
 });
 
-test('reads a page in a folder named build or public, and no output folder of a package', () => {
+test('reads a page in a folder named build, and no output folder of a package', () => {
   const index = project({
     'app/build/page.tsx': 'export default () => <h1>Build it</h1>;\n',
     'app/public/page.tsx': 'export default () => <h1>Open to all</h1>;\n',
@@ -159,7 +159,7 @@ const row = (source, text, file, opening) => ({
   callers: [stampIn(source, 'src/before-after.tsx', '<p '), stampIn(source, file, opening)],
 });
 
-test('follows the text a component shows back to the list its caller wrote out and handed it', () => {
+test('follows a text back to the list its caller wrote out and handed over', () => {
   const index = project(traced);
   const found = index.resolve(row(traced, 'Data that updates automatically.', 'src/home-page.tsx', '<BeforeAfter'));
   assert.equal(found.kind, 'literal');
@@ -171,7 +171,7 @@ test('follows the text a component shows back to the list its caller wrote out a
   assert.equal(index.resolve(row(traced, 'Numbers you can trust.', 'src/home-page.tsx', '<BeforeAfter')).source.line, 4);
 });
 
-test('follows a list mapped where it is written, an object read by its keys, and a prop read through an alias', () => {
+test('follows a list mapped where it is written, and a prop read by an alias', () => {
   const index = project(traced);
   const at = (file, opening) => stampIn(traced, file, opening);
   const item = index.resolve({ text: 'Works offline', parent: at('src/features.tsx', '<li '), callers: [at('src/features.tsx', '<ul>'), at('src/features.tsx', '<section')] });
@@ -314,7 +314,7 @@ test('does not follow a name that may stand for something else where it is used'
   assert.equal(project(left).resolve({ text: 'Item words', parent: again('<li ', 1), callers: [again('<ul>', 2)] }).confidence, 'traced');
 });
 
-test('does not follow a prop unless the element in the chain is the one that rendered the component', () => {
+test('follows a prop only when the element in the chain rendered the component', () => {
   const card = 'export function Card({ children }) {\n  return <div className="card">{children}</div>;\n}\n';
   const source = {
     'src/before-after.tsx': BEFORE_AFTER,
@@ -531,7 +531,7 @@ test('does not follow a list whose items can be reached another way', () => {
   assert.deepEqual([found.confidence, found.source.line], ['traced', 1]);
 });
 
-test('does not follow a name inside a namespace, or a component its file gives another value', () => {
+test('does not follow a name inside a namespace, or one given another value', () => {
   const source = {
     'src/forms.tsx': [
       "const label = 'Send';",
@@ -570,7 +570,7 @@ test('does not follow a name inside a namespace, or a component its file gives a
   assert.deepEqual(kept.resolve(title).source.file, 'src/page.tsx');
 });
 
-test('does not follow a prop when the text may be in another of the component, made where no stamp shows it', () => {
+test('does not follow a prop when an element without a stamp may show the text', () => {
   const card = (body) => ['export function Card({ title, extra, Inner }) {', `  return ${body};`, '}', "const NESTED = 'Details';", ''].join('\n');
   const page = (extra) =>
     ["import { Card } from './card';", "const OUTER = 'Details';", "const INNER = 'Details';", 'export function Page() {', `  return <main><Card title={OUTER} ${extra} /></main>;`, '}', ''].join('\n');
@@ -610,7 +610,7 @@ test('does not follow a prop when the text may be in another of the component, m
   }
 });
 
-test('does not follow a prop when other code than React may read the element that rendered the component', () => {
+test('does not follow a prop when other code than React may read the element', () => {
   const card = 'export function Card({ title }) {\n  return <div><h2>{title}</h2></div>;\n}\n';
   const page = (body, before = '') =>
     ["import { Card } from './card';", "const TITLES = ['Overview', 'Settings'];", before, 'export function Page() {', `  return ${body};`, '}', ''].join('\n');
@@ -647,7 +647,7 @@ test('does not follow a prop when other code than React may read the element tha
   }
 });
 
-test('does not follow words when a method is called on what holds them, other than a map that shows them', () => {
+test('does not follow words when a method is called on what holds them', () => {
   const nav = (extra) =>
     ["const NAV = { tabs: ['Overview', 'Settings'] };", 'export function Nav({ active }) {', `  ${extra}`, '  return <nav>{NAV.tabs.map((tab) => <button key={tab}>{tab}</button>)}</nav>;', '}', ''].join('\n');
   const query = (source) => ({ text: 'Overview', parent: stampIn(source, 'src/nav.tsx', '<button'), callers: [stampIn(source, 'src/nav.tsx', '<nav>')] });
@@ -674,7 +674,7 @@ test('does not follow words when a method is called on what holds them, other th
   }
 });
 
-test('does not follow a text when what holds another string the element may show is handed on', () => {
+test('does not follow a text when what holds it is handed on', () => {
   const hero = (extra, inner = "{ title: 'Goodbye' }") =>
     ["const A = { title: 'Welcome' };", `const B = { inner: ${inner} };`, extra, 'export function Hero({ flag }) {', '  return <h1>{flag ? A.title : B.inner.title}</h1>;', '}', ''].join('\n');
   const query = (source) => ({ text: 'Welcome', parent: stampIn(source, 'src/hero.tsx', '<h1>'), callers: [] });
@@ -722,7 +722,7 @@ test('does not follow a prop of a component that reads its arguments', () => {
   assert.deepEqual([found.confidence, found.source.file, found.source.line], ['traced', 'src/page.tsx', 2]);
 });
 
-test('does not follow a prop when the element is put in another that is handed one component further', () => {
+test('does not follow a prop when the element is handed one component further', () => {
   const shared = {
     'src/card.tsx': 'export function Card({ title }) {\n  return <div><h2>{title}</h2></div>;\n}\n',
     // Clones the element inside the one it is handed, with words of its own.
@@ -768,7 +768,7 @@ test('sees a component given another value when a var inside it has the same nam
   assert.deepEqual(project(kept).resolve(query(kept)).source.file, 'src/page.tsx');
 });
 
-test('does not follow code from a file that changed since the project was last looked at', () => {
+test('does not follow code from a file that changed since it was last looked at', () => {
   const before = { 'src/p.tsx': ["const A = 'Hello';", "const B = 'Hello';", 'export function P() {', '  return <div><p>{A}</p></div>;', '}', ''].join('\n') };
   const after = before['src/p.tsx'].replace('<p>{A}</p>', '<p>{B}</p>') + '// Changed.\n';
   const query = { text: 'Hello', parent: stampIn(before, 'src/p.tsx', '<p>'), callers: [stampIn(before, 'src/p.tsx', '<div>')] };
@@ -826,7 +826,7 @@ test('takes the type arguments of a superclass for types, not for uses of a name
 
 // ---- A fixed prop of a component ----
 
-test('takes no prop of a component around the text for its place: the page names it only because it is around', () => {
+test('takes no prop of a component that is only around the text', () => {
   const source = {
     'src/layout.tsx': 'export function Layout({ title, children }) {\n  return <div><header>{title}</header><main>{children}</main></div>;\n}\n',
     'src/tabs.tsx': 'export function Tabs({ active, children }) {\n  return <nav data-active={active}>{children}</nav>;\n}\n',
@@ -877,7 +877,7 @@ test('takes no prop of a component around the text for its place: the page names
   assert.deepEqual([header.confidence, header.source.line, header.attribute], ['search', 2, 'title']);
 });
 
-test('takes a prop of the component the page names first only when it is copy and nothing else handed to it could be the words', () => {
+test('takes a prop only when it is copy, and nothing else could be the words', () => {
   const page = (body, before = '') => ["import { Banner, Button, Chip, Dialog, Tab, Tabs, Toggle } from 'ui-kit';", "const DATA = { tab: 'Home', label: 'Primary', sale: 'Sale', on: 'On' };", before, 'export function Page({ more }) {', `  return <main>${body}</main>;`, '}', ''].join('\n');
   // The same words in another file, so that a search alone could not tell which place the page shows.
   const other = "export const Other = () => <aside><Button label=\"Save\" /><Dialog title=\"Delete invoice\" /></aside>;\n";
@@ -940,7 +940,7 @@ test('matchTemplate needs some written words to hold on to', () => {
   ]);
 });
 
-test('the project is read ahead of the first question, and leaves room for others meanwhile', async () => {
+test('the project is read ahead of the first question, in turns with other work', async () => {
   const words = (page) => Array.from({ length: 200 }, (_, i) => `<p>Text ${i} of page ${page}</p>`).join('');
   const pages = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`src/Page${i}.tsx`, `export const Page = () => <main>${words(i)}</main>;`]));
   const index = project(pages);

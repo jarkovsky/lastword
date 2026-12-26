@@ -13,7 +13,7 @@ const note = (id, more = {}) => ({
 /** What a run wrote that changed one large file. */
 const large = (file) => ({ files: [{ file, before: 'a'.repeat(3.5 * MB), after: 'b'.repeat(3.5 * MB) }] });
 
-test('the whole files kept for all notes together have a limit: those of the notes touched longest ago go first, but never one an agent has or a version is in', () => {
+test('the files of the notes touched longest ago go first when there are too many', () => {
   const root = folder('ledger');
   const { edits, ledger } = openProject(root, true);
   edits.put(note('trying', { updatedAt: 1, versions: { count: 2, list: [], live: 1, dirty: true } }));
@@ -31,7 +31,7 @@ test('the whole files kept for all notes together have a limit: those of the not
   assert.ok(readdirSync(kept).reduce((sum, name) => sum + statSync(join(kept, name)).size, 0) <= 32 * MB);
 });
 
-test('what an earlier version kept of replacements with the state is still there for the agent, and is kept beside the note from then on', () => {
+test('what an earlier version kept with the state is still there for the agent', () => {
   const root = folder('ledger-old');
   mkdirSync(join(root, '.lastword'));
   const made = { list: [{ file: 'src/App.tsx', from: 'dark', to: 'light' }], partial: true };
