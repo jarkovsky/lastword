@@ -84,7 +84,6 @@ function describeMade({ list, partial }: MadeLog, seen: Seen): Described {
   }));
   return {
     ...(made.length ? { made } : {}),
-    ...(list.some((one) => one.shared) ? { madeWithOtherEdits: true } : {}),
     ...(partial ? { madeIsIncomplete: true } : {}),
   };
 }

@@ -2,10 +2,9 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { OWN_AGENT } from '../dist/hub/agents.js';
 import { describeEdit } from '../dist/agent/describe.js';
 import { openProject } from '../dist/hub/project.js';
-import { replaceOnce } from '../dist/hub/replace.js';
+import { swapOnce, swapped } from '../dist/hub/replace.js';
 import { filesOf } from '../dist/hub/said.js';
 import { folder, killedAt, stampOf, until, writeFiles } from './support.js';
 
@@ -156,7 +155,7 @@ test('no version goes in while an agent that reads the files itself makes those 
   // The hub's own agent is handed the files as they are without any version: they can be looked at meanwhile.
   it.hub.work.save(pinned('foot', 'footer', stampOf(APP, 'src/App.tsx', '<footer'), { versions: { count: 2 } }));
   it.hub.work.send(['foot']);
-  it.hub.work.takeEdits(OWN_AGENT);
+  it.hub.work.takeRun();
   it.show('hint', 1);
   assert.equal(it.note('hint').versions.live, 1);
 });
@@ -280,12 +279,14 @@ test('a version that git put back, whole or in part, is in the code once it is u
 });
 
 /** What an agent's run wrote for a note, kept as the hub keeps it. */
-function answered({ hub, root }, id, tag, file, from, into) {
+function answered({ hub, root, note }, id, tag, file, from, into) {
   hub.edits.put(pinned(id, tag, stampOf(APP, 'src/App.tsx', `<${tag}`), { status: 'landed' }));
   const before = readFileSync(join(root, file), 'utf8');
   const after = before.replace(from, into);
   writeFileSync(join(root, file), after);
-  hub.ledger.ended([id], { files: [{ file, before, after }] });
+  const calls = [{ tool: 'Edit', input: { old_string: from, new_string: into } }];
+  hub.ledger.began([note(id)], { wrote: () => undefined, end: () => ({ files: [{ file, before, after, calls }] }) });
+  hub.ledger.ended([]);
 }
 
 test('another note is rejected at once under a version in the same file, and the version stays on show', () => {
@@ -335,7 +336,7 @@ test('a note whose files git has put back is rejected without an agent', () => {
   answered(it, 'hint', 'p', 'src/styles.css', 'color: grey', 'color: black');
   it.write('src/styles.css', CSS);
   const rejected = it.hub.notes.reject('hint');
-  assert.deepEqual([rejected.direct, rejected.result], [true, 'The code is already as it was before this note.']);
+  assert.deepEqual([rejected.direct, rejected.result], [true, 'What was changed for this note is not in the code any more: src/styles.css. There was nothing left to put back.']);
 });
 
 test('a version that does not fit once another note is rejected stays out, and says why', () => {
@@ -523,6 +524,10 @@ test('a file with Windows line ends and a byte-order mark takes a version of sev
 });
 
 test('a text is replaced where it stands once, whatever line ends either has', () => {
+  const replaceOnce = (text, from, to) => {
+    const swap = swapOnce(text, from, to);
+    return swap && swapped(text, swap);
+  };
   assert.equal(replaceOnce('a\r\nb\r\nc', 'a\nb', 'x\ny\nz'), 'x\r\ny\r\nz\r\nc');
   assert.equal(replaceOnce('a\nb\nc', 'a\r\nb', 'x\r\ny'), 'x\ny\nc');
   // A file with both kinds: what is put in is like what was there, and the rest stays.

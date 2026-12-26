@@ -3,7 +3,6 @@ import { Clips, type Recorded, fewerClips, forgetClips } from './clips.js';
 import { type Edits, asWas, listOf, pinned } from './edits.js';
 import type { Ledger } from './ledger.js';
 import { Looks } from './looks.js';
-import { type Restored, planBack, toDo } from './restore.js';
 import type { Trial } from './trial.js';
 
 /** How many turns of a note's conversation are kept, and how long a request may be. */
@@ -16,6 +15,9 @@ type Stood = Pick<Edit, (typeof STANDS)[number]> & {
   /** How many turns the answer added to the note's history. */
   added: number;
 };
+
+/** What was said, with the full stop that it may lack. */
+export const sentence = (text: string): string => (/[.!?…]$/.test(text) ? text : `${text}.`);
 
 /** Notes as conversations: what was asked and answered stays with the note, and the person answers back or turns it down. */
 export class Notes {
@@ -85,35 +87,48 @@ export class Notes {
   /** The person turns down what was made of a note: the hub puts the code back when it is certain, and an agent otherwise. */
   reject(id: string): Edit | null {
     const edit = this.answered(id);
-    if (!edit || edit.undo || inRound(edit) || (edit.status === 'failed' && !edit.thread?.length)) return null;
-    // The code first: when the hub is killed meanwhile, the note stands as it did and can be rejected once more.
-    const back = this.ledger.direct ? this.back(edit) : null;
+    if (!edit || edit.undo || inRound(edit) || (edit.status === 'failed' && !edit.thread?.length && !edit.stopped)) return null;
+    // The code first: when the hub is killed meanwhile, the note stands as it did and can be rejected once more. A version
+    // that is on show steps aside, as it is no change to go on from.
+    const back = this.ledger.direct ? this.trial.aside(() => this.ledger.putBack(edit)) : undefined;
     this.turnOver(edit);
     edit.undo = true;
-    if (back?.ok) {
-      const { files } = back;
-      this.ledger.tellAgents(edit, files, 'put the code back as it was before a note, which the person rejected');
-      const changed = this.ledger.of(edit.id).some((turn) => turn.files.length);
-      const none = changed ? 'The code is already as it was before this note.' : 'Nothing in the code was changed for this note, so there was nothing to put back.';
-      this.done(edit, files.length ? `Last Word put the code back as it was before this note: ${listOf(files)}.` : none);
-      this.edits.log('done', files.length ? `Put back ${listOf(files)} as ${asWas(files)} before the note.` : none);
-      // The state says so before the record goes, which a second rejection would need.
-      this.edits.save();
-      this.atBefore(edit);
-    } else this.edits.handOver(edit, back?.why);
+    if (back?.ok) this.isBack(edit, back);
+    else this.edits.handOver(edit, back?.why);
     this.edits.changed();
     return edit;
   }
 
-  /** Puts the code back as it was before a note. A version that was put in the same files since steps aside for it. */
-  private back(edit: Edit): Restored {
-    const plan = planBack(this.ledger.of(edit.id));
-    if ('why' in plan) return plan;
-    const files = plan.changes.map((change) => change.file);
-    return this.trial.aside(files, () => this.ledger.write(toDo(this.edits.root, plan), edit));
+  /** Has the hub put back a rejected note that waits for an agent to do so, if it can by now. Says whether it did. */
+  putBack(edit: Edit): boolean {
+    const back = this.ledger.putBack(edit);
+    if (back.ok) this.isBack(edit, back);
+    return back.ok;
   }
 
-  /** The code is as it was before the note: nothing is left to put back, and what was recorded for it shows what is gone. */
+  /** The hub took what was changed for a rejected note out of the code. */
+  private isBack(edit: Edit, { files, changed, others, rest }: Extract<ReturnType<Ledger['putBack']>, { ok: true }>): void {
+    const list = listOf(files);
+    if (!files.length && changed.length) {
+      this.done(edit, `What was changed for this note is not in the code any more: ${listOf(changed)}. There was nothing left to put back.`);
+      this.edits.log('done', `What was changed for the note was not in the code any more: ${listOf(changed)}.`);
+    } else if (!files.length) {
+      this.done(edit, 'Nothing in the code was changed for this note, so there was nothing to put back.');
+      this.edits.log('done', 'Nothing in the code was changed for the note.');
+    } else if (others) {
+      this.done(edit, `Last Word took what was changed for this note out of the code: ${list}. Your other changes there stay.`);
+      this.edits.log('done', `Took what was changed for the note out of ${list}. Other changes there stay.`);
+    } else {
+      this.done(edit, `Last Word put the code back as it was before this note: ${list}.`);
+      this.edits.log('done', `Put back ${list} as ${asWas(files)} before the note.`);
+    }
+    // The state says so before the record goes, which a second rejection would need.
+    this.edits.save();
+    this.ledger.tookOut(edit.id, rest);
+    forgetClips(edit);
+  }
+
+  /** An agent put the code back as it was before the note: nothing is left to do that with, and what was recorded for it shows what is gone. */
   atBefore(edit: Edit): void {
     this.ledger.forget(edit.id);
     forgetClips(edit);
@@ -122,7 +137,7 @@ export class Notes {
   /** Last Word did what was asked of a note itself. */
   done(edit: Edit, result: string): void {
     this.settled(edit.id);
-    Object.assign(edit, { status: 'landed', confirmedBy: 'source', direct: true, stopped: undefined, previous: undefined, result, updatedAt: Date.now() } satisfies Partial<Edit>);
+    Object.assign(edit, { status: 'landed', confirmedBy: 'source', direct: true, stopped: undefined, previous: undefined, notWritten: undefined, result, updatedAt: Date.now() } satisfies Partial<Edit>);
   }
 
   /** The person stopped the agent after it had changed the code for a note: the note stands answered, so that the change stays in sight. */
@@ -142,6 +157,12 @@ export class Notes {
     } satisfies Partial<Edit>);
   }
 
+  /** The agent could not do what a note asks, and had changed the code for it by then: that is said, and can be rejected. */
+  leftHalf(edit: Edit, files: string[]): void {
+    edit.stopped = true;
+    edit.result = `${sentence(edit.result ?? 'The agent could not do this')} What it had changed is in the code: ${listOf(files)}.`;
+  }
+
   /** Moves what was asked and answered last into the note's history, and remembers how the note stood. */
   turnOver(edit: Edit): void {
     const now = Date.now();
@@ -150,10 +171,15 @@ export class Notes {
     if (edit.undo) thread.push({ by: 'person', text: '', at: edit.updatedAt, undo: true });
     else if (edit.note) thread.push({ by: 'person', text: edit.note, at: edit.updatedAt, ...(edit.clip ? { clip: edit.clip } : {}) });
     if (edit.result) thread.push({ by: edit.direct || edit.stopped ? 'lastword' : 'agent', text: edit.result, at: now });
-    const stood = Object.fromEntries(STANDS.map((key) => [key, edit[key]])) as Omit<Stood, 'added'>;
-    this.stood.set(edit.id, { ...stood, versions: structuredClone(edit.versions), added: thread.length - before });
+    this.remember(edit, thread.length - before);
     // It is sent as something new: what the agent said last is history, not a reason to try again.
     Object.assign(edit, { notWritten: undefined, clip: undefined, thread: thread.slice(-MAX_TURNS), status: 'pending' } satisfies Partial<Edit>);
+  }
+
+  /** Remembers how a note stands, for when the person takes back what is sent now. */
+  remember(edit: Edit, added = 0): void {
+    const stood = Object.fromEntries(STANDS.map((key) => [key, edit[key]])) as Omit<Stood, 'added'>;
+    this.stood.set(edit.id, { ...stood, versions: structuredClone(edit.versions), added });
   }
 
   /** Puts an edit an agent had, or was to get, back to where the person left it: waiting, or a note as it was answered. */

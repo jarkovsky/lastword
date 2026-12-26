@@ -42,12 +42,13 @@ Everything is in `.lastword/` in your project. Only your user can read that fold
 | `state.json` | Your changes, your notes with what was said about them, and versions you have not picked from |
 | `settings.json` | The model and the effort you picked |
 | `hub.json`, `hub.log` | The server's port and token, and its log |
-| `wrote/` | For a note: copies of the files Claude Code changed, and the pieces it replaced. For its versions: what the agent said each one changes |
+| `files/` | Copies of the files that were changed since your oldest open note, as they were after each change |
+| `wrote/` | For a note: the pieces Claude Code replaced. For its versions: what the agent said each one changes |
 | `live.json` | While a version is in your code: copies of the files it changed, as they were and as they are |
 | `looks/` | How an element looked before a note: its HTML and styles, with the data that was in it |
 | `clips/` | Clips you recorded for a note |
 
-What is kept for a note is deleted with the note. Of a file that may hold secrets no copy is kept, only the pieces the agent replaced in it.
+What is kept for a note is deleted when you resolve or reject it. A copy of a file stays while an older note that is still open needs it. Of a file that may hold secrets no copy is kept, only the pieces the agent replaced in it.
 
 You can delete the folder when the dev server is not running. Changes you have not sent, and the copies used to put a note back, go with it.
 

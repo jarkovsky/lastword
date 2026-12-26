@@ -183,7 +183,8 @@ export class Entry {
 
   /** Whether what an agent made of a note is there for the person to judge. */
   private get judged(): boolean {
-    return answered(this.edit) && (this.edit.status === 'landed' || !!this.edit.thread?.length);
+    const { edit } = this;
+    return answered(edit) && (edit.status === 'landed' || !!edit.thread?.length || !!edit.stopped);
   }
 
   /** Whether a note was rejected, and its change put back. */
@@ -253,6 +254,7 @@ export class Entry {
       say(has ? 'The code of this note is put back, and the page has it. What still looks different comes from something else.' : 'This still looks different from before the note. The page may not have the old code yet.');
       return !has;
     }
+    if (state === 'placed') say('This looks as it did, in another place.');
     if (state !== 'same' && state !== 'moved') return false;
     // A change of how the element moves does not show at rest, so loading the page again would show nothing new.
     if (state === 'moved' || aboutMovement(this.edit)) {

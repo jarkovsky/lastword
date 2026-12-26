@@ -3,9 +3,8 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSyn
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { Census } from '../dist/hub/census.js';
-import { recordTurn } from '../dist/hub/record.js';
-import { planBack } from '../dist/hub/restore.js';
-import { agentHub, folder, pause, until, workOf, writeFiles } from './support.js';
+import { planSwap } from '../dist/hub/restore.js';
+import { agentHub, folder, pause, recordTurn, until, workOf, writeFiles } from './support.js';
 
 /**
  * The census the hub takes of a project before a run of its own agent on a note, so that it can put back what the
@@ -85,6 +84,26 @@ test('a census keeps to its limits: 32 MB read, and 20,000 files seen', async ()
   rmSync(many, { recursive: true, force: true });
 });
 
+test('a census does not read again what was not touched since the last one', async () => {
+  const root = writeFiles(folder('census-again'), { 'src/a.tsx': 'a\n', 'src/b.tsx': 'b\n', 'src/c.tsx': 'c\n' });
+  const taken = async (last) => {
+    const read = [];
+    const census = await Census.gather(root, { read: (file) => read.push(file) }, last);
+    return { census, read: read.sort() };
+  };
+  const first = await taken();
+  assert.deepEqual(first.read, ['src/a.tsx', 'src/b.tsx', 'src/c.tsx']);
+  // Written a moment before that census: another write in the same moment might not show in the file's times.
+  assert.deepEqual((await taken(first.census)).read, first.read);
+  await pause(2100);
+  const settled = await taken(first.census);
+  assert.deepEqual(settled.read, first.read);
+  writeFiles(root, { 'src/b.tsx': 'B\n', 'src/d.tsx': 'd\n' });
+  const next = await taken(settled.census);
+  assert.deepEqual(next.read, ['src/b.tsx', 'src/d.tsx']);
+  assert.deepEqual(['a', 'b', 'c', 'd'].map((name) => next.census.before(`src/${name}.tsx`).toString()), ['a\n', 'B\n', 'c\n', 'd\n']);
+});
+
 test('a file that changes while the census is taken is not known to it', async () => {
   const files = { 'src/a.tsx': 'const a = "warm";\n', 'src/b.tsx': 'const b = "warm";\n' };
   const write = (root, file, content) => {
@@ -103,8 +122,8 @@ test('a file that changes while the census is taken is not known to it', async (
   assert.equal(census.before('src/b.tsx').toString(), files['src/b.tsx']);
   // The agent's tools write a file whole whatever it held, so its calls would explain any "before": it is not kept.
   const turn = recordTurn(census, [write(saved, 'src/a.tsx', 'const a = "light";\n')]);
-  assert.deepEqual(turn.incomplete, { code: 'not-kept', file: 'src/a.tsx' });
-  assert.deepEqual(planBack([turn]), { ok: false, why: turn.incomplete });
+  assert.deepEqual(turn.incomplete, { code: 'changed-meanwhile', file: 'src/a.tsx' });
+  assert.deepEqual(planSwap(turn), { ok: false, why: turn.incomplete });
 
   // A file that comes into a folder after the census listed it is not taken for one that was not there.
   const made = writeFiles(folder('census-made'), files);
@@ -117,14 +136,14 @@ test('a file that changes while the census is taken is not known to it', async (
   // A folder whose entries did not change while it was taken still says what was not there.
   assert.equal(later.before('other/c.tsx'), null);
   const over = recordTurn(later, [write(made, 'src/c.tsx', 'export const C = 1;\n')]);
-  assert.deepEqual(over.incomplete, { code: 'not-kept', file: 'src/c.tsx' });
+  assert.deepEqual(over.incomplete, { code: 'changed-meanwhile', file: 'src/c.tsx' });
 
   // The nearest case that is kept: the same writes, with nothing else changing while the census is taken.
   const still = writeFiles(folder('census-still'), files);
   const quiet = await Census.gather(still);
   const kept = recordTurn(quiet, [write(still, 'src/a.tsx', 'const a = "light";\n'), write(still, 'src/c.tsx', 'export const C = 1;\n')]);
   assert.equal(kept.incomplete, undefined);
-  assert.deepEqual(kept.files, [
+  assert.deepEqual(kept.files.map(({ calls: _, ...one }) => one), [
     { file: 'src/a.tsx', before: files['src/a.tsx'], after: 'const a = "light";\n' },
     { file: 'src/c.tsx', before: null, after: 'export const C = 1;\n' },
   ]);
@@ -152,6 +171,11 @@ const note = (id, tag = 'div') => ({
   updatedAt: 0,
 });
 
+/** A retyped element, which is always the agent's to do. */
+const block = (id) => ({ ...note(id), kind: 'block', note: undefined, beforeHtml: 'Hi', afterHtml: '<b>Hello</b>' });
+/** The agent has changed the code for it, and no page has shown it yet. */
+const changed = ({ status }) => status === 'applied';
+
 /**
  * Holds every census the hub takes, once it has read the files, until `release`, and counts how many are under way
  * at once. What happens meanwhile is what may happen while a census is taken, and what it found stays as it was.
@@ -159,7 +183,9 @@ const note = (id, tag = 'div') => ({
 function holdCensus() {
   const gather = Census.gather;
   const held = { started: 0, active: 0, most: 0 };
-  const gate = new Promise((resolve) => (held.release = resolve));
+  let gate;
+  held.hold = () => (gate = new Promise((resolve) => (held.release = resolve)));
+  held.hold();
   Census.gather = async function (...args) {
     held.started++;
     held.active++;
@@ -263,37 +289,92 @@ test('what Last Word put back is told to the next run when this one never starts
   }
 });
 
+test('what Last Word writes itself while the census is taken is not taken for the work of the next run', async () => {
+  const card = `${CARD}export const More = () => <p className="more">There</p>;\n`;
+  const read = () => readFileSync(join(root, 'src/Card.tsx'), 'utf8');
+  writeFileSync(join(root, 'src/Card.tsx'), card);
+  const held = holdCensus();
+  try {
+    held.release();
+    plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
+    await call('POST', '/api/edits', note('d1'));
+    await call('POST', '/api/send', { ids: ['d1'] });
+    await settled('d1');
+    // The files are read for the second note. Before its run begins, the first is rejected and a text is retyped.
+    held.hold();
+    plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: '"more"', to: '"more wide"' }] });
+    await call('POST', '/api/edits', note('d2', 'p'));
+    await call('POST', '/api/send', { ids: ['d2'] });
+    await until(() => held.started === 2, 'the census to begin');
+    assert.equal((await call('POST', '/api/reject', { id: 'd1' })).direct, true);
+    await call('POST', '/api/edits', { ...note('d3', 'p'), kind: 'text', note: undefined, before: 'There', after: 'Here', target: { parent: 'src/Card.tsx:2:27', callers: [], tag: 'p' } });
+    await call('POST', '/api/send', { ids: ['d3'] });
+    assert.equal((await editOf('d3')).direct, true);
+    held.release();
+    await settled('d2');
+    // Its agent is told, for it read the code in the run before.
+    assert.deepEqual(workOf(runs().at(-1)).lastWordChanged?.map((one) => one.file), ['src/Card.tsx']);
+    const back = await call('POST', '/api/reject', { id: 'd2' });
+    assert.deepEqual([back.direct, back.notWritten], [true, undefined]);
+    assert.equal(read(), card.replace('There', 'Here'));
+  } finally {
+    held.restore();
+    await call('POST', '/api/dismiss', { ids: ['d1', 'd2', 'd3'] });
+  }
+});
+
 test('an edit taken back while the census is taken is left out of the run', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), CARD);
   const from = runs().length;
   const held = holdCensus();
   try {
-    plan({ mode: 'apply', changes: [] });
-    await call('POST', '/api/edits', note('c4'));
-    await call('POST', '/api/edits', note('c5', 'section'));
-    await call('POST', '/api/send', { ids: ['c4', 'c5'] });
-    await until(() => held.started === 1, 'the census to begin');
-    await call('POST', '/api/recall', { id: 'c4' });
+    // A note that can be turned down is there, so what the texts change has to be known as well.
+    plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
     held.release();
-    await settled('c5');
-    assert.deepEqual(runs().slice(from).map((run) => workOf(run).edits.map((edit) => edit.id)), [['c5']]);
-    assert.equal((await editOf('c4')).status, 'pending');
+    await call('POST', '/api/edits', note('c4'));
+    await call('POST', '/api/send', { ids: ['c4'] });
+    await settled('c4');
+    held.hold();
+    plan({ mode: 'apply', changes: [] });
+    await call('POST', '/api/edits', block('c5'));
+    await call('POST', '/api/edits', block('c7'));
+    await call('POST', '/api/send', { ids: ['c5', 'c7'] });
+    await until(() => held.started === 2, 'the census to begin');
+    await call('POST', '/api/recall', { id: 'c7' });
+    held.release();
+    await settled('c5', changed);
+    assert.deepEqual(runs().slice(from).map((run) => workOf(run).edits.map((edit) => edit.id)), [['c4'], ['c5']]);
+    assert.equal((await editOf('c7')).status, 'pending');
 
     // Everything taken back: nothing is run at all.
-    const again = runs().length;
-    const second = holdCensus();
-    await call('POST', '/api/send', { ids: ['c4'] });
-    await until(() => second.started === 1, 'the census to begin');
-    await call('POST', '/api/recall', { id: 'c4' });
-    second.release();
+    held.hold();
+    await call('POST', '/api/send', { ids: ['c7'] });
+    await until(() => held.started === 3, 'the census to begin');
+    await call('POST', '/api/recall', { id: 'c7' });
+    held.release();
     await until(async () => !(await state()).agent.own.running, 'the run to end');
-    second.restore();
-    assert.equal(runs().length, again);
+    assert.equal(runs().length, from + 2);
     assert.equal((await activity()).at(-1), 'stopped: What it had was taken back before it began.');
   } finally {
     held.restore();
-    await call('DELETE', '/api/edits/c4');
-    await call('POST', '/api/dismiss', { ids: ['c5'] });
+    await call('DELETE', '/api/edits/c7');
+    await call('POST', '/api/dismiss', { ids: ['c4', 'c5'] });
+  }
+});
+
+test('texts are changed without a census while no note can be turned down', async () => {
+  writeFileSync(join(root, 'src/Card.tsx'), CARD);
+  const held = holdCensus();
+  try {
+    plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'Hi', to: '<b>Hello</b>' }] });
+    await call('POST', '/api/edits', block('c8'));
+    await call('POST', '/api/send', { ids: ['c8'] });
+    await settled('c8', changed);
+    assert.equal(held.started, 0);
+    assert.match(readFileSync(join(root, 'src/Card.tsx'), 'utf8'), /Hello/);
+  } finally {
+    held.restore();
+    await call('POST', '/api/dismiss', { ids: ['c8'] });
   }
 });
 

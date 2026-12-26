@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
@@ -91,6 +91,7 @@ test('calls text that is written nowhere data', () => {
 
 test('does not look inside node_modules', () => {
   const index = project(files);
+  index.refresh();
   assert.equal(index.count('Get paid faster'), 1);
 });
 
@@ -774,7 +775,7 @@ test('does not follow code from a file that changed since it was last looked at'
   const query = { text: 'Hello', parent: stampIn(before, 'src/p.tsx', '<p>'), callers: [stampIn(before, 'src/p.tsx', '<div>')] };
   const index = project(before);
   // The index looks at the files, and reads no code to follow yet.
-  index.count('Hello');
+  index.refresh();
   const seen = index.modifiedAt('src/p.tsx');
   writeFiles(index.root, { 'src/p.tsx': after });
   // For a moment after it looks, the index does not look again; held off longer here, so the test does not race it.
@@ -787,6 +788,25 @@ test('does not follow code from a file that changed since it was last looked at'
   const found = index.resolve(query);
   assert.deepEqual([found.confidence, found.source.line], ['traced', 2]);
   assert.notEqual(index.modifiedAt('src/p.tsx'), seen);
+});
+
+test('reads only the files that were just written again, and looks at all of them for one it does not know', () => {
+  const page = (words) => `export const Page = () => <p>${words}</p>;\n`;
+  const index = project({ 'src/a.tsx': page('One'), 'src/b.tsx': page('Two'), 'src/styles.css': 'p {}\n' });
+  index.refresh(true);
+  const counts = (...texts) => texts.map((text) => index.count(text));
+  writeFiles(index.root, { 'src/a.tsx': page('First of all'), 'src/b.tsx': page('Second of all') });
+  index.reread(['src/a.tsx', 'src/styles.css']);
+  // The other file changed as well, and is not looked at: whoever wrote it says so, or the next look finds it.
+  assert.deepEqual(counts('One', 'First of all', 'Two', 'Second of all'), [0, 1, 1, 0]);
+  // One that is gone is forgotten.
+  rmSync(join(index.root, 'src/a.tsx'));
+  index.reread(['src/a.tsx']);
+  assert.deepEqual([index.has('src/a.tsx'), ...counts('First of all', 'Two')], [false, 0, 1]);
+  // A new file may lie in a folder that is not the project's own code, so all are looked at.
+  writeFiles(index.root, { 'src/c.tsx': page('Third of all'), 'dist/c.js': page('Third of all') });
+  index.reread(['src/c.tsx', 'dist/c.js']);
+  assert.deepEqual(counts('Third of all', 'Second of all'), [1, 1]);
 });
 
 test('does not follow names in a file that uses eval', () => {

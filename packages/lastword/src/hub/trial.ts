@@ -148,7 +148,7 @@ export class Trial {
   private said(id: string, number: number): { changes: Change[] } | { why: Refusal<BackReason> } {
     const changes = this.ledger.version(id, number);
     if (!changes) return { why: { code: 'no-record' } };
-    const atWork = this.edits.all().some((edit) => edit.status === 'working' && (edit.versions?.turn !== 'make' || this.readFor.has(edit.id)));
+    const atWork = this.ledger.atWork || this.edits.all().some((edit) => edit.status === 'working' && (edit.versions?.turn !== 'make' || this.readFor.has(edit.id)));
     return atWork ? { why: { code: 'agent-at-work' } } : { changes };
   }
 
@@ -198,13 +198,15 @@ export class Trial {
   }
 
   /**
-   * Does work on files that the version in the code may have changed, on the code without the version. It goes in again
-   * when it still fits, and the dev server hears of it all as one write. `work` is told whether the code is without it:
-   * a version that could not come out is still there.
+   * Does work on the code without the version that is in it. The version goes in again when it still fits, and the dev
+   * server hears of it all as one write. `files` are those the work is about, when that is known: a version that changed
+   * none of them stays where it is. `work` is told whether the code is without it: one that could not come out is still
+   * there, and one that an agent puts back is left to that agent.
    */
-  aside<T>(files: string[], work: (without: boolean) => T): T {
+  aside<T>(work: (without: boolean) => T, files?: string[]): T {
     const held = this.held?.into;
-    if (!held || !files.some((file) => this.holds(file))) return work(true);
+    if (!held || files?.every((file) => !this.holds(file))) return work(true);
+    if (this.ledger.atWork) return work(false);
     const { tab = '', page = '' } = this.watching ?? {};
     return this.devServers.asOne(() => {
       if (!this.takeOut()) return work(false);
@@ -298,14 +300,18 @@ export class Trial {
     // A version with no record was put in by an earlier version of Last Word.
     const record = readLive(root) ?? (live.length ? { into: { id: live[0].id, number: live[0].versions.live!, wrote: incomplete('no-record') }, places: {} } : null);
     if (!record) return;
+    const { id, number, wrote } = record.into;
+    if (this.edits.get(id)?.versions?.chosen) {
+      // The hub was killed as the person chose it: it stays, and what it changed is the note's.
+      this.ledger.endVersions(id, number, wrote);
+      return dropLive(root);
+    }
     for (const { versions } of live) Object.assign(versions, OUT_OF_CODE);
     const found = [record.into, record.out].flatMap((one) => (one ? [{ one, left: stillIn(root, one.wrote) }] : []));
     const sure = found.flatMap(({ one, left }) => ('why' in left ? [] : [{ one, left }])).sort((a, b) => b.left.files.length - a.left.files.length)[0];
     const unsure = found.flatMap(({ one, left }) => ('why' in left ? [{ one, why: left.why }] : []))[0];
     const one = sure?.left.files.length || !unsure ? sure.one : unsure.one;
     const edit = this.edits.get(one.id);
-    // The hub was killed as the person chose it: it stays.
-    if (edit?.versions?.chosen) return dropLive(root);
 
     this.held = { into: one, places: record.places };
     if (edit && inRound(edit)) edit.versions.live = one.number;

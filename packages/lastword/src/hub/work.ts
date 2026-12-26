@@ -103,7 +103,7 @@ export class Work {
       // Versions that came to nothing are made anew.
       edit.versions = newRound(edit.versions);
       this.ledger.endVersions(edit.id);
-    }
+    } else if (edit.stopped) this.notes.remember(edit);
     this.edits.handOver(edit);
   }
 
@@ -178,7 +178,9 @@ export class Work {
   /** Hands an agent all that waits for it, and what it took before and never reported: it would not ask if it were still on it. */
   take(agent: string): AgentWork {
     const again = [...this.offered(agent), ...this.askedFor(agent)].filter((item) => this.leftBy(agent, item)).map((item) => item.id);
-    const edits = this.takeEdits(agent, true);
+    // Versions it was to say once more, and did not: the others are there to compare.
+    for (const id of this.heldBy(agent)) this.leftOff(id);
+    const edits = this.begin(this.offered(agent), agent);
     const variations = this.takeVariations(agent, Infinity, true);
     const made = Object.fromEntries(edits.map((edit) => [edit.id, this.ledger.madeFor(edit.id)] as const).filter((one): one is [string, MadeLog] => !!one[1]));
     const lastWord = edits.length ? this.ledger.since(agent) : [];
@@ -192,11 +194,21 @@ export class Work {
     };
   }
 
-  /** Marks the edits that wait as worked on by an agent. `left` includes what it took before and never reported. */
-  takeEdits(agent: string, left = false): Edit[] {
-    // Versions it was to say once more, and did not: the others are there to compare.
-    if (left) for (const id of this.heldBy(agent)) this.leftOff(id);
-    const edits = this.offered(left ? agent : undefined);
+  /**
+   * What the hub's own agent does in its next run: one note alone, so that all the run changes is known to be for that
+   * note, or every other edit that waits, as none of those is turned down. A note that is to be put back goes first.
+   */
+  takeRun(): Edit[] {
+    // What kept Last Word from putting a note back itself may be over by now, as when a version was in the code.
+    const undone = this.ledger.direct ? this.offered().filter((edit) => edit.undo && this.notes.putBack(edit)) : [];
+    if (undone.length) this.edits.changed();
+    const ready = this.offered();
+    const first = ready.find((edit) => edit.undo) ?? ready[0];
+    return this.begin(first?.kind === 'note' ? [first] : ready.filter((edit) => edit.kind !== 'note'), OWN_AGENT);
+  }
+
+  /** Marks edits as worked on by an agent, but for those it has in hand already. */
+  private begin(edits: Edit[], agent: string): Edit[] {
     const fresh = edits.filter((edit) => edit.status === 'sent');
     for (const edit of fresh) {
       edit.status = 'working';
@@ -285,27 +297,37 @@ export class Work {
       this.taken.delete(id);
       const edit = this.edits.get(id);
       if (edit?.status !== 'working') continue;
-      this.texts.settled(id);
-      if (messageOnPage(edit)) this.edits.drop(id);
-      else if (inRound(edit)) this.rounds.stop(edit);
-      else if (wrote.length && pinned(edit)) {
+      if (wrote.length && pinned(edit) && !inRound(edit)) {
         this.notes.stopped(edit, wrote);
         kept++;
-      } else {
-        this.notes.backOff(edit);
-        // A note stands as it was answered before, and does not wait.
-        if (this.edits.get(id)?.status === 'pending') back++;
-      }
+      } else if (this.unsend(edit)) back++;
     }
     this.edits.changed();
     return { back, kept };
+  }
+
+  /** The person stopped the hub's own agent: what it had not begun waits on the page again as well. Says how many edits do. */
+  stopWaiting(): number {
+    const back = this.edits.all().filter((edit) => edit.status === 'sent' && this.unsend(edit)).length;
+    this.edits.changed();
+    return back;
+  }
+
+  /** Takes an edit from an agent, or from those that wait for one. Says whether it waits to be sent again. */
+  private unsend(edit: Edit): boolean {
+    this.texts.settled(edit.id);
+    if (messageOnPage(edit)) this.edits.drop(edit.id);
+    else if (inRound(edit)) this.rounds.stop(edit);
+    else this.notes.backOff(edit);
+    // A note that was answered before stands as it was then, and does not wait.
+    return this.edits.get(edit.id)?.status === 'pending';
   }
 
   private heldBy(agent: string): string[] {
     return [...this.taken].filter(([, holder]) => holder === agent).map(([id]) => id);
   }
 
-  /** An agent wrote into the code while it had these edits. `number` is that of the write: which of them it was for is not known. */
+  /** An agent wrote into the code while it had these edits. `number` is that of the write. */
   wrote(agent: string, number: number): void {
     for (const id of this.heldBy(agent)) {
       const edit = this.edits.get(id);
@@ -313,36 +335,36 @@ export class Work {
     }
   }
 
-  /** Looks in the code for the texts an agent has in hand, while it is still at work. */
-  confirm(agent: string): void {
+  /** Looks in the code for the texts an agent has in hand, while it is still at work: it wrote these files just now. */
+  confirm(agent: string, files: string[]): void {
     const texts = this.heldBy(agent).map((id) => this.edits.get(id)).filter((edit) => edit?.kind === 'text' && edit.status === 'working') as Edit[];
     if (!texts.length) return;
-    this.index.refresh(true);
+    this.index.reread(files);
     const landed = texts.filter((edit) => this.texts.landed(edit));
     for (const edit of landed) Object.assign(edit, { status: 'landed', confirmedBy: 'source', updatedAt: Date.now() } satisfies Partial<Edit>);
     if (landed.length) this.edits.changed();
   }
 
   /**
-   * Records what an agent did with each edit, and looks in the code for the texts among them. `seen` says that the hub
-   * watched it work, as it does its own agent: what it replaced is then on record.
+   * Records what an agent did with each edit, and looks in the code for the texts among them. `wrote` are the files it
+   * changed, when the hub watched it work, as it does its own agent: what it replaced is then on record.
    */
-  report(results: EditResult[], seen = false): Reported[] {
+  report(results: EditResult[], wrote?: string[]): Reported[] {
     // What an agent session of the person's own wrote, no one has told the dev server of.
-    const write = seen ? undefined : this.devServers.look();
+    const write = wrote ? undefined : this.devServers.look();
     if (results.some((result) => this.edits.get(result.id)?.kind === 'text')) this.index.refresh(true);
     const reported = results.map((result): Reported => {
       const edit = this.edits.get(result.id);
       if (!edit) return { id: result.id, status: 'unknown' };
       if (write) edit.code = write;
-      const versions = this.reportOne(edit, result, seen);
+      const versions = this.reportOne(edit, result, wrote);
       return { id: edit.id, status: edit.status, ...versions };
     });
     this.edits.changed();
     return reported;
   }
 
-  private reportOne(edit: Edit, result: EditResult, seen: boolean): Partial<Reported> | undefined {
+  private reportOne(edit: Edit, result: EditResult, wrote?: string[]): Partial<Reported> | undefined {
     const holder = this.taken.get(edit.id);
     this.taken.delete(edit.id);
     const failed = result.status === 'failed';
@@ -350,7 +372,7 @@ export class Work {
     if (!['working', 'sent', 'landed'].includes(edit.status)) return undefined;
     if (inRound(edit)) {
       if (!holder || edit.status !== 'working' || !edit.versions.turn) return undefined;
-      const told = this.rounds.report(edit, result, seen);
+      const told = this.rounds.report(edit, result, !!wrote);
       // It may say some of them once more.
       if (told.missed) this.taken.set(edit.id, holder);
       return told;
@@ -368,9 +390,13 @@ export class Work {
     this.notes.settled(edit.id);
     if (edit.kind === 'note') {
       if (edit.undo && !failed) this.notes.atBefore(edit);
-      else if (!seen) {
+      else if (!wrote) {
         this.ledger.markPartial(edit.id);
         this.ledger.unseen(edit.id);
+      } else if (failed && !edit.undo) {
+        // One that is sent again may have been left half done by the run before.
+        const left = wrote.length || edit.thread?.length ? wrote : [...new Set(this.ledger.changedFor(edit.id))];
+        if (left.length) this.notes.leftHalf(edit, left);
       }
     }
     // The page may have shown a new text already, while the agent was at work.

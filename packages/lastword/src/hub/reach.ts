@@ -8,7 +8,7 @@ import type { EditTarget, Reach } from '../shared/protocol.js';
 import { type FileChange, carryStamps } from './carry.js';
 import { NOT_THE_SOURCE } from './direct.js';
 import type { FileTurn } from './record.js';
-import { readings } from './replace.js';
+import { shown } from './replace.js';
 
 /** A component by the file and the name it is declared under. */
 interface Component {
@@ -134,7 +134,7 @@ function changedBy(turns: FileTurn[], tree: (file: string) => Tree | null): Chan
     if (!was) return [];
     return componentsOf(was).flatMap(([fn, name]): Changed[] => {
       const [changed] = is ? (componentsOf(is).find(([, one]) => one === name) ?? []) : [];
-      const codeOf = (whole: string, node: Node): string => readings(whole).at(-1)!.text!.slice(node.start, node.end);
+      const codeOf = (whole: string, node: Node): string => shown(whole).slice(node.start, node.end);
       if (changed && codeOf(before!, fn) === codeOf(text!, changed)) return [];
       const certain = changed && !/\bdefaultProps\b/.test(before! + text!);
       const kept = new Map<string, boolean>();
@@ -154,6 +154,6 @@ function changedBy(turns: FileTurn[], tree: (file: string) => Tree | null): Chan
 
 /** What a file holds, read as an agent reads it, so that the text it names stands at the same place. */
 function parsedAs(text: string | null, file: string): Tree | null {
-  const program = text ? parseStrict(readings(text).at(-1)!.text!, file) : null;
+  const program = text ? parseStrict(shown(text), file) : null;
   return program && treeOf(program, file);
 }

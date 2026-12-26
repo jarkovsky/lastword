@@ -23,7 +23,7 @@ export function openProject(root: string, direct: boolean) {
   for (const edit of edits.all()) delete edit.code;
   const ledger = new Ledger(edits, index, direct, devServers);
   const trial = new Trial(edits, ledger, devServers);
-  const texts = new Texts(edits, index, trial, devServers);
+  const texts = new Texts(edits, index, ledger, trial, devServers);
   const notes = new Notes(edits, ledger, trial);
   const rounds = new Rounds(edits, index, ledger, notes, trial);
   const work = new Work(edits, index, ledger, trial, texts, notes, rounds, devServers);

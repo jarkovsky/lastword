@@ -37,10 +37,11 @@ export class Looks {
   write(id: string, look: Look): boolean {
     const file = this.file(id);
     if (!file || typeof look?.html !== 'string' || typeof look.mark !== 'string' || !(look.width > 0) || !(look.height > 0)) return false;
-    const { html, width, height, mark, moves, index, of } = look;
+    const { html, width, height, mark, moves, place, index, of } = look;
     const kept: Look = {
       html, width, height, mark,
       ...(typeof moves === 'string' ? { moves: moves.slice(0, 40) } : {}),
+      ...(Array.isArray(place) && place.length === 3 && place.every(Number.isInteger) ? { place } : {}),
       ...(Number.isInteger(index) && Number.isInteger(of) ? { index, of } : {}),
     };
     try {

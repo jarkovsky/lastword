@@ -1,4 +1,5 @@
-import { type Edit, type HubState, aboutPage, inRound, offered } from '../shared/protocol.js';
+import { type Edit, type HubState, aboutPage, inRound, lastAsked, offered } from '../shared/protocol.js';
+import { firstWords } from '../shared/why.js';
 import { type Child, h } from './build.js';
 import { normalize } from './dom.js';
 
@@ -38,8 +39,8 @@ export function shorten(text: string, length = 60): string {
  */
 export const toDecide = (edit: Edit): boolean => edit.kind === 'note' && !aboutPage(edit) && edit.status === 'landed' && !edit.undo && !versionChosen(edit);
 
-/** Whether a note is on the list of what is to decide: also one whose code, or whose version, could not be put back. */
-export const waits = (edit: Edit): boolean => toDecide(edit) || (edit.kind === 'note' && edit.status === 'failed' && (!!edit.undo || versionInCode(edit)));
+/** Whether a note is on the list of what is to decide: also one that has failed and left something of it, or a version, in the code. */
+export const waits = (edit: Edit): boolean => toDecide(edit) || (edit.kind === 'note' && edit.status === 'failed' && (!!(edit.undo || edit.stopped) || versionInCode(edit)));
 
 /** Whether there is nothing left to do about a change. */
 export const isDone = (edit: Edit): boolean => edit.status === 'landed' && !toDecide(edit);
@@ -79,6 +80,7 @@ export function statusLine(edit: Edit, state: HubState): string {
       if (edit.kind === 'text' && !edit.notWritten) return 'Sent';
       if (waitsFor(state)) return `Sent. It waits while version ${waitsFor(state)} is in the code`;
       if (agent.waiting) return 'Sent. Your agent is picking it up';
+      if (agent.own?.running) return 'Sent. Waits for its turn';
       if (agent.own?.enabled && agent.own.available) return 'Sent. Claude Code is starting';
       return agent.connected ? 'Sent. Waiting for your agent' : 'Sent. No agent is there to take it';
     case 'working':
@@ -94,7 +96,7 @@ export function statusLine(edit: Edit, state: HubState): string {
       if (edit.direct) return edit.confirmedBy === 'page' ? 'Landed. Written straight into the code' : 'Written into the code. Checking the page';
       return edit.confirmedBy === 'page' ? 'Landed. The page shows it' : 'Landed. Found in the code';
     case 'failed':
-      return edit.undo ? 'Could not be put back' : 'Could not be done';
+      return edit.undo ? 'Could not be put back' : edit.stopped ? 'Could not be done. The code has some changes' : 'Could not be done';
     case 'mismatch':
       return 'The page shows something else';
   }
@@ -148,20 +150,46 @@ export function tally(state: HubState): Tally {
   };
 }
 
+/** What the dev server's own agent is at, and what waits for its turn, each by its words. */
+export interface Turns {
+  /** Left out when it has several changes in hand, or is between one and the next. */
+  on?: string;
+  next: string[];
+}
+
+export function turnsOf({ agent, edits }: HubState): Turns {
+  if (!agent.own?.running) return { next: [] };
+  const words = (edit: Edit): string => `“${firstWords(edit.kind === 'note' ? lastAsked(edit) : edit.after || edit.before)}”`;
+  const on = edits.filter((edit) => edit.status === 'working');
+  const next = edits.filter((edit) => edit.status === 'sent');
+  // A note that is to be put back goes first.
+  return { ...(on.length === 1 ? { on: words(on[0]) } : {}), next: [...next.filter((edit) => edit.undo), ...next.filter((edit) => !edit.undo)].map(words) };
+}
+
+/** What waits, in one sentence. */
+export function waitLine(next: string[]): string {
+  if (!next.length) return '';
+  const said = next.length > 3 ? [...next.slice(0, 2), `${next.length - 2} more`] : next;
+  const all = [said.slice(0, -1).join(', '), said.at(-1)].filter(Boolean).join(' and ');
+  return `${all} ${next.length === 1 ? 'waits for its turn' : 'wait for their turn'}.`;
+}
+
 /** How the agent is, and fewer words for it, for where there is no room for the whole: a file by its name alone. */
 export interface AgentStatus {
   state: 'off' | 'ready' | 'idle' | 'busy';
   label: string;
   short?: string;
+  turns?: Turns;
 }
 
-export function agentStatus({ agent, activity, edits }: HubState, online: boolean): AgentStatus {
+export function agentStatus(state: HubState, online: boolean): AgentStatus {
+  const { agent, activity, edits } = state;
   const { own } = agent;
   if (!online) return { state: 'off', label: 'Dev server unreachable', short: 'Offline' };
   if (own?.running) {
     const label = activity.findLast((line) => line.kind === 'step' || line.kind === 'start')?.text ?? 'Claude Code is working…';
     const short = label.replace(/\S*\/(\S+)/g, '$1');
-    return { state: 'busy', label, ...(short !== label ? { short } : {}) };
+    return { state: 'busy', label, ...(short !== label ? { short } : {}), turns: turnsOf(state) };
   }
   if (edits.some((edit) => edit.status === 'working')) return { state: 'busy', label: 'Your agent is working…' };
   if (agent.waiting) return { state: 'ready', label: 'Your agent is listening' };

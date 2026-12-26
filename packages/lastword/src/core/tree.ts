@@ -1,4 +1,4 @@
-import { type Node, FUNCTIONS, WRAPPERS, eachChild, isMapCall, isNode, within } from './ast.js';
+import { type Node, FUNCTIONS, WRAPPERS, eachChild, isHost, isMapCall, isNode, nameOf, within } from './ast.js';
 
 /** A parsed file, with what tracing needs to know about its nodes. */
 export interface Tree {
@@ -159,7 +159,8 @@ function declaredBy(node: Node): Node[] {
   }
 }
 
-function patternIds(pattern: Node): Node[] {
+/** The names a pattern gives, such as `{ a, b: [c] }`. */
+export function patternIds(pattern: Node): Node[] {
   switch (pattern.type) {
     case 'Identifier':
       return [pattern];
@@ -219,6 +220,21 @@ export function bindingOf(tree: Tree, name: string, from: Node): Binding | null 
     if (found) return found.length === 1 ? found[0] : null;
   }
   return null;
+}
+
+/** The names that code in the file uses where nothing in the file declares them: what the browser gives, or a name whose import is gone. */
+export function undeclared(tree: Tree): Set<string> {
+  const names = new Set<string>();
+  const use = (name: string, node: Node): void => {
+    if (!names.has(name) && !bindingOf(tree, name, node)) names.add(name);
+  };
+  for (const [name, nodes] of tree.uses) for (const node of nodes) use(name, node);
+  for (const element of tree.elements.values()) {
+    let name = nameOf(element);
+    while (name.type === 'JSXMemberExpression') name = name.object as Node;
+    if (name.type === 'JSXIdentifier' && !isHost(name)) use(name.name as string, name);
+  }
+  return names;
 }
 
 /** The names a scope declares, each with every declaration of it there. */

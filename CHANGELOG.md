@@ -7,9 +7,13 @@ After an update, restart your dev server.
 ## Unreleased
 
 - **A change is on the page at once.** The dev server is told of each file Last Word or its Claude Code writes, and no longer waits for the system to notice. With Vite, and with Next.js on webpack, this works on a computer that tells of saved files late or never. What the agent changes shows as it is made, before the run ends.
-- **Reject is back at once** when Last Word puts the code back itself: the page has the old code in a fraction of a second. A note whose change you undid yourself, for example with `git checkout`, no longer goes to the agent for it.
+- **Reject hardly ever needs the agent now.** Last Word takes the changes of one note out itself, and leaves those of your other notes, the texts you retyped and what you saved yourself. You can reject notes in any order, and a version you used as well. The page has the old code in a fraction of a second. When Last Word is not certain of the result it writes nothing, the agent does it, and the card says why.
+- A note whose change you undid yourself, for example with `git checkout`, no longer goes to the agent when you reject it.
+- **Notes sent together are done one after another**, and each is ready to look at as soon as it is done. The agent's card names the one it is on and those that wait. **Stop** gives back all that wait.
+- **A note whose agent broke off half way says so.** When Claude Code fails or gives up after it has changed the code, the card names the files, and you can reject the note.
 - **A file you save yourself is there too.** When you load the page or come back to it, Last Word looks for files that were saved without Vite hearing of it: in your code editor, by git, or by an agent session of your own.
 - A page that missed a change is brought up to date by itself. So is one that ran an older code last, which can happen when a file changes twice within a moment. The card no longer says that the page "may not have the code" when it is known to have it.
+- A note's card no longer says that an element looks the same when the change moved it.
 - With Next.js on Turbopack, on a computer that tells of saved files late, Turbopack is set to look at the files itself. It says so when the dev server starts. `LASTWORD_POLL=off` turns that off.
 - **Versions of an element are the real thing.** Flipping puts each version into your code, and your running page shows it: hover it, click it, resize it. No pictures are taken, and no page has to stay open while versions are made. The agent says all of them in one run and changes no file. **Try it** is gone, since flipping is trying. An agent session of your own makes versions the same way.
 - With Vite, a style sheet leaves the page together with the component that imported it. It used to stay until you loaded the page again.

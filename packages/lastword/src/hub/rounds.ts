@@ -168,7 +168,7 @@ export class Rounds {
     if (this.leftOff(edit) || atWork) return;
     const { turn } = versions;
     this.notes.settled(edit.id);
-    if (turn === 'back' || (versions.live && edit.status === 'failed')) {
+    if (turn === 'back' || (versions.live && edit.status !== 'working')) {
       Object.assign(versions, { turn: undefined });
       Object.assign(edit, { status: 'failed', updatedAt: Date.now(), result: `Version ${versions.live} is still in the code.` });
     } else if (versions.list.length) {
@@ -209,10 +209,11 @@ export class Rounds {
     Object.assign(versions, { ...OUT_OF_CODE, chosen: number, turn: undefined });
     const where = files.length ? `: ${listOf(files)}` : '';
     this.notes.done(edit, stuck ? `Last Word left the code as it is now, with version ${number} in it.` : `Version ${number} is in the code${where}.`);
-    this.ledger.endVersions(id, number, wrote);
-    this.ledger.tellAgents(edit, files, `put version ${number} of a note in, which the person chose to use`);
+    // The state says so before anything else does. A hub that is killed from here on does the rest when it starts again.
     this.edits.save();
+    this.ledger.endVersions(id, number, wrote);
     this.trial.keep();
+    this.ledger.tellAgents(edit, files, `put version ${number} of a note in, which the person chose to use`);
     this.edits.log('done', `Kept version ${number} in the code${where}.`);
     this.edits.changed();
     return edit;

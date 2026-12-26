@@ -25,28 +25,10 @@ export interface Plan {
 export type Refused = { ok: false; why: Refusal<BackReason> };
 export type Restored = { ok: true; files: string[] } | Refused;
 
-const refused = (code: BackReason, file?: string): Refused => ({ ok: false, why: { code, ...(file === undefined ? {} : { file }) } });
+export const refused = (code: BackReason, file?: string): Refused => ({ ok: false, why: { code, ...(file === undefined ? {} : { file }) } });
 
-/** What takes the files from how the last of these runs left them to how the first found them. */
-export function planBack(turns: Wrote[]): Plan | Refused {
-  if (!turns.length) return refused('no-record');
-  const missing = turns.find((turn) => turn.incomplete);
-  if (missing) return { ok: false, why: missing.incomplete! };
-  const states = new Map<string, FileChange>();
-  for (const { file, before, after } of turns.flatMap((turn) => turn.files)) {
-    const last = states.get(file);
-    if (last && last.from !== before) return refused('changed-between', file);
-    states.set(file, { file, from: after, to: last ? last.to : before });
-  }
-  const clear = [...new Set(turns.flatMap((turn) => turn.dirs ?? []))].sort((a, b) => b.split('/').length - a.split('/').length);
-  return { changes: [...states.values()], make: [], clear };
-}
-
-/** What takes the files from how a run found them to how it left them. */
-export function planAgain(turn: Wrote): Plan | Refused {
-  if (turn.incomplete) return { ok: false, why: turn.incomplete };
-  return { changes: turn.files.map(({ file, before, after }) => ({ file, from: before, to: after })), make: turn.dirs ?? [], clear: [] };
-}
+/** Folders to take away, innermost first. */
+export const clearing = (dirs: string[]): string[] => [...new Set(dirs)].sort((a, b) => b.split('/').length - a.split('/').length);
 
 /**
  * What takes the files from one version of a note to another, in one write: nothing of the original is on the page
@@ -60,12 +42,11 @@ export function planSwap(out?: Wrote, into?: Wrote): Plan | Refused {
   for (const { file, before, after } of into?.files ?? []) {
     const leaving = states.get(file);
     // Both were made from the same code, or they do not follow one another.
-    if (leaving && leaving.to !== before) return refused('changed-between', file);
+    if (leaving && leaving.to !== before) return refused('changed-since', file);
     states.set(file, { file, from: leaving ? leaving.from : before, to: after });
   }
   const make = into?.dirs ?? [];
-  const clear = (out?.dirs ?? []).filter((dir) => !make.includes(dir)).sort((a, b) => b.split('/').length - a.split('/').length);
-  return { changes: [...states.values()], make, clear };
+  return { changes: [...states.values()], make, clear: clearing(out?.dirs ?? []).filter((dir) => !make.includes(dir)) };
 }
 
 /**
@@ -83,12 +64,6 @@ export function stillIn(rootGiven: string, turn: Wrote): Wrote | Refused {
     else if (!holds(now, one.before)) return refused('changed-since', one.file);
   }
   return { ...turn, files };
-}
-
-/** What a plan has left to do: a file that is already as it is to be, as after a `git checkout`, needs nothing. */
-export function toDo(rootGiven: string, plan: Plan): Plan {
-  const root = realPath(rootGiven);
-  return root === null ? plan : { ...plan, changes: plan.changes.filter(({ file, to }) => !holds(nowAt(root, file), to)) };
 }
 
 const nowAt = (root: string, file: string): ReturnType<typeof bytesAt> | undefined => (safeName(file) && plainPath(root, file) ? bytesAt(placeIn(root)(file)) : undefined);

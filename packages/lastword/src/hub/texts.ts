@@ -8,6 +8,7 @@ import type { FileChange } from './carry.js';
 import type { DevServers } from './devservers.js';
 import { NOT_THE_SOURCE, type Place, type Written, placeFor, writeDirect } from './direct.js';
 import { type Edits, inCode } from './edits.js';
+import type { Ledger } from './ledger.js';
 import type { Trial } from './trial.js';
 
 /** A text, and where it goes. */
@@ -28,6 +29,7 @@ export class Texts {
   constructor(
     private readonly edits: Edits,
     private readonly index: ProjectIndex,
+    private readonly ledger: Ledger,
     private readonly trial: Trial,
     private readonly devServers: DevServers,
   ) {
@@ -84,7 +86,8 @@ export class Texts {
     this.writeAll(placed.filter(({ place }) => !under(place)), done);
     // The page shows the version that is in the code, and the words are to outlast it: they go where they stand without it.
     const held = placed.flatMap(({ edit, place }) => (under(place) ? [{ edit, source: place.source, as: this.trial.without(edit), start: this.trial.textWithout(place.source) }] : []));
-    this.trial.aside(held.map((one) => one.source.file), (without) => {
+    if (!held.length) return done;
+    this.trial.aside((without) => {
       const again = held.map(({ edit, source, as, start }): Placed => {
         const place = without && as ? placeFor(this.index, as, packages, Infinity) : null;
         // The same words may stand somewhere else then. Those not written in the element itself have to be the very ones it showed.
@@ -93,7 +96,7 @@ export class Texts {
         return { edit, place: own || same ? place : { why: 'holds-version' } };
       });
       this.writeAll(again, done);
-    });
+    }, held.map((one) => one.source.file));
     return done;
   }
 
@@ -103,7 +106,7 @@ export class Texts {
     const changes = new Map<string, FileChange>();
     const written: Edit[] = [];
     for (const { edit, place } of placed.sort((a, b) => start(b) - start(a))) {
-      const one: Written = 'why' in place ? { written: false, why: place.why } : writeDirect(this.index.root, edit, place);
+      const one = this.writeOne(edit, place);
       done.set(edit, one);
       if (!one.written) continue;
       written.push(edit);
@@ -114,8 +117,16 @@ export class Texts {
     // The dev server first: the person waits for the page.
     const number = this.devServers.wrote([...changes.keys()].map((file) => ({ file })));
     for (const edit of written) edit.code = number;
-    this.index.changed();
+    this.index.reread([...changes.keys()]);
     this.edits.carry([...changes.values()]);
+  }
+
+  private writeOne(edit: Edit, place: Placed['place']): Written {
+    if ('why' in place) return { written: false, why: place.why };
+    this.ledger.settle(place.source.file);
+    const done = writeDirect(this.index.root, edit, place);
+    if (done.written) this.ledger.retyped(done.change, done.words);
+    return done;
   }
 
   /** Reads the local packages when they are first asked for, and once. */
@@ -138,7 +149,9 @@ export class Texts {
 
   /** An agent is to change this text: `landed` is told by how the code reads now. */
   expect(edit: Edit): void {
-    if (edit.kind === 'text') this.counts.set(edit.id, { before: this.index.count(edit.before), after: this.index.count(edit.after) });
+    if (edit.kind !== 'text') return;
+    this.index.refresh();
+    this.counts.set(edit.id, { before: this.index.count(edit.before), after: this.index.count(edit.after) });
   }
 
   /** The edit is no longer with an agent. */

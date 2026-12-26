@@ -481,8 +481,13 @@ test('a version is worked out only from changes that fit the code exactly, insid
   const project = writeFiles(folder('said'), { 'src/a.tsx': 'one two one\n', 'src/b.css': '.a{}\n', '.env.local': 'S=1\n', 'node_modules/x/index.js': 'x\n', 'outside.txt': 'o\n' });
   linkPackage(project, 'linked', 'src');
   const why = (changes) => filesOf(project, changes).incomplete;
-  assert.deepEqual(filesOf(project, [{ file: 'src/a.tsx', from: 'two', to: '2' }, { file: 'src/a.tsx', from: 'one 2', to: '1 2' }]), { files: [{ file: 'src/a.tsx', before: 'one two one\n', after: '1 2 one\n' }] });
-  assert.deepEqual(filesOf(project, [{ file: 'src/new/c.tsx', from: '', to: 'c\n' }]), { files: [{ file: 'src/new/c.tsx', before: null, after: 'c\n' }], dirs: ['src/new'] });
+  assert.deepEqual(filesOf(project, [{ file: 'src/a.tsx', from: 'two', to: '2' }, { file: 'src/a.tsx', from: 'one 2', to: '1 2' }]), {
+    files: [{ file: 'src/a.tsx', before: 'one two one\n', after: '1 2 one\n', calls: [{ tool: 'Edit', input: { at: 4, old_string: 'two', new_string: '2' } }, { tool: 'Edit', input: { at: 0, old_string: 'one 2', new_string: '1 2' } }] }],
+  });
+  assert.deepEqual(filesOf(project, [{ file: 'src/new/c.tsx', from: '', to: 'c\n' }]), {
+    files: [{ file: 'src/new/c.tsx', before: null, after: 'c\n', calls: [{ tool: 'Edit', input: { old_string: '', new_string: 'c\n' } }] }],
+    dirs: ['src/new'],
+  });
   assert.equal(readFileSync(join(project, 'src/a.tsx'), 'utf8'), 'one two one\n', 'nothing is written');
   assert.deepEqual(why([{ file: 'src/a.tsx', from: 'one', to: '1' }]), { code: 'does-not-fit', file: 'src/a.tsx' });
   assert.deepEqual(why([{ file: 'src/a.tsx', from: 'three', to: '3' }]), { code: 'does-not-fit', file: 'src/a.tsx' });
@@ -512,5 +517,5 @@ test('one version is swapped for another in one write', () => {
   });
   assert.deepEqual(planSwap(two), { changes: [{ file: 'a', from: 'A2', to: 'A' }, { file: 'new/c', from: 'C2', to: null }], make: [], clear: ['new'] });
   // Made from different code, they do not follow one another.
-  assert.deepEqual(planSwap(one, { files: [{ file: 'a', before: 'other', after: 'A3' }] }), { ok: false, why: { code: 'changed-between', file: 'a' } });
+  assert.deepEqual(planSwap(one, { files: [{ file: 'a', before: 'other', after: 'A3' }] }), { ok: false, why: { code: 'changed-since', file: 'a' } });
 });

@@ -16,7 +16,7 @@ const EARLIER =
   'A note with "earlier" goes on from what was said about it before, oldest first, where "you" is what you answered and "lastWord" what the dev server did itself: carry the note out in that light. Its "made", when it is there, lists what was replaced in the code for it so far.';
 
 const UNDO =
-  'A note with "undo" was turned down by the person: put the code back as it was before anything was changed for that note, and change nothing else. "made", when it is there, lists what the dev server saw replaced for it, oldest first: put each back, the last one first. One marked "textNotKept" is a change whose text was not kept. With "madeWithOtherEdits" some of those were for other edits, and stay. With "madeIsIncomplete", or without "made", more was changed for the note than is listed: go by what you changed for it yourself and by what the code holds. If you cannot tell what to put back, or the code no longer holds it, report the note as failed and say what you found.';
+  'A note with "undo" was turned down by the person: put the code back as it was before anything was changed for that note, and change nothing else. "made", when it is there, lists what the dev server saw replaced for it, oldest first: put each back, the last one first. One marked "textNotKept" is a change whose text was not kept. With "madeIsIncomplete", or without "made", more was changed for the note than is listed: go by what you changed for it yourself and by what the code holds. If you cannot tell what to put back, or the code no longer holds it, report the note as failed and say what you found.';
 
 /** How an agent says the versions of a note. It builds none of them: Last Word puts each in the code and takes it out. */
 export const VERSIONS =

@@ -2,8 +2,8 @@ import { parseStrict } from '../core/ast.js';
 import type { Change, SaidVersion } from '../shared/protocol.js';
 import { bytesAt, statOf } from './files.js';
 import { fromRoot, placeIn, plainPath, realPath, safeName } from './paths.js';
-import { type FileTurn, type Wrote, incomplete } from './record.js';
-import { replaceOnce } from './replace.js';
+import { type Call, type FileTurn, type Wrote, callAt, incomplete } from './record.js';
+import { swapOnce, swapped } from './replace.js';
 import { secretLike } from './secrets.js';
 
 /**
@@ -18,7 +18,8 @@ const MAX_SAYS = 160;
 const MAX_SAID = 8;
 
 /**
- * What a version's changes make of the project's files: each file whole, before and after. Nothing is written.
+ * What a version's changes make of the project's files: each file whole, before and after, and the place of each change
+ * in it, which tells them from what is changed in the same files later. Nothing is written.
  * A change that does not fit the code exactly gives a record that says why, and that is never written from.
  *
  * `under` is the version that the code holds now, if one is in. Every version is made from the code without any,
@@ -28,7 +29,7 @@ export function filesOf(rootGiven: string, changes: Change[], under?: Wrote): Wr
   const root = realPath(rootGiven);
   if (root === null) return incomplete('not-allowed', '.');
   const at = placeIn(root);
-  const files = new Map<string, FileTurn>();
+  const files = new Map<string, FileTurn & { calls: Call[] }>();
   const held = new Map(under?.files.map((turn) => [turn.file, turn]));
   for (const change of changes) {
     const file = fromRoot(root, change.file);
@@ -42,16 +43,18 @@ export function filesOf(rootGiven: string, changes: Change[], under?: Wrote): Wr
       // Changed since the version was put in: what was under it is not known any more.
       if (live && now !== live.after && now !== live.before) return incomplete('changed-since', file);
       const text = live ? live.before : now;
-      files.set(file, (turn = { file, before: text, after: text }));
+      files.set(file, (turn = { file, before: text, after: text, calls: [] }));
     }
     if (change.from === '') {
       // A new file, and only that: one that is there is changed by what it holds.
       if (turn.after !== null) return incomplete('in-the-way', file);
+      turn.calls.push({ tool: 'Edit', input: { old_string: '', new_string: change.to } });
       turn.after = change.to;
     } else {
-      const after = turn.after === null ? null : replaceOnce(turn.after, change.from, change.to);
-      if (after === null) return incomplete('does-not-fit', file);
-      turn.after = after;
+      const swap = turn.after === null ? null : swapOnce(turn.after, change.from, change.to);
+      if (!swap) return incomplete('does-not-fit', file);
+      turn.calls.push(callAt(turn.after!, swap));
+      turn.after = swapped(turn.after!, swap);
     }
   }
   const changed = [...files.values()].filter((turn) => turn.before !== turn.after);

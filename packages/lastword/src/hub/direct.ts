@@ -7,11 +7,12 @@ import type { Edit, SourceRange } from '../shared/protocol.js';
 import type { TextReason } from '../shared/why.js';
 import type { FileChange } from './carry.js';
 import { replaceFile } from './files.js';
+import type { Swap } from './replace.js';
 
 /** Writes a retyped text into the file it comes from, when there is no doubt about where that is. */
 
-/** What became of one edit: the change made to its file, and on which line, or why there was none. */
-export type Written = { written: true; change: FileChange; line: number } | { written: false; why: TextReason };
+/** What became of one edit: the change made to its file, which words in it, and on which line, or why there was none. */
+export type Written = { written: true; change: FileChange; words: Swap; line: number } | { written: false; why: TextReason };
 
 /** Files that repeat a page's words without being where the page gets them. */
 export const NOT_THE_SOURCE = /(^|\/)(__tests__|__mocks__|__snapshots__|tests?|e2e|cypress|playwright|fixtures|stories)\/|\.(test|spec|stories|story|cy|e2e)\.[cm]?[jt]sx?$/;
@@ -89,7 +90,9 @@ export function writeDirect(root: string, edit: Edit, { source, guessed, fromSta
     // Someone may have saved the file while the new text was checked.
     if (!readFileSync(real).equals(bytes)) return skip('code-changed');
     replaceFile(real, result.code);
-    return { written: true, change: { file: source.file, from: code, to: result.code }, line: source.line };
+    const { start, end } = source;
+    const words = { at: start, from: code.slice(start, end), to: result.code.slice(start, end + result.code.length - code.length) };
+    return { written: true, change: { file: source.file, from: code, to: result.code }, words, line: source.line };
   } catch {
     return skip('unsafe-file');
   }

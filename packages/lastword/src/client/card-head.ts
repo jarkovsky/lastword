@@ -1,7 +1,7 @@
 import { ALT, button, glyph, h, keepCaret, solid } from './build.js';
 import { Drawn } from './drawn.js';
 import type { Editor } from './editor.js';
-import { type AgentStatus, type Tally, agentStatus, changesOf, isDone } from './status.js';
+import { type AgentStatus, type Tally, agentStatus, changesOf, isDone, waitLine } from './status.js';
 
 /** One thing the head says about the changes, and how many of them it is said of. */
 interface Says {
@@ -39,7 +39,11 @@ export class CardHead {
     const stop = h('span', null, 'Stop');
     const hides = `Hide Last Word (${ALT}L)`;
     const open = agentCard.panel;
-    const agentSays = `${status.label}. ${open === 'agent' ? 'Close the conversation (Esc)' : 'Open the conversation'}`;
+    const { on, next } = status.turns ?? { next: [] };
+    // The line that says what it began on names that already.
+    const names = on && !status.label.includes(on);
+    const does = `${status.label.replace(/\.$/, '')}${names ? `, for ${on}` : ''}.`;
+    const agentSays = `${[does, waitLine(next)].filter(Boolean).join(' ')} ${open === 'agent' ? 'Close the conversation (Esc)' : 'Open the conversation'}`;
     this.el.replaceChildren(
       ...solid([
         h(
@@ -77,7 +81,7 @@ export class CardHead {
     );
 
     // An agent that is there needs no words. One that is working, or missing, does, as far as there is room for them.
-    const [says, ...shorter] = status.state === 'ready' ? ['Agent'] : [status.label, ...(status.short ? [status.short] : [])];
+    const [says, ...shorter] = status.state === 'ready' ? ['Agent'] : [names ? `${on}: ${status.short ?? status.label}` : undefined, status.label, status.short].filter((one) => one !== undefined);
     this.wordings = [
       () => {
         count.textContent = summary;

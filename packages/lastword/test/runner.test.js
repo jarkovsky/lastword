@@ -11,7 +11,7 @@ import { CLAUDE, FILM, agentHub, clipOf, folder, pause, talkTo, until, workOf, w
 // Claude Code is never started here: a script stands in for it.
 const root = writeFiles(folder('runner'), { 'src/App.tsx': 'export function App() {\n  return <h1>Old words</h1>;\n}\n' });
 const agent = await agentHub(root);
-const { call, state, editOf, plan, runs, settled } = agent;
+const { call, state, editOf, plan, runs, settled, activity } = agent;
 after(agent.close);
 
 /** What a run of the stand-in was started with after `name` on its command line. */
@@ -418,27 +418,25 @@ test('only a note the agent has answered is answered back', async () => {
   await call('POST', '/api/dismiss', { ids: ['t2'] });
 });
 
-test("what a run with several edits replaced may be another edit's", async () => {
+test('a note put back by the agent is told what was replaced for it alone, and stands as it was when that is stopped', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
   plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
   const words = edit('t3-text', 'Hi', 'Hello', {
     target: { parent: 'src/Card.tsx:1:27', callers: [], tag: 'div' },
     resolution: { kind: 'literal', source: { file: 'src/Card.tsx', line: 1, column: 53, endLine: 1, endColumn: 55 }, confidence: 'exact' },
   });
+  const from = runs().length;
   await call('POST', '/api/edits', words);
   await call('POST', '/api/edits', cardNote('t3', 'Make the card lighter'));
   await call('POST', '/api/send', { ids: ['t3-text', 't3'] });
-  await settled('t3');
   await settled('t3-text');
-  assert.equal(runs().at(-1).prompt.includes('"t3-text"') && runs().at(-1).prompt.includes('"t3"'), true);
+  await settled('t3');
+  assert.deepEqual(runs().slice(from).map((run) => workOf(run).edits.map((one) => one.id)), [['t3-text'], ['t3']]);
   plan({ mode: 'hang' });
-  const before = runs().length;
   await call('POST', '/api/reject', { id: 't3' });
-  await until(async () => (await editOf('t3')).status === 'working' && runs().length > before, 'the agent to take it');
-  const was = handed('t3');
-  assert.equal(was.edit.madeWithOtherEdits, true);
-  assert.equal(was.edit.made.length, 2);
-  assert.match(was.prompt, /With "madeWithOtherEdits" some of those were for other edits, and stay\./);
+  await until(async () => (await editOf('t3')).status === 'working' && runs().length > from + 2, 'the agent to take it');
+  assert.equal((await activity()).findLast((line) => line.startsWith('start: ')), 'start: Putting back “Make the card lighter”.');
+  assert.deepEqual(handed('t3').edit.made.map(({ replaced, with: by }) => [replaced, by]), [['card warm', 'card light']]);
   await agent.stop();
   // Stopped while it was putting the code back: the note stands as it was answered, with the person to decide.
   assert.equal((await editOf('t3')).status, 'landed');

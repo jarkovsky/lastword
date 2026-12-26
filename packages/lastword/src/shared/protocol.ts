@@ -189,8 +189,6 @@ export interface Made {
   to?: string;
   /** Every place that held it was replaced, not one. */
   all?: boolean;
-  /** The run that made it handled other edits as well, so it may not be this note's. */
-  shared?: boolean;
 }
 
 /** What the hub knows of what was replaced in the code for one note, oldest first. */
@@ -306,7 +304,7 @@ export interface Edit {
   confirmedBy?: 'source' | 'page' | 'agent';
   /** Last Word wrote the new text itself or, for a note, put the code back or a chosen version in, and asked no agent. */
   direct?: boolean;
-  /** For a note: the person stopped the hub's agent after it had changed the code. It is resolved or rejected like any other. */
+  /** For a note: the hub's agent had changed the code when the person stopped it, or when it failed. It is resolved or rejected like any other. */
   stopped?: boolean;
   /**
    * For a retyped text that went to the agent: why the dev server did not write it into the code itself.
@@ -338,6 +336,8 @@ export interface Look {
   mark: string;
   /** The same for its transitions and animations, which do not show at rest. */
   moves?: string;
+  /** Where it stood, in whole pixels: from the left of the page, from the top of its parent, and how wide the window was. */
+  place?: [left: number, top: number, window: number];
   /** Which of the elements written at the same place of the code it was, such as one card of a row, and how many there were. */
   index?: number;
   of?: number;

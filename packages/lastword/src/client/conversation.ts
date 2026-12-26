@@ -2,15 +2,17 @@ import type { AgentActivity, HubState } from '../shared/protocol.js';
 import { type Child, glyph, h, solid } from './build.js';
 import { Drawn } from './drawn.js';
 import type { Editor } from './editor.js';
-import { startsClaudeCode } from './status.js';
+import { startsClaudeCode, turnsOf, waitLine } from './status.js';
 
 const WATCH = '“Watch for Last Word edits.”';
 
 /** What the agent does and says, as it happens, and what is missing when there is no agent. */
 export class Conversation {
   private readonly feed = h('div', { class: 'feed' });
+  /** What the agent is at and what waits, as it is now: the feed above only says what was. */
+  private readonly turns = h('div', { class: 'turns' });
   private readonly help = h('div', { class: 'help' });
-  readonly el = h('div', { class: 'pane' }, this.feed, this.help);
+  readonly el = h('div', { class: 'pane' }, this.feed, this.turns, this.help);
   private readonly drawn = new Drawn();
   private opens = true;
 
@@ -25,11 +27,19 @@ export class Conversation {
   update(): void {
     const { agent, activity, writes } = this.editor.session.state;
     const running = !!agent.own?.running;
-    if (this.drawn.changed('feed', activity.at(-1)?.id, activity.length, running, writes)) {
+    const { on, next } = turnsOf(this.editor.session.state);
+    const turns = [on && `The agent is at ${on}.`, waitLine(next)].filter(Boolean).join(' ');
+    const turned = this.drawn.changed('turns', turns);
+    const fed = this.drawn.changed('feed', activity.at(-1)?.id, activity.length, running, writes);
+    if (turned || fed) {
       const atEnd = this.opens || this.feed.scrollHeight - this.feed.scrollTop - this.feed.clientHeight < 48;
       this.opens = false;
-      const lines = activity.map((line, index) => feedLine(line, running && index === activity.length - 1));
-      this.feed.replaceChildren(...(lines.length ? lines : [h('div', { class: 'empty' }, whatShowsHere(this.editor.session.state))]));
+      this.turns.style.display = turns ? '' : 'none';
+      this.turns.textContent = turns;
+      if (fed) {
+        const lines = activity.map((line, index) => feedLine(line, running && index === activity.length - 1));
+        this.feed.replaceChildren(...(lines.length ? lines : [h('div', { class: 'empty' }, whatShowsHere(this.editor.session.state))]));
+      }
       if (atEnd) this.feed.scrollTop = this.feed.scrollHeight;
     }
     if (this.drawn.changed('help', agent.own, agent.connected, agent.waiting)) {
