@@ -111,7 +111,11 @@ function leftBy(moves: Move[], note: string): Step[] | NotApart {
   for (const { step, before, after, swaps } of moves) {
     if (step.note === note) {
       if (!swaps) return 'unsure';
-      for (const swap of swaps) own = taken(own, narrowed(swap), text ?? '');
+      let now = before ?? '';
+      for (const swap of swaps) {
+        own = taken(own, narrowed(swap, now), text ?? '');
+        now = swapped(now, swap);
+      }
       continue;
     }
     const why = swaps ? 'built-on' : 'changed-since';
@@ -121,10 +125,10 @@ function leftBy(moves: Move[], note: string): Step[] | NotApart {
     let now = before;
     const retyped = step.calls?.[0]?.tool === WORDS;
     for (const swap of swaps ?? [{ at: 0, from: before, to: after, whole: true }]) {
-      const place = retyped ? { ...swap, adds: false, drops: false } : narrowed(swap);
+      const place = retyped ? { ...swap, adds: false, drops: false } : narrowed(swap, now);
       const next = swapped(now, place);
       if (swap.whole && !clear(own, place, now, next)) return why;
-      const apart = placeOf(own, place) ?? (retyped ? quoted(own, place, now) : null);
+      const apart = placeOf(own, place, now, text) ?? (retyped ? quoted(own, place, now) : null);
       if (!apart) return why;
       own = apart.own;
       now = next;
@@ -146,7 +150,8 @@ const moved = (own: Own[], { at, from, to }: Swap): Own[] =>
 /** The note's parts once it changed one more place. `text` is the file without the note. */
 function taken(own: Own[], swap: Place, text: string): Own[] {
   const end = swap.at + swap.from.length;
-  const met = own.filter((part) => part.from < end && part.to > swap.at);
+  // What was put just where something was taken away is one part with it: nothing says which of the two comes first.
+  const met = own.filter((part) => (part.drops || swap.drops ? part.from <= end && part.to >= swap.at : part.from < end && part.to > swap.at));
   const others = own.filter((part) => !met.includes(part));
   const from = Math.min(swap.at, ...met.map((part) => part.from));
   const last = Math.max(end, ...met.map((part) => part.to));
@@ -163,15 +168,34 @@ interface Apart {
 }
 
 /**
- * Where a place is without the note, or null when that is not known: the note wrote in it, or something was added just
- * where the note took something away, or where two of its parts meet.
+ * Where a place of the file as it is `now` is in the file `without` the note, or null when that is not known: the note
+ * wrote in it, something was added just where the note took something away, or where two of its parts meet, or lines
+ * would run together that are apart now.
  */
-function placeOf(own: Own[], { at, from, to, adds }: Place): Apart | null {
+function placeOf(own: Own[], place: Place, now: string, without: string): Apart | null {
+  const { at, from, adds } = place;
   const end = at + from.length;
   const beside = own.filter((part) => part.from <= end && part.to >= at);
   if (beside.some((part) => part.from < end && part.to > at)) return null;
   if (adds && (beside.some((part) => part.drops || (part.mixed && part.was)) || (!from && beside.length > 1))) return null;
-  return { at: at + shiftOf(own.filter((part) => part.to <= at)), own: moved(own, { at, from, to }) };
+  const there = at + shiftOf(own.filter((part) => part.to <= at));
+  if (beside.length && !keepsLines(own, place, now, without.slice(0, there))) return null;
+  return { at: there, own: moved(own, place) };
+}
+
+/**
+ * Whether a place that meets a part of the note leaves the line ends there as they are. What stands beside it without
+ * the note is something else, which counts on them. `before` is what stands before the place without the note.
+ */
+function keepsLines(own: Own[], { at, from, to }: Swap, now: string, before: string): boolean {
+  const end = at + from.length;
+  const startsLine = (text: string): boolean => !text || text.endsWith('\n');
+  const endsLine = (text: string): boolean => !text || text.startsWith('\n');
+  const leads = own.some((part) => part.from === end);
+  if (leads && startsLine(now.slice(0, end)) !== startsLine(now.slice(0, at) + to)) return false;
+  // At the start of a line, with the note and without it, what comes may be a line end or not.
+  const follows = own.some((part) => part.to === at) && !(startsLine(now.slice(0, at)) && startsLine(before));
+  return !follows || endsLine(now.slice(at)) === endsLine(to + now.slice(end));
 }
 
 /** Whether a line that stands once in the file, before and after a change, lies between the change and each of the note's parts. */
@@ -192,17 +216,21 @@ function clear(own: Own[], { at, from }: Swap, was: string, is: string): boolean
 }
 
 /**
- * What a call changed, without the lines around it that it only quoted to say where. Where equal lines stand beside a
- * new one, all that it could be are taken in.
+ * What a call changed in a text, without the lines around it that it only quoted to say where. Where equal lines stand
+ * beside a new one, all that it could be are taken in.
  */
-function narrowed(swap: Swap): Place {
+function narrowed(swap: Swap, text: string): Place {
   const was = swap.from.split('\n');
   const is = swap.to.split('\n');
   const { from, wasTo, isTo, same } = differ(was, is);
-  // The end of the last line that is the same goes with what was put after it, when nothing else follows.
   const start = Math.min(...[was, is].map((lines) => lengthOf(lines, from)));
   const [gone, come] = [swap.from.slice(start, lengthOf(was, wasTo)), swap.to.slice(start, lengthOf(is, isTo))];
-  return { at: swap.at + start, from: gone, to: come, adds: !gone || same >= was.length, drops: !come || same >= is.length };
+  const place = { at: swap.at + start, from: gone, to: come, adds: wasTo === from || same >= was.length, drops: isTo === from || same >= is.length };
+  if (text[place.at + gone.length] !== '\n') return place;
+  // Whole lines are read with the line end after them, and not with the one before. So what comes on the next line meets them.
+  if (wasTo > from && isTo > from) return place.adds || place.drops ? { ...place, from: `${gone}\n`, to: `${come}\n` } : place;
+  const withOwnEnd = (lines: string): string => lines && `${lines.slice(1)}\n`;
+  return from === was.length || from === is.length ? { ...place, at: place.at + 1, from: withOwnEnd(gone), to: withOwnEnd(come) } : place;
 }
 
 /** How long so many lines of a text are, with their line ends. The last one has none. */

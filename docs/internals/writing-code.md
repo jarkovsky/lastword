@@ -75,6 +75,7 @@ When nothing else was changed in the file since the note, the file goes back to 
 - An agent quotes a line to say where to add one. What a call quotes and does not change is no part of the change (`narrowed`). So the next note may change the quoted line.
 - The note's parts of the file, with what would stand there without it, are followed through all that was changed since.
 - A change inside one of them is made on top of the note, and then there is no answer. Neither is there when a line was added just where the note took one away, because its order is not known. Where equal lines stand side by side, each one that a call may have changed counts as changed.
+- A line goes with the line end after it, however a call quoted it. A change that meets one of the note's parts must leave the line ends there as they were (`keepsLines`). Otherwise two lines could run together without the note, such as a statement into a comment that comes back.
 - Words that Last Word retyped may stand in a line that the note's call quoted, as long as the words were the same before.
 - A change that was only found says no place. It is read as one run of lines that was replaced, and has to lie clear of the note's parts: between them is a line that stands once in the file. The same holds for a file that another run wrote whole.
 

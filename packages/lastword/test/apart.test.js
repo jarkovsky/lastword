@@ -133,6 +133,38 @@ test('what cannot be told apart gives no answer', () => {
   assert.equal(left(wrong, 'a'), 'unsure');
 });
 
+test('lines never run together where another note filled the blank line beside what goes', () => {
+  // The note took a line away. The other put one in the blank line above, whose end now stands where the note's was.
+  const jsx = '<main>\n  <h1>Hi</h1>\n\n  <p>Lead</p>\n  <section />\n</main>\n';
+  const away = edit('a', '\n  <p>Lead</p>\n', '\n');
+  assert.equal(left(history(jsx, [away, edit('b', '<h1>Hi</h1>\n', '<h1>Hi</h1>\n  <button />')]), 'a'), '<main>\n  <h1>Hi</h1>\n  <button />\n  <p>Lead</p>\n  <section />\n</main>\n');
+  // A comment that comes back would swallow the statement.
+  const code = "const name = 'Hi';\n\n// For all\nreturn name;\n";
+  const comment = edit('a', '\n// For all\n', '\n');
+  assert.equal(left(history(code, [comment, edit('b', "'Hi';\n\n", "'Hi';\ntrack(name);\n")]), 'a'), "const name = 'Hi';\ntrack(name);\n// For all\nreturn name;\n");
+  // The note put a line in, and the other took the blank line beside it.
+  const put = edit('a', '<h1>Hi</h1>\n', '<h1>Hi</h1>\n  <hr />');
+  assert.equal(left(history(jsx, [put, edit('b', '<hr />\n  <p>', '<hr /><p>')]), 'a'), 'built-on');
+  // At the end of a file that ends in no line end.
+  const last = edit('a', '.b {}', '.b {}\n.c {}');
+  assert.equal(left(history('.a {}\n.b {}', [last, edit('b', '.c {}', '.c {}\n')]), 'a'), '.a {}\n.b {}\n');
+});
+
+test('a line put just where the note took one away gives no answer, however it was quoted', () => {
+  const css = '.a {}\n.b {}\n.c {}\n';
+  const away = edit('a', '.b {}\n', '');
+  // With the line before, as the end of it.
+  assert.equal(left(history(css, [away, edit('b', '.a {}', '.a {}\n.new {}')]), 'a'), 'built-on');
+  assert.equal(left(history(css, [away, edit('b', '.c {}', '.new {}\n.c {}')]), 'a'), 'built-on');
+  // One of two equal lines went, and which one is not known.
+  const equal = '.a {}\n.a {}\n.c {}\n';
+  assert.equal(left(history(equal, [edit('a', '.a {}\n.a {}', '.a {}'), edit('b', '.c {}', '.new {}\n.c {}')]), 'a'), 'built-on');
+  // The note emptied a line. A line and an empty one, put in beside it, can be read before it or after it.
+  assert.equal(left(history(css, [edit('a', '.a {}\n.b {}', '.a {}\n'), edit('b', '.a {}\n', '.a {}\n\n.new {}\n')]), 'a'), 'built-on');
+  // The note took a line away and put its own there. What comes after that may belong before or after the old one.
+  assert.equal(left(history(css, [away, edit('a', '.c {}', '.mine {}\n.c {}'), edit('b', '.mine {}', '.mine {}\n.new {}')]), 'a'), 'built-on');
+});
+
 test('a file another note wrote whole is read like one that someone saved', () => {
   const lines = (...all) => all.join('\n');
   const rows = lines('one', 'two', 'three', 'four', 'five', '');
