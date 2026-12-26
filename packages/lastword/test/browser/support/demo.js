@@ -22,7 +22,7 @@ const fixtures = fileURLToPath(new URL('../../fixtures/', import.meta.url));
 /** What Node runs, in a demo's folder, to start its dev server on a port. */
 const COMMANDS = {
   'vite-demo': (port) => [join(fixtures, 'vite-dev.mjs'), String(port)],
-  'next-demo': (port) => ['node_modules/next/dist/bin/next', 'dev', '--port', String(port)],
+  'next-demo': (port, env) => ['node_modules/next/dist/bin/next', 'dev', '--port', String(port), ...(env.LASTWORD_TEST_BUNDLER === 'webpack' ? ['--webpack'] : [])],
 };
 
 /** Long enough for the longest test and for Next.js to start. What a test waits for has limits of its own. */
@@ -76,6 +76,7 @@ const filesIn = (root) =>
 /**
  * The Vite demo, started by the first test of the file that calls this and stopped when the file ends. `env` is added to the dev
  * server's environment: `LASTWORD_DIRECT: 'off'` leaves every change to the stand-in for Claude Code.
+ * `LASTWORD_TEST_WATCH: 'off'` turns the dev server's watcher off, and `LASTWORD_TEST_BUNDLER: 'webpack'` runs Next.js with webpack.
  */
 export const viteDemo = (env) => new Demo('vite-demo', env);
 /** The Next.js demo, in the same way: a page the server renders, made of server components. */
@@ -110,6 +111,12 @@ class Demo {
       return;
     }
     this.root = demoCopy(this.#name);
+    // With its watcher off, Next.js looks at the files once an hour: it knows of a write only what it is told.
+    if (this.#name === 'next-demo' && this.#added.LASTWORD_TEST_WATCH === 'off') {
+      const config = join(this.root, 'next.config.ts');
+      writeFileSync(config, readFileSync(config, 'utf8').replace('const config: NextConfig = {', 'const config: NextConfig = {\n  watchOptions: { pollIntervalMs: 3_600_000 },'));
+      assert.match(readFileSync(config, 'utf8'), /pollIntervalMs/);
+    }
     /** The demo's files as they were. Every test puts them back. */
     this.original = filesIn(this.root);
     // Where the stand-ins write down what they were asked. The hub makes `.lastword` for its own files as well.
@@ -132,7 +139,7 @@ class Demo {
       FAKE_CLAUDE_PLAN: join(this.notes, 'plan.json'),
       FAKE_EDITOR_LOG: join(this.notes, 'editor.jsonl'),
     };
-    this.#server = spawn(process.execPath, COMMANDS[this.#name](port), { cwd: this.root, stdio: 'ignore', env: this.#env });
+    this.#server = spawn(process.execPath, COMMANDS[this.#name](port, this.#env), { cwd: this.root, stdio: 'ignore', env: this.#env });
     await until(async () => (await fetch(this.url).catch(() => null))?.ok, 'the demo to start', 90_000);
   };
 
