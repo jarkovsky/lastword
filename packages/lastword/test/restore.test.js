@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
-import fs, { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, beforeEach, describe, test } from 'node:test';
 import { Census } from '../dist/hub/census.js';
 import { incomplete, noSecrets, recordTurn } from '../dist/hub/record.js';
-import { planAgain, planBack, recover, standing, writePlan } from '../dist/hub/restore.js';
+import { planAgain, planBack, recover, stillIn, writePlan } from '../dist/hub/restore.js';
 import { agentWhy, plainBack } from '../dist/shared/why.js';
-import { agentHub, folder, pause, until, workOf, writeFiles } from './support.js';
+import { agentHub, folder, killedAt, pause, until, workOf, writeFiles } from './support.js';
 
 /**
  * The second thing Last Word writes into source files by itself: what its own agent wrote for a note, put back
@@ -401,32 +400,6 @@ test('a write cut short by a hub that was killed is undone when it starts again'
   assert.deepEqual(writePlan(root, planBack([turn])).why, { code: 'cut-short' });
 });
 
-/**
- * Runs `work` as a program that is killed at its `nth` change to the disk: neither that one nor any after it is made.
- * With `links` false the disk is one that cannot give a file a second name. Says whether it got that far.
- */
-function killedAt(nth, work, { links = true } = {}) {
-  const real = Object.fromEntries(['writeFileSync', 'renameSync', 'linkSync', 'unlinkSync', 'mkdirSync', 'rmdirSync', 'copyFileSync'].map((name) => [name, fs[name]]));
-  let made = 0;
-  for (const [name, change] of Object.entries(real)) {
-    fs[name] = (...given) => {
-      if (name === 'linkSync' && !links) throw Object.assign(new Error('no links here'), { code: 'ENOTSUP' });
-      if (++made >= nth) throw new Error('killed');
-      return change(...given);
-    };
-  }
-  syncBuiltinESMExports();
-  try {
-    work();
-  } catch {
-    // Killed.
-  } finally {
-    Object.assign(fs, real);
-    syncBuiltinESMExports();
-  }
-  return made >= nth;
-}
-
 for (const links of [true, false]) {
   test(`a hub killed at any moment leaves every file as before, or as written${links ? '' : ', on a disk without links as well'}`, async () => {
     const files = { 'one.tsx': 'const a = "warm";\n', 'two.tsx': 'const b = "warm";\n', 'three.tsx': 'const c = "warm";\n' };
@@ -442,6 +415,7 @@ for (const links of [true, false]) {
       const now = reading(root);
       assert.deepEqual(now, now[0] === asBefore[0] ? asBefore : written, `killed at change ${nth}`);
       assert.equal(existsSync(join(root, '.lastword/writing.json')), false);
+      assert.deepEqual(readdirSync(root).filter((name) => /lastword-/.test(name)), [], `killed at change ${nth}`);
       if (whole) assert.deepEqual(now, written);
     }
   });
@@ -479,22 +453,22 @@ test('line ends and a byte-order mark come back exactly', async () => {
   assert.ok(bytes(shown.root, 'bom.ts').equals(Buffer.from(bom, 'utf8')));
 });
 
-test('files are told to be as before a record, as after it, or neither', async () => {
+test('what a record left in the code is told file by file, and only when each is certain', async () => {
   const { root, turn } = await turnOn({ 'src/Card.tsx': 'export const Card = () => <div className="card">Hi</div>;\n', 'src/a.css': '.a { color: red; }\n' }, (at) => [
     edit(at, 'src/Card.tsx', '"card"', '"card warm"'),
     edit(at, 'src/a.css', 'red', 'blue'),
   ]);
-  // As the agent left them: a hub that stopped while a version was tried finds it in.
-  assert.deepEqual(standing(root, turn), { at: 'after' });
-  assert.ok(writePlan(root, planBack([turn])).ok);
-  // As before: the version was out already, or never went in.
-  assert.deepEqual(standing(root, turn), { at: 'before' });
-  // One file in and one out is neither: nothing is to be written from it.
-  writeFileSync(join(root, 'src/a.css'), '.a { color: blue; }\n');
-  assert.deepEqual(standing(root, turn), { at: 'neither', file: 'src/Card.tsx' });
+  const names = () => stillIn(root, turn).files?.map(({ file }) => file);
+  assert.deepEqual(names(), ['src/Card.tsx', 'src/a.css']);
+  // One file put back, as a `git checkout` of it does: the other is still to be taken out.
+  writeFileSync(join(root, 'src/a.css'), '.a { color: red; }\n');
+  assert.deepEqual(names(), ['src/Card.tsx']);
+  assert.ok(writePlan(root, { changes: [{ file: 'src/Card.tsx', from: turn.files[0].after, to: turn.files[0].before }], make: [], clear: [] }).ok);
+  assert.deepEqual(names(), []);
   // A file saved meanwhile is neither, and is named.
   writeFileSync(join(root, 'src/a.css'), '.a { color: green; }\n');
-  assert.deepEqual(standing(root, turn), { at: 'neither', file: 'src/a.css' });
+  assert.deepEqual(stillIn(root, turn), { ok: false, why: { code: 'changed-since', file: 'src/a.css' } });
+  assert.deepEqual(stillIn(root, { files: [], incomplete: { code: 'no-record' } }), { ok: false, why: { code: 'no-record' } });
 });
 
 // ---- The hub: Reject puts the code back ----

@@ -8,6 +8,7 @@ import type { Ledger } from './ledger.js';
 import type { Notes } from './notes.js';
 import { type Rounds, askedVersions } from './rounds.js';
 import type { Texts } from './texts.js';
+import type { Trial } from './trial.js';
 
 const MAX_VARIATIONS = 40;
 
@@ -31,6 +32,7 @@ export class Work {
     private readonly edits: Edits,
     private readonly index: ProjectIndex,
     private readonly ledger: Ledger,
+    private readonly trial: Trial,
     private readonly texts: Texts,
     private readonly notes: Notes,
     private readonly rounds: Rounds,
@@ -71,6 +73,8 @@ export class Work {
    * page's stamps last named the code, for an edit that puts another back.
    */
   send(ids?: string[], stampsFrom?: number): number {
+    // Nothing is to wait for a version that the person's own tools have put back.
+    this.trial.notice();
     const sent = this.edits.all().filter((edit) => ['pending', 'failed', 'mismatch'].includes(edit.status) && (!ids || ids.includes(edit.id)));
     // Only a text sent for the first time is written directly: one that did not hold needs someone who can look around.
     const first = this.ledger.direct ? sent.filter((edit) => edit.kind === 'text' && edit.status === 'pending') : [];

@@ -1,7 +1,9 @@
+import { parseStrict } from '../core/ast.js';
 import type { Change, SaidVersion } from '../shared/protocol.js';
 import { bytesAt, statOf } from './files.js';
 import { fromRoot, placeIn, plainPath, realPath, safeName } from './paths.js';
 import { type FileTurn, type Wrote, incomplete } from './record.js';
+import { replaceOnce } from './replace.js';
 import { secretLike } from './secrets.js';
 
 /**
@@ -9,8 +11,9 @@ import { secretLike } from './secrets.js';
  * works them out here, on the files as they are, into whole files it can put in the code and take out again.
  */
 
-/** How many files a version may change, how long its line may be, and how many versions an answer may hold. */
+/** How many files a version may change and how much they may hold, how long its line may be, and how many versions an answer may hold. */
 const MAX_FILES = 20;
+const MAX_CHARS = 8 * 1024 * 1024;
 const MAX_SAYS = 160;
 const MAX_SAID = 8;
 
@@ -18,8 +21,8 @@ const MAX_SAID = 8;
  * What a version's changes make of the project's files: each file whole, before and after. Nothing is written.
  * A change that does not fit the code exactly gives a record that says why, and that is never written from.
  *
- * `under` is the version of the same note that the code holds now, if one is in. Every version is made from the code
- * without any of them, so its files are taken as they were before it, and the folders it made as not there.
+ * `under` is the version that the code holds now, if one is in. Every version is made from the code without any,
+ * so its files are taken as they were before it, and the folders it made as not there.
  */
 export function filesOf(rootGiven: string, changes: Change[], under?: Wrote): Wrote {
   const root = realPath(rootGiven);
@@ -27,32 +30,33 @@ export function filesOf(rootGiven: string, changes: Change[], under?: Wrote): Wr
   const at = placeIn(root);
   const files = new Map<string, FileTurn>();
   const held = new Map(under?.files.map((turn) => [turn.file, turn]));
-  const first = (file: string): FileTurn | null => {
-    const now = asItIs(file, at(file));
-    const live = held.get(file);
-    if (!live || !now) return now;
-    // Changed since the version was put in: what was under it is not known any more.
-    return now.before === live.after ? { file, before: live.before, after: live.before } : null;
-  };
   for (const change of changes) {
     const file = fromRoot(root, change.file);
     if (file === null || !safeName(file) || !plainPath(root, file)) return incomplete('not-allowed', change.file);
     if (secretLike(file)) return incomplete('secret', file);
-    const turn = files.get(file) ?? first(file);
-    if (!turn) return incomplete('not-kept', file);
-    files.set(file, turn);
+    let turn = files.get(file);
+    if (!turn) {
+      const now = textAt(at(file));
+      if (now === undefined) return incomplete('not-kept', file);
+      const live = held.get(file);
+      // Changed since the version was put in: what was under it is not known any more.
+      if (live && now !== live.after && now !== live.before) return incomplete('changed-since', file);
+      const text = live ? live.before : now;
+      files.set(file, (turn = { file, before: text, after: text }));
+    }
     if (change.from === '') {
       // A new file, and only that: one that is there is changed by what it holds.
       if (turn.after !== null) return incomplete('in-the-way', file);
       turn.after = change.to;
     } else {
-      if (turn.after === null || turn.after.split(change.from).length !== 2) return incomplete('does-not-fit', file);
-      turn.after = turn.after.replace(change.from, () => change.to);
+      const after = turn.after === null ? null : replaceOnce(turn.after, change.from, change.to);
+      if (after === null) return incomplete('does-not-fit', file);
+      turn.after = after;
     }
   }
   const changed = [...files.values()].filter((turn) => turn.before !== turn.after);
   if (!changed.length) return incomplete('no-changes');
-  if (changed.length > MAX_FILES) return incomplete('too-much');
+  if (changed.length > MAX_FILES || changed.reduce((sum, { before, after }) => sum + (before?.length ?? 0) + (after?.length ?? 0), 0) > MAX_CHARS) return incomplete('too-much');
   const dirs = new Set<string>();
   for (const { file, before } of changed) {
     if (before !== null) continue;
@@ -65,12 +69,17 @@ export function filesOf(rootGiven: string, changes: Change[], under?: Wrote): Wr
   return { files: changed, ...(dirs.size ? { dirs: [...dirs].sort((a, b) => a.split('/').length - b.split('/').length) } : {}) };
 }
 
-/** A file as it is now, when it is text or not there. */
-function asItIs(file: string, path: string): FileTurn | null {
+/** What a file holds now, null when it is not there, and undefined when it is not text. */
+function textAt(path: string): string | null | undefined {
   const bytes = bytesAt(path);
-  if (bytes === undefined) return null;
   const text = bytes?.toString('utf8') ?? null;
-  return bytes && !Buffer.from(text!).equals(bytes) ? null : { file, before: text, after: text };
+  return bytes === undefined || (bytes && !Buffer.from(text!).equals(bytes)) ? undefined : text;
+}
+
+/** What `filesOf` made, or why it would not run: a file of code that could be read, and with the version no longer can. */
+export function parsed(wrote: Wrote): Wrote {
+  const broken = wrote.files.find(({ file, before, after }) => /\.[cm]?[jt]sx?$/.test(file) && after !== null && !parseStrict(after, file) && (before === null || parseStrict(before, file)));
+  return broken ? incomplete('does-not-parse', broken.file) : wrote;
 }
 
 /** What an agent gave as a version, when it reads as one. */

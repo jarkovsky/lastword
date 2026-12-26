@@ -39,20 +39,60 @@ function sidesOf(change: FileChange, from: string, to: string): Sides {
   return sides;
 }
 
+/** Where the element of a note is written: its own place, and those of what is around it, nearest first. */
+export type Places = Pick<Edit['target'], 'parent' | 'callers'>;
+
+const placesOf = ({ target: { parent, callers } }: Edit): Places => ({ ...(parent ? { parent } : {}), callers });
+
+const same = (one: Places, other: Places): boolean => one.parent === other.parent && one.callers.length === other.callers.length && one.callers.every((stamp, index) => stamp === other.callers[index]);
+
+/** Where places are after the changes, by file, or null when one of them is not certain. */
+function carried({ parent, callers }: Places, changed: Map<string, FileChange>): Places | null {
+  const moved = carryStamps(parent ? [parent, ...callers] : callers, changed);
+  return moved && (parent ? { parent: moved[0], callers: moved.slice(1) } : { callers: moved });
+}
+
+const byFile = (changes: FileChange[]): Map<string, FileChange> => new Map(changes.filter((change) => change.from !== change.to).map((change) => [change.file, change]));
+const backward = (changes: FileChange[]): FileChange[] => changes.map(({ file, from, to }) => ({ file, from: to, to: from }));
+
+/** Pins a note to other places, and says whether they are other. */
+function pinTo(note: Edit, places: Places): boolean {
+  if (same(placesOf(note), places)) return false;
+  note.target = { ...note.target, parent: places.parent, callers: places.callers };
+  return true;
+}
+
 /** Moves the places of each note along with the changes, and says whether one moved. A note not certain in full keeps its places. */
 export function carryPlaces(notes: Edit[], changes: FileChange[]): boolean {
-  const changed = new Map(changes.filter((change) => change.from !== change.to).map((change) => [change.file, change]));
-  if (!changed.size) return false;
-  let moved = false;
-  for (const note of notes) {
-    const { parent, callers } = note.target;
-    const was = parent ? [parent, ...callers] : callers;
-    const carried = carryStamps(was, changed);
-    if (!carried || carried.every((stamp, index) => stamp === was[index])) continue;
-    note.target = { ...note.target, ...(parent ? { parent: carried[0], callers: carried.slice(1) } : { callers: carried }) };
-    moved = true;
-  }
-  return moved;
+  const changed = byFile(changes);
+  return notes.map((note) => pinTo(note, carried(placesOf(note), changed) ?? placesOf(note))).includes(true);
+}
+
+/** Where the element of an edit was before the changes, or null when that is not certain. */
+export const placesBefore = (edit: Edit, changes: FileChange[]): Places | null => carried(placesOf(edit), byFile(backward(changes)));
+
+/**
+ * Where each note is pinned in the code without the version `changes` puts in. `before` holds where they were when it
+ * went in: they go back to exactly that. A note made since is followed back out of the version.
+ */
+export function placesWithout(notes: Edit[], before: Record<string, Places>, changes: FileChange[]): Record<string, Places> {
+  const there = byFile(changes);
+  const back = byFile(backward(changes));
+  return Object.fromEntries(
+    notes.map((note) => {
+      const now = placesOf(note);
+      const was = before[note.id];
+      // One that was sent again meanwhile has places of its own.
+      const kept = was && (same(now, was) || same(now, carried(was, there) ?? was));
+      return [note.id, kept ? was : (carried(now, back) ?? now)];
+    }),
+  );
+}
+
+/** Pins each note to where `before` says it is in the code without a version, as `changes` moves it. */
+export function pinNotes(notes: Edit[], before: Record<string, Places>, changes: FileChange[]): void {
+  const changed = byFile(changes);
+  for (const note of notes) if (before[note.id]) pinTo(note, carried(before[note.id], changed) ?? before[note.id]);
 }
 
 /**

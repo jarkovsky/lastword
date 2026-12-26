@@ -61,7 +61,7 @@ The record is marked `incomplete`, and never written from, when:
 
 Never repair such a record. The agent puts the code back instead.
 
-`.lastword/wrote` holds one file for each note, and at most 32 MB in all. The oldest notes are let go first, but not one that an agent has in hand or whose version is in the code.
+`.lastword/wrote` holds one file for each note, and at most 32 MB in all. The oldest notes are let go first, but not one that an agent has in hand. What a version in the code replaced is kept apart from them, in `.lastword/live.json`.
 
 ## Check every file before writing any
 
@@ -69,7 +69,7 @@ Never repair such a record. The agent puts the code back instead.
 
 - Before the first write, every file must be byte for byte as the record says, inside the project through no link, outside `node_modules`, `.git` and `.lastword`, and no file that may hold secrets.
 - Each file goes to one beside it and is renamed over it, after one more check. If one fails, those already written go back. Every file is read back.
-- What is about to be written is noted first, in `.lastword/writing.json`. A hub that was killed undoes the write when it starts again (`recover`), and touches only files that still hold what it wrote. If one was changed since, nothing more is put back until the person deletes that file.
+- What is about to be written is noted first, in `.lastword/writing.json`. A hub that was killed undoes the write when it starts again (`recover`), and touches only files that still hold what it wrote. If one was changed since, nothing more is put back until the person deletes that file. A write that is done renames that note to `written.json` until nothing of it is left beside the files.
 
 ## Never copy or write a file that may hold secrets
 

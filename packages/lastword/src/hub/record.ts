@@ -2,6 +2,7 @@ import type { BackReason, Refusal } from '../shared/why.js';
 import type { Census } from './census.js';
 import { bytesAt } from './files.js';
 import { fromRoot, placeIn, plainPath, safeName } from './paths.js';
+import { readings } from './replace.js';
 import { secretLike } from './secrets.js';
 
 /** One file as one run of the agent left it, whole: what it held before and after. `null` is no file. */
@@ -87,20 +88,10 @@ function textOf(bytes: Buffer | null | undefined): string | null | undefined {
   return Buffer.from(text).equals(bytes) ? text : undefined;
 }
 
-/**
- * Whether the calls, replayed on what a file held, give what it holds now. Claude Code hides a byte-order mark and
- * Windows line ends from the agent and writes them back, so the file is read each of those ways.
- */
+/** Whether the calls, replayed on what a file held, give what it holds now, in one of the ways the agent may have read it. */
 function explains(before: string | null, after: string | null, calls: Call[]): boolean {
   if (after === null) return false;
-  const readings: { start: string | null; lf: boolean; finish: (text: string) => string }[] = [{ start: before, lf: false, finish: (text) => text }];
-  if (before !== null) {
-    const bom = before.startsWith('\ufeff') ? '\ufeff' : '';
-    const bare = before.slice(bom.length);
-    if (bom) readings.push({ start: bare, lf: false, finish: (text) => bom + text });
-    if (bare.includes('\r\n')) readings.push({ start: bare.replaceAll('\r\n', '\n'), lf: true, finish: (text) => bom + text.replaceAll('\n', '\r\n') });
-  }
-  return readings.some(({ start, lf, finish }) => {
+  return readings(before).some(({ text: start, lf, finish }) => {
     let texts = new Set<string | null>([start]);
     for (const call of calls) {
       if (call.done === false) continue;

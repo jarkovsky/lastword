@@ -78,20 +78,27 @@ A note can ask for two to four versions (`Edit.versions`). There is no second ro
 
 **Said, not built.** The agent names the changes that make each version and changes no file: `{ says, changes: [{ file, from, to }] }`, where `from` stands in the file exactly once and an empty `from` makes a new file (`VERSIONS` in `src/agent/steps.ts`). The hub's own agent gets one run for all of them, with tools that only read and with the files it is likely to need in its prompt (`Runner.sayVersions`, `src/hub/handed.ts`). An agent of the person's own gives them in `report_edits`. A version is never built in the code by an agent, so no picture is needed, and no page has to be open.
 
-**Worked out by the hub.** `filesOf` in `src/hub/said.ts` applies a version's changes in memory to the files as they are and gets whole files, before and after (`VersionKept` in `src/hub/ledger.ts`). That is the same record as that of a run, with the same limits: inside the project, text, no secrets. A change that does not fit exactly gives a version that is not offered, and its tab says why (`Version.notKept`). Every version is made from the code without any of them: one said while another is in the code is worked out on what was under it.
+**Worked out by the hub.** `filesOf` in `src/hub/said.ts` applies a version's changes in memory to the files as they are and gets whole files, before and after. That is the same record as that of a run, with the same limits: inside the project, text, no secrets. A change that does not fit exactly gives a version that is not offered, and its tab says why (`Version.notKept`). So does code that no longer parses (`parsed`). Every version is made from the code without any: one said while another is in the code is worked out on what was under it. The hub keeps only what the agent said (`Ledger.version`), and works the files out again each time a version goes in, so a version follows what changed in your code since.
+
+**Line ends.** Claude Code shows a file without its byte-order mark and with plain line ends in place of Windows ones. `src/hub/replace.ts` is the one place that knows, for versions and for the records of runs: `replaceOnce` finds a text whatever its line ends, and puts in what the file has.
 
 **As the answer is written.** Claude Code streams its answer. `saidSoFar` reads the versions that stand whole in it so far, and `Rounds.said` offers each at once. The page shows the first as soon as it is there, if the note's card is open (`Flip.first`).
 
 **No other work while a version is in the code** (`versions.live`). The page cannot dismiss or overwrite that note. Work that is sent meanwhile waits (`Work.offered`).
 
-**Use this one** leaves the version in the code, or puts it in. No agent is needed. After that the note is like any other, and a rejection puts the code back from the same record.
+**Use this one** leaves the version in the code, or puts it in. No agent is needed. After that the note is like any other, and a rejection puts the code back from the record of the version.
 
 ### The version on show is the code
 
-`Trial` in `src/hub/trial.ts` puts one version in the code, in place of the one that is there: `planSwap` in `src/hub/restore.ts` makes one plan of both, and it is written all or nothing, [as a rejection is](writing-code.md#check-every-file-before-writing-any). A flip is one write. Then the hub [tells the dev server](telling.md) and the page shows the version itself.
+`Trial` in `src/hub/trial.ts` puts one version in the code. There is one in the whole project, never one for each note: showing a version takes out whichever is there. `planSwap` in `src/hub/restore.ts` makes one plan of both, and it is written all or nothing, [as a rejection is](writing-code.md#check-every-file-before-writing-any). A flip is one write. Then the hub [tells the dev server](telling.md) and the page shows the version itself.
 
-- **A file changed since the version was made.** The swap is refused. If the file belongs only to the version going in, that version is made again from its changes and the code as it is (`Ledger.remade`), and written if it still fits. If it belongs to the version in the code, nothing is written: the note says which version is in the code and which file changed, and an agent puts it back when the person asks (`Trial.stuck`).
-- **The state says which version is in before the files do.** `live` is saved before a version is first put in and cleared after it is taken out. A hub that was killed in between looks at the files when it starts, finds the version that stands in them whole, and takes it out (`Trial.leftLive`).
+- **What the code was is on disk first.** `.lastword/live.json` (`src/hub/live.ts`) holds the files of the version that goes in and of the one that comes out, before and after. It is written before any source file. If it cannot be, nothing is written, and the note says so. A hub that was killed at any moment finds there what may be in the code, takes out what is (`Trial.leftLive`), and deletes the file.
+- **The files are asked before the version that is in is taken out** (`stillIn`). A file that is as it was before the version is back already, as after a `git checkout`: the version is out of it. A file that is neither was changed since. Then nothing is written, the note says which version is in the code and which file changed, and an agent puts it back when the person asks (`Trial.stuck`).
+- **A version that does not fit any more** is not put in, and the one in the code stays.
+- **Every note is pinned where it was once the original is back.** `live.json` holds the places of all notes from before the first version, and each flip moves them from there (`placesWithout` and `pinNotes` in `src/hub/carry.ts`). Never move them from one version to the next: what is not certain adds up.
+- **What Last Word writes itself does not wait for the version.** To reject another note, or to write a retyped text into a file of the version, `Trial.aside` takes the version out, does the work, and puts the version in again if it still fits. The dev server hears of it as one write (`DevServers.asOne`). Words that only the version has go to the agent, and wait.
+
+Tests: `test/one-version.test.js`. It kills the hub at each change it makes to the disk.
 
 The version comes out when the person:
 

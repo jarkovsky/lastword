@@ -5,7 +5,7 @@ import type { BackReason, Refusal } from '../shared/why.js';
 import type { FileChange } from './carry.js';
 import { beside, bytesAt, holds, isBeside, keepAside, putNew, removeFile, replaceFile, statOf, writeAside } from './files.js';
 import { placeIn, plainPath, realPath, safeName } from './paths.js';
-import type { Wrote } from './record.js';
+import type { FileTurn, Wrote } from './record.js';
 import { secretLike } from './secrets.js';
 
 /**
@@ -68,17 +68,21 @@ export function planSwap(out?: Wrote, into?: Wrote): Plan | Refused {
   return { changes: [...states.values()], make, clear };
 }
 
-/** Where the files of a run stand now: all as before it, all as after it, or neither, with the first file that says so. */
-export function standing(rootGiven: string, turn: Wrote): { at: 'before' | 'after' } | { at: 'neither'; file: string } {
+/**
+ * What is still in the code of what a run wrote: each file that holds it exactly. A file that is as it was before the
+ * run is back already, as after a `git checkout`. One that is neither was changed since, and then nothing is certain.
+ */
+export function stillIn(rootGiven: string, turn: Wrote): Wrote | Refused {
+  if (turn.incomplete) return { ok: false, why: turn.incomplete };
   const root = realPath(rootGiven);
-  if (root === null) return { at: 'neither', file: '.' };
-  const files = turn.files.map(({ file, before, after }) => {
-    const now = safeName(file) && plainPath(root, file) ? bytesAt(placeIn(root)(file)) : undefined;
-    return { file, before: holds(now, before), after: holds(now, after) };
-  });
-  if (files.every((one) => one.after)) return { at: 'after' };
-  if (files.every((one) => one.before)) return { at: 'before' };
-  return { at: 'neither', file: (files.find((one) => !one.before && !one.after) ?? files.find((one) => !one.after)!).file };
+  if (root === null) return refused('not-allowed', '.');
+  const files: FileTurn[] = [];
+  for (const one of turn.files) {
+    const now = safeName(one.file) && plainPath(root, one.file) ? bytesAt(placeIn(root)(one.file)) : undefined;
+    if (holds(now, one.after)) files.push(one);
+    else if (!holds(now, one.before)) return refused('changed-since', one.file);
+  }
+  return { ...turn, files };
 }
 
 /** For tests: called where another program may save a file in the middle of a write. */
@@ -113,6 +117,7 @@ export function writePlan(rootGiven: string, plan: Plan | Refused, meanwhile: Me
   const journal: Journal = {
     items: items.map(({ file, temp, backup, from, to }) => ({ file, temp, backup, from: hashOf(from), to: hashOf(to) })),
     dirs: plan.make.map(at).filter((path) => !statOf(path)),
+    clear: plan.clear.map(at),
   };
   try {
     mkdirSync(dirname(journalOf(root)), { recursive: true });
@@ -154,11 +159,21 @@ export function writePlan(rootGiven: string, plan: Plan | Refused, meanwhile: Me
   // A file that does not read as written was saved by someone else just now: it keeps what they saved.
   const other = items.find(({ target, to }) => !holds(bytesAt(target), to));
   if (other) return fail(refused('not-read-back', other.file), other.file);
-  // The journal goes first: a hub killed from here on finds nothing to undo, and every file as written.
-  removeFile(journalOf(root));
-  for (const { backup } of items) if (backup) removeFile(backup);
-  for (const dir of plan.clear) removeEmpty(at(dir));
+  // From here on the write is done and is not undone. What is left beside the files goes, also when the hub is killed first.
+  try {
+    renameSync(journalOf(root), doneOf(root));
+  } catch {
+    return fail(refused('write-failed', '.lastword/written.json'));
+  }
+  tidy(root, journal);
   return { ok: true, files: changes.map((change) => change.file) };
+}
+
+/** Takes away what a write that is done leaves behind: what its files held before, and the folders it emptied. */
+function tidy(root: string, { items, clear }: Journal): void {
+  for (const { file, backup } of items) if (typeof file === 'string' && isBeside(backup, placeIn(root)(file))) removeFile(backup);
+  for (const dir of clear) removeEmptyIn(root, dir);
+  removeFile(doneOf(root));
 }
 
 /** Puts what lies beside a file in its place, and keeps what the file held beside it. */
@@ -187,22 +202,33 @@ interface Journal {
   items: { file: string; temp: string | null; backup: string | null; from: string | null; to: string | null }[];
   /** Folders it makes, outermost first. */
   dirs: string[];
+  /** Folders it takes away once it is done, innermost first. */
+  clear: string[];
 }
 
 const journalOf = (root: string): string => join(root, '.lastword', 'writing.json');
+/** The journal of a write that is done, until nothing of it is left beside the files. */
+const doneOf = (root: string): string => join(root, '.lastword', 'written.json');
+
+function readJournal(path: string): Journal | null {
+  try {
+    const { items, dirs, clear = [] } = JSON.parse(readFileSync(path, 'utf8')) as Journal;
+    if (Array.isArray(items) && Array.isArray(dirs) && Array.isArray(clear)) return { items, dirs, clear };
+  } catch {
+    // Not there, or not a journal.
+  }
+  removeFile(path);
+  return null;
+}
 
 /** Undoes a write that a hub killed in its middle left half done, and gives the files that went back. */
 export function recover(rootGiven: string): string[] {
   const root = realPath(rootGiven);
   if (root === null) return [];
-  let journal: Journal;
-  try {
-    journal = JSON.parse(readFileSync(journalOf(root), 'utf8')) as Journal;
-    if (!Array.isArray(journal?.items) || !Array.isArray(journal.dirs)) throw new Error('not a journal');
-  } catch {
-    removeFile(journalOf(root));
-    return [];
-  }
+  const done = readJournal(doneOf(root));
+  if (done) tidy(root, done);
+  const journal = readJournal(journalOf(root));
+  if (!journal) return [];
   const { back, left } = undo(root, journal);
   // A journal that could not be undone in full stays, and nothing more is written until it is.
   if (!left.length) removeFile(journalOf(root));
@@ -238,11 +264,12 @@ function undo(root: string, journal: Journal, keep?: string): { back: string[]; 
     }
     if (isBeside(temp, target)) removeFile(temp);
   }
-  for (const dir of [...journal.dirs].reverse()) if (typeof dir === 'string' && !relative(root, dir).startsWith('..')) removeEmpty(dir);
+  for (const dir of [...journal.dirs].reverse()) removeEmptyIn(root, dir);
   return { back, left };
 }
 
-function removeEmpty(dir: string): void {
+function removeEmptyIn(root: string, dir: unknown): void {
+  if (typeof dir !== 'string' || relative(root, dir).startsWith('..')) return;
   try {
     rmdirSync(dir);
   } catch {

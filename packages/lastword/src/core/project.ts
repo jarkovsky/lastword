@@ -67,6 +67,11 @@ export class ProjectIndex implements Files {
     for (const file of this.files.keys()) if (!seen.has(file)) this.files.delete(file);
   }
 
+  /** Files were written: the next question looks at them all again, however short ago the last one did. */
+  changed(): void {
+    this.lastRefresh = 0;
+  }
+
   /** Reads the project ahead of the first question, a little at a time. It does not keep a hub that closes from ending. */
   async warm(): Promise<void> {
     let since = performance.now();

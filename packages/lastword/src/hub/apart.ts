@@ -1,4 +1,5 @@
 import { type Call, replayed } from './record.js';
+import { type Reading, readings, standsAt } from './replace.js';
 
 /** A call that changed a file, and the note it was made for. The agent takes one note at a time, so each call has one. */
 export interface NoteCall extends Call {
@@ -33,35 +34,23 @@ export function without(original: string | null, calls: NoteCall[], note: string
   // Nothing else was made in the file: it goes back to what it was, whole.
   if (!others.length) return play(original, made, now) ? { text: original } : { why: 'changed-since' };
 
-  let found: { text: string | null } | { why: NotApart } = { why: 'changed-since' };
-  for (const { start, lf, finish } of readings(original)) {
-    const end = now === null ? null : unfinished(now, lf, original);
-    if (end === undefined) continue;
-    if (!all(start, made, lf).has(end)) continue;
-    // Each way the others' calls can be read, as long as this note's then lead to the file as it is.
-    const left = [...all(start, others, lf, true)].filter((text) => all(text, mine, lf).has(end));
-    if (left.length === 1) return { text: left[0] === null ? null : finish(left[0]) };
-    found = { why: left.length ? 'unsure' : 'built-on' };
-  }
-  return found;
+  const { text: start, lf, finish } = shown(original);
+  const end = now === null ? null : unfinished(now, lf, original);
+  if (end === undefined || !all(start, made, lf).has(end)) return { why: 'changed-since' };
+  // Each way the others' calls can be read, as long as this note's then lead to the file as it is.
+  const left = [...all(start, others, lf, true)].filter((text) => all(text, mine, lf).has(end));
+  if (left.length === 1) return { text: left[0] === null ? null : finish(left[0]) };
+  return { why: left.length ? 'unsure' : 'built-on' };
 }
 
 /** Whether the calls, replayed on a text, give another. */
 function play(start: string | null, calls: Call[], end: string | null): boolean {
-  return readings(start).some(({ start: text, lf, finish }) => [...all(text, calls, lf)].some((one) => (one === null ? end === null : finish(one) === end)));
+  const { text, lf, finish } = shown(start);
+  return [...all(text, calls, lf)].some((one) => (one === null ? end === null : finish(one) === end));
 }
 
-/**
- * The ways Claude Code may have read a file: it hides a byte-order mark and Windows line ends from the agent, and
- * writes them back.
- */
-function readings(text: string | null): { start: string | null; lf: boolean; finish: (text: string) => string }[] {
-  if (text === null) return [{ start: null, lf: false, finish: (one) => one }];
-  const bom = text.startsWith('\ufeff') ? '\ufeff' : '';
-  const bare = text.slice(bom.length);
-  if (bare.includes('\r\n')) return [{ start: bare.replaceAll('\r\n', '\n'), lf: true, finish: (one) => bom + one.replaceAll('\n', '\r\n') }];
-  return bom ? [{ start: bare, lf: false, finish: (one) => bom + one }] : [{ start: text, lf: false, finish: (one) => one }];
-}
+/** A file as Claude Code shows it to the agent. */
+const shown = (text: string | null): Reading => readings(text).at(-1)!;
 
 /** What the file holds now, read the way the original was. Undefined when it cannot be: it has other line ends, or no mark. */
 function unfinished(now: string, lf: boolean, original: string | null): string | undefined {
@@ -82,7 +71,7 @@ function all(start: string | null, calls: Call[], lf: boolean, once = false): Se
   for (const call of calls) {
     const next = new Set<string | null>();
     for (const text of texts) {
-      if (once && call.tool !== 'Write' && call.input.replace_all !== true && text !== null && timesIn(text, call.input.old_string) !== 1) continue;
+      if (once && call.tool !== 'Write' && call.input.replace_all !== true && text !== null && standsAt(text, String(call.input.old_string ?? '')) === null) continue;
       for (const one of replayed(call, text, lf)) next.add(one);
     }
     if (next.size > 16) return new Set();
@@ -90,5 +79,3 @@ function all(start: string | null, calls: Call[], lf: boolean, once = false): Se
   }
   return texts;
 }
-
-const timesIn = (text: string, piece: unknown): number => (typeof piece === 'string' && piece ? text.split(piece).length - 1 : 0);

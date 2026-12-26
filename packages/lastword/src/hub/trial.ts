@@ -1,31 +1,62 @@
-import { type Edit, type Versions, inRound } from '../shared/protocol.js';
+import { type Change, type Edit, type Versions, inRound, offered } from '../shared/protocol.js';
 import type { BackReason, Refusal } from '../shared/why.js';
-import { type Edits, type InRound, listOf } from './edits.js';
-import type { Ledger, VersionKept } from './ledger.js';
-import { planSwap, standing } from './restore.js';
+import { type FileChange, pinNotes, placesBefore, placesWithout } from './carry.js';
+import type { DevServers } from './devservers.js';
+import { type Edits, type InRound, holdsVersion, pinned } from './edits.js';
+import type { Ledger } from './ledger.js';
+import { type InCode, LIVE_FILE, type LiveRecord, dropLive, readLive, saveLive } from './live.js';
+import { type Wrote, incomplete } from './record.js';
+import { planSwap, stillIn } from './restore.js';
+import { filesOf } from './said.js';
 
 /** A note's versions with none of them in the code. */
 export const OUT_OF_CODE = { live: undefined, liveIn: undefined, refused: undefined } as const satisfies Partial<Versions>;
 
-type Why = { why: Refusal<BackReason> };
+/** What a version changed in the files. */
+const changesOf = (one?: InCode): FileChange[] => one?.wrote.files.map(({ file, before, after }) => ({ file, from: before, to: after })) ?? [];
+
+/** A note whose agent is done: its versions are there to compare, or there are none. */
+export function settle(edit: InRound): void {
+  const { versions } = edit;
+  Object.assign(versions, { turn: undefined });
+  Object.assign(edit, { updatedAt: Date.now(), confirmedBy: undefined, result: undefined });
+  if (offered(edit).length) {
+    const list = versions.list.map((version, index) => `${index + 1}. ${version.says}${version.notKept ? ' (does not fit the code)' : ''}`);
+    Object.assign(edit, { status: 'landed', confirmedBy: 'agent', result: `Versions to compare: ${list.join(' ')}` });
+    return;
+  }
+  const unwritten = versions.list.some((version) => version.notKept?.code === 'writes-nothing');
+  const none = unwritten ? 'Last Word is set to write no code itself, so it cannot show versions.' : versions.list.length ? 'None of the versions fits the code as it is.' : 'No versions were made.';
+  Object.assign(edit, { status: 'failed', result: `${versions.stopped ?? none} The code is as it was.` });
+}
 
 /**
- * The one version of a note that the code holds, for the person to look at and use on the page. Flipping to another
+ * The one version that the code holds, of all notes, for the person to look at and use on the page. Flipping to another
  * swaps the two in one write. It comes out when its page leaves or the hub stops.
+ *
+ * What the code was without it is on disk before it goes in (`live.ts`). A version whose record cannot be kept does not go in.
  */
 export class Trial {
   /** How long the page that shows a version may be gone before the version comes out: a page that is loaded again is back sooner. */
   goneMs = 8_000;
-  /** The page that shows each note's version, and the wait for it to come back once it is gone. */
-  private readonly watched = new Map<string, { tab: string; page: string; timer?: NodeJS.Timeout }>();
+  /** The version in the code, with what puts the code back. */
+  private held: LiveRecord | null = null;
+  /** The page that shows it, and the wait for it to come back once it is gone. */
+  private watching: { tab: string; page: string; timer?: NodeJS.Timeout } | null = null;
   /** How many streams each tab holds open. */
   private readonly tabs = new Map<string, number>();
 
   constructor(
     private readonly edits: Edits,
     private readonly ledger: Ledger,
+    private readonly devServers: DevServers,
   ) {
-    edits.on('drop', ({ id }) => this.endWatch(id));
+    this.leftLive();
+  }
+
+  /** The version the code holds now, if any. */
+  live(): InCode | undefined {
+    return this.held?.into;
   }
 
   /**
@@ -35,159 +66,229 @@ export class Trial {
   show(id: string, number: number, tab: string, page: string): Edit | null {
     const edit = this.edits.get(id);
     // Versions can be looked at while more are being said: the agent that says them writes nothing.
-    if (!edit || !inRound(edit) || !(edit.status === 'landed' || (edit.status === 'working' && edit.versions.turn === 'make'))) return null;
+    if (!edit || !inRound(edit) || !(edit.status === 'landed' || holdsVersion(edit) || (edit.status === 'working' && edit.versions.turn === 'make'))) return null;
     const { versions } = edit;
-    if (number && versions.live === number) {
-      this.watch(edit, tab, page);
-      return edit;
-    }
-    // A tab that lost the version to another one a moment ago does not take it out there.
-    if (!number && tab && versions.liveIn && versions.liveIn !== tab) return edit;
-    if (number ? !versions.list[number - 1] || versions.list[number - 1].notKept : !versions.live) {
-      if (number) return null;
-      if (versions.refused) this.refuse(edit, undefined, true);
-      return edit;
-    }
-    this.swap(edit, number, tab, page);
+    if (number && !versions.list[number - 1]) return null;
+    if (number && versions.live === number) this.watch(edit, tab, page);
+    else if (number || versions.live) {
+      // A tab that lost the version to another one a moment ago does not take it out there.
+      if (number || !tab || !versions.liveIn || versions.liveIn === tab) this.swap(edit, number, tab, page);
+    } else if (versions.refused) this.refuse(edit, undefined);
     return edit;
   }
 
-  /** Takes the version the code holds out and puts `number` in, 0 being none, in one write. Says whether the code holds `number` now. */
+  /** What a version's changes make of the files, on the code without the version that is in it now. */
+  workOut(changes: Change[]): Wrote {
+    return this.ledger.direct ? filesOf(this.edits.root, changes, this.held?.into.wrote) : incomplete('writes-nothing');
+  }
+
+  /**
+   * Takes the version the code holds out, whichever note it is of, and puts `number` of this one in, 0 being none: all in
+   * one write, or nothing is written. Says whether the code is as asked.
+   */
   private swap(edit: InRound, number: number, tab = '', page = ''): boolean {
     const { id, versions } = edit;
-    const was = versions.live;
-    const out = was ? this.ledger.usable(id, was) : undefined;
-    if (out && 'why' in out) return this.stuck(edit, was!, out.why);
-    let into = number ? this.ready(id, number) : undefined;
-    if (into && 'why' in into) return this.refuse(edit, into.why, true);
-    if (!was) this.saying(edit, number, tab);
-    const plan = planSwap(out?.wrote, into?.wrote);
-    let done = this.ledger.write(plan, edit);
-    if (!done.ok) {
-      const { why } = done;
-      // A file of the version in the code is not as the hub wrote it: nothing is certain any more.
-      const underneath = !('why' in plan) && out?.wrote.files.some(({ file }) => file === why.file);
-      if (was && (!into || underneath)) return this.stuck(edit, was, why);
-      // The code has changed since the version was made. It is made again from what it changes, if that still fits.
-      if (was && !this.swap(edit, 0)) return false;
-      into = this.ledger.remade(id, number);
-      if ('why' in into) {
-        versions.list[number - 1].notKept = into.why;
-        return this.refuse(edit, into.why);
-      }
-      this.saying(edit, number, tab);
-      done = this.ledger.write(planSwap(undefined, into.wrote), edit);
-      if (!done.ok) return this.refuse(edit, done.why);
+    const { root } = this.edits;
+    const held = this.held;
+    const out = held ? stillIn(root, held.into.wrote) : undefined;
+    if (held && out && 'why' in out) {
+      this.stuck(held.into, out.why);
+      return held.into.id === id ? false : this.refuse(edit, { code: 'other-version' });
     }
 
-    Object.assign(versions, into ? { live: number, liveIn: tab || undefined, refused: undefined } : OUT_OF_CODE);
+    let into: InCode | undefined;
+    if (number) {
+      const said = this.said(id, number);
+      if ('why' in said) return this.refuse(edit, said.why);
+      const wrote = this.workOut(said.changes);
+      if (wrote.incomplete) {
+        versions.list[number - 1].notKept = wrote.incomplete;
+        return this.refuse(edit, wrote.incomplete);
+      }
+      into = { id, number, wrote };
+    }
+
+    const notes = this.edits.all().filter(pinned);
+    const places = placesWithout(notes, held?.places ?? {}, changesOf(held?.into));
+    if (into && !saveLive(root, { into, ...(held ? { out: held.into } : {}), places })) return this.refuse(edit, { code: 'write-failed', file: LIVE_FILE });
+    const done = this.ledger.put(planSwap(out as Wrote | undefined, into?.wrote), edit);
+    if (!done.ok) {
+      if (!into) return this.stuck(held!.into, done.why);
+      if (held) saveLive(root, held);
+      else dropLive(root);
+      return this.refuse(edit, done.why);
+    }
+
+    this.held = into ? { into, places } : null;
+    pinNotes(notes, places, changesOf(into));
+    if (held) this.isOut(held.into);
     if (into) {
-      this.ledger.versionIn(id, into);
+      Object.assign(versions, { live: number, refused: undefined });
+      delete versions.list[number - 1].notKept;
       this.watch(edit, tab, page);
     } else {
-      this.ledger.versionOut(id);
-      this.endWatch(id);
+      // The state says that no version is in before the record goes, so the two never say that one may be.
+      this.edits.save();
+      dropLive(root);
     }
     edit.updatedAt = Date.now();
-    this.edits.save();
     this.edits.changed();
     return true;
   }
 
-  /** Said on disk before the code changes: a hub killed a moment later finds a version in the code and takes it out. */
-  private saying(edit: InRound, number: number, tab: string): void {
-    Object.assign(edit.versions, { live: number, liveIn: tab || undefined, refused: undefined });
-    this.edits.save();
-  }
-
-  /** The record of a version that can be put in now, or why not. While an agent is at work in the code, it could change the same files. */
-  ready(id: string, number: number): VersionKept | Why {
-    const kept = this.ledger.usable(id, number);
+  /** What an agent said a version changes, when it can go in now. While an agent is at work in the code, it could change the same files. */
+  private said(id: string, number: number): { changes: Change[] } | { why: Refusal<BackReason> } {
+    const changes = this.ledger.version(id, number);
+    if (!changes) return { why: { code: 'no-record' } };
     const atWork = this.edits.all().some((edit) => edit.status === 'working' && edit.versions?.turn !== 'make');
-    return 'why' in kept || !atWork ? kept : { why: { code: 'agent-at-work' } };
+    return atWork ? { why: { code: 'agent-at-work' } } : { changes };
   }
 
-  /** Takes the version the code holds out again, and says whether it is out. When that is not certain, nothing is written. */
-  takeOutLive(edit: InRound): boolean {
-    const number = edit.versions.live;
-    if (!number) return true;
-    const out = this.swap(edit, 0);
-    if (out) this.edits.log('done', `Took version ${number} out of the code: it is as before the note.`);
+  /** Takes the version the code holds out, and says whether none is in. When that is not certain, nothing is written. */
+  takeOut(): boolean {
+    const into = this.held?.into;
+    const edit = into && this.edits.get(into.id);
+    return !edit || !inRound(edit) || this.swap(edit, 0);
+  }
+
+  /** Takes it out because no one looks at it any more, and tells the person. */
+  leave(): boolean {
+    const number = this.held?.into.number;
+    const out = this.takeOut();
+    if (number && out) this.edits.log('done', `Took version ${number} out of the code: it is as before the note.`);
     return out;
   }
 
-  /** A version was not put in. The code holds what it held: with `kept`, the version that was there, or else none. */
-  private refuse(edit: InRound, why: Refusal<BackReason> | undefined, kept = false): false {
-    if (!kept) {
-      this.endWatch(edit.id);
-      Object.assign(edit.versions, OUT_OF_CODE);
-    }
-    edit.versions.refused = why;
+  /** The person's own tools may have put the code back already, as `git checkout` does: then nothing waits for the version. */
+  notice(): void {
+    const left = this.held && stillIn(this.edits.root, this.held.into.wrote);
+    if (left && !('why' in left) && !left.files.length) this.takeOut();
+  }
+
+  /**
+   * Does work on files that the version in the code may have changed, on the code without the version. It goes in again
+   * when it still fits, and the dev server hears of it all as one write. `work` is told whether the code is without it:
+   * a version that could not come out is still there.
+   */
+  aside<T>(files: string[], work: (without: boolean) => T): T {
+    const held = this.held?.into;
+    if (!held || !files.some((file) => this.holds(file))) return work(true);
+    const { tab = '', page = '' } = this.watching ?? {};
+    return this.devServers.asOne(() => {
+      if (!this.takeOut()) return work(false);
+      try {
+        return work(true);
+      } finally {
+        const edit = this.edits.get(held.id);
+        if (edit && inRound(edit)) this.swap(edit, held.number, tab, page);
+      }
+    });
+  }
+
+  /** Whether the version in the code changed this file. */
+  holds(file: string): boolean {
+    return !!this.held?.into.wrote.files.some((one) => one.file === file);
+  }
+
+  /** An edit made on the page as the version shows it, with the places it has in the code without that, or null when they are not certain. */
+  without(edit: Edit): Edit | null {
+    const places = placesBefore(edit, changesOf(this.held?.into));
+    return places && { ...edit, target: { ...edit.target, ...places } };
+  }
+
+  /** The version in the code is the person's own from now on: there is nothing to take out. */
+  keep(): void {
+    this.held = null;
+    this.endWatch();
+    dropLive(this.edits.root);
+  }
+
+  /** The version of a note is out of the code. */
+  private isOut({ id }: InCode): void {
+    this.endWatch();
+    const edit = this.edits.get(id);
+    if (!edit || !inRound(edit)) return;
+    Object.assign(edit.versions, OUT_OF_CODE);
+    this.ledger.putBackBy(id);
+    if (edit.status === 'failed') settle(edit);
+  }
+
+  /** An agent put back what the hub could not take out. */
+  putBack(): void {
+    const held = this.held;
+    if (!held) return;
+    pinNotes(this.edits.all().filter(pinned), held.places, []);
+    this.held = null;
+    this.isOut(held.into);
     this.edits.save();
+    dropLive(this.edits.root);
+  }
+
+  /** A version was not put in, and nothing was written: the code holds what it held. */
+  private refuse(edit: InRound, why: Refusal<BackReason> | undefined): false {
+    edit.versions.refused = why;
     this.edits.changed();
     return false;
   }
 
   /** A version is in the code, and the hub could not take it out: an agent does when the person asks. */
-  private stuck(edit: InRound, number: number, why: Refusal<BackReason>): false {
-    this.endWatch(edit.id);
-    Object.assign(edit.versions, { live: number, liveIn: undefined, refused: why });
-    Object.assign(edit, { status: 'failed', result: `Version ${number} is still in the code.`, updatedAt: Date.now() } satisfies Partial<Edit>);
-    this.edits.log('failed', `Version ${number} is still in the code: Last Word was not certain it could take it out.`);
-    this.edits.save();
+  private stuck({ id, number }: InCode, why: Refusal<BackReason>): false {
+    const edit = this.edits.get(id);
+    if (!edit || !inRound(edit)) return false;
+    Object.assign(edit.versions, { live: number, refused: why });
     this.edits.changed();
+    // An agent that still says the others goes on: the versions are there to compare when it is done.
+    if (edit.status === 'working') return false;
+    this.endWatch();
+    if (edit.status !== 'failed') this.edits.log('failed', `Version ${number} is still in the code: Last Word was not certain it could take it out.`);
+    Object.assign(edit, { status: 'failed', result: `Version ${number} is still in the code.`, updatedAt: Date.now() } satisfies Partial<Edit>);
+    this.ledger.putBackBy(id, number);
     return false;
   }
 
   /**
-   * A hub that was killed may have left a version in the code, in the middle of a swap too. Whichever version the
-   * files hold whole is taken out. Files that hold none of them whole are left alone, and the note says which.
+   * A hub that was killed may have left a version in the code, in the middle of a swap too: the one the files hold most
+   * of is in. It is taken out. When the files hold neither that nor the code as it was, the note says which file.
    */
-  leftLive(edit: InRound): void {
-    const { versions } = edit;
-    const said = versions.live!;
-    const stands = versions.list.map((_, index) => {
-      const wrote = this.ledger.version(edit.id, index + 1)?.wrote;
-      return wrote && !wrote.incomplete ? standing(this.edits.root, wrote) : null;
-    });
-    const held = stands.findIndex((where) => where?.at === 'after') + 1;
-    const where = stands[said - 1];
-    if (held) {
-      versions.live = held;
-      if (this.swap(edit, 0)) this.edits.log('done', `Version ${held} was still in the code when the dev server stopped. It was taken out.`);
-    } else if (where?.at === 'before') Object.assign(versions, OUT_OF_CODE);
-    else this.stuck(edit, said, { code: 'changed-since', ...(where?.at === 'neither' ? { file: where.file } : {}) });
-    this.edits.save();
-    this.edits.changed();
-  }
+  private leftLive(): void {
+    const { root } = this.edits;
+    const live = this.edits.all().filter((edit) => holdsVersion(edit)) as InRound[];
+    // A version with no record was put in by an earlier version of Last Word.
+    const record = readLive(root) ?? (live.length ? { into: { id: live[0].id, number: live[0].versions.live!, wrote: incomplete('no-record') }, places: {} } : null);
+    if (!record) return;
+    for (const { versions } of live) Object.assign(versions, OUT_OF_CODE);
+    const found = [record.into, record.out].flatMap((one) => (one ? [{ one, left: stillIn(root, one.wrote) }] : []));
+    const sure = found.flatMap(({ one, left }) => ('why' in left ? [] : [{ one, left }])).sort((a, b) => b.left.files.length - a.left.files.length)[0];
+    const unsure = found.flatMap(({ one, left }) => ('why' in left ? [{ one, why: left.why }] : []))[0];
+    const one = sure?.left.files.length || !unsure ? sure.one : unsure.one;
+    const edit = this.edits.get(one.id);
+    // The hub was killed as the person chose it: it stays.
+    if (edit?.versions?.chosen) return dropLive(root);
 
-  /** Which files the version in the code changed, for the person. */
-  filesOf(edit: InRound): string {
-    const kept = edit.versions.live ? this.ledger.version(edit.id, edit.versions.live) : null;
-    return kept ? listOf(kept.wrote.files.map((one) => one.file)) : '';
+    this.held = { into: one, places: record.places };
+    if (edit && inRound(edit)) edit.versions.live = one.number;
+    const done = one === unsure?.one ? { ok: false as const, why: unsure.why } : this.ledger.put(planSwap(sure.left));
+    if (!done.ok) return void this.stuck(one, done.why);
+    if (done.files.length) this.edits.log('done', `Version ${one.number} was still in the code when the dev server stopped. It was taken out.`);
+    this.putBack();
   }
 
   // ---- The page that shows it ----
 
   private watch(edit: InRound, tab: string, page: string): void {
-    this.endWatch(edit.id);
+    this.endWatch();
     edit.versions.liveIn = tab || undefined;
-    this.watched.set(edit.id, { tab, page });
-    if (!this.tabs.has(tab)) this.pageGone(edit.id);
+    this.watching = { tab, page };
+    if (!this.tabs.has(tab)) this.pageGone();
   }
 
-  endWatch(id: string): void {
-    clearTimeout(this.watched.get(id)?.timer);
-    this.watched.delete(id);
+  private endWatch(): void {
+    clearTimeout(this.watching?.timer);
+    this.watching = null;
   }
 
-  private pageGone(id: string): void {
-    const trial = this.watched.get(id);
-    if (!trial) return;
-    trial.timer ??= setTimeout(() => {
-      const edit = this.edits.get(id);
-      if (edit && inRound(edit)) this.takeOutLive(edit);
-    }, this.goneMs).unref();
+  private pageGone(): void {
+    if (this.watching) this.watching.timer ??= setTimeout(() => this.leave(), this.goneMs).unref();
   }
 
   /** A page in `tab` opened or closed its stream. */
@@ -195,20 +296,17 @@ export class Trial {
     const streams = (this.tabs.get(tab) ?? 0) + (open ? 1 : -1);
     if (streams > 0) this.tabs.set(tab, streams);
     else this.tabs.delete(tab);
-    for (const [id, trial] of [...this.watched]) {
-      const edit = this.edits.get(id);
-      if (trial.tab !== tab || !edit || !inRound(edit)) continue;
-      if (open && page !== trial.page) this.takeOutLive(edit);
-      else if (open) {
-        clearTimeout(trial.timer);
-        trial.timer = undefined;
-      } else if (streams <= 0) this.pageGone(id);
-    }
+    if (this.watching?.tab !== tab) return;
+    if (open && page !== this.watching.page) this.leave();
+    else if (open) {
+      clearTimeout(this.watching.timer);
+      this.watching.timer = undefined;
+    } else if (streams <= 0) this.pageGone();
   }
 
   /** The hub stops: a version in the code is taken out. */
   close(): void {
-    for (const edit of this.edits.all()) if (inRound(edit) && edit.versions.live && edit.status !== 'failed') this.takeOutLive(edit);
-    for (const id of [...this.watched.keys()]) this.endWatch(id);
+    if (this.watching) this.leave();
+    this.endWatch();
   }
 }

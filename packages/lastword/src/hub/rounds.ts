@@ -1,30 +1,14 @@
 import { type Edit, type EditResult, type SaidVersion, type Versions, inRound, offered, versionsToAsk } from '../shared/protocol.js';
-import { type Edits, type InRound, holdsVersion, listOf, pinned, withAgent } from './edits.js';
+import { type Edits, type InRound, listOf, pinned, withAgent } from './edits.js';
 import type { Ledger } from './ledger.js';
 import type { Notes } from './notes.js';
-import { incomplete } from './record.js';
-import { filesOf } from './said.js';
-import { OUT_OF_CODE, type Trial } from './trial.js';
+import { parsed } from './said.js';
+import { OUT_OF_CODE, type Trial, settle } from './trial.js';
 
 /** The versions a page asks for with a note: how many, and nothing else. */
 export function askedVersions(edit: Edit): Versions | undefined {
   const count = Number(edit.versions?.count);
   return edit.versions && pinned(edit) && Number.isFinite(count) ? { count: versionsToAsk(count), list: [] } : undefined;
-}
-
-/** A note whose agent is done: its versions are there to compare, or there are none. */
-function settle(edit: InRound): void {
-  const { versions } = edit;
-  Object.assign(versions, { turn: undefined });
-  Object.assign(edit, { updatedAt: Date.now(), confirmedBy: undefined, result: undefined });
-  if (offered(edit).length) {
-    const list = versions.list.map((version, index) => `${index + 1}. ${version.says}${version.notKept ? ' (does not fit the code)' : ''}`);
-    Object.assign(edit, { status: 'landed', confirmedBy: 'agent', result: `Versions to compare: ${list.join(' ')}` });
-    return;
-  }
-  const unwritten = versions.list.some((version) => version.notKept?.code === 'writes-nothing');
-  const none = unwritten ? 'Last Word is set to write no code itself, so it cannot show versions.' : versions.list.length ? 'None of the versions fits the code as it is.' : 'No versions were made.';
-  Object.assign(edit, { status: 'failed', result: `${versions.stopped ?? none} The code is as it was.` });
 }
 
 /**
@@ -37,14 +21,7 @@ export class Rounds {
     private readonly ledger: Ledger,
     private readonly notes: Notes,
     private readonly trial: Trial,
-  ) {
-    for (const edit of edits.all()) {
-      if (!inRound(edit) || !edit.versions.live) continue;
-      trial.leftLive(edit);
-      // One that was stuck in the code and is out now leaves the versions ready to compare again.
-      if (edit.status === 'failed' && !holdsVersion(edit)) settle(edit);
-    }
-  }
+  ) {}
 
   /** An agent takes the note: to say its versions, or to put back one that the hub could not take out. */
   begin(edit: InRound): void {
@@ -63,15 +40,13 @@ export class Rounds {
   said(edit: InRound, all: SaidVersion[]): void {
     const { versions } = edit;
     if (versions.turn !== 'make') return;
-    // The person may look at one already: the others are made from the code without it.
-    const under = versions.live ? this.ledger.version(edit.id, versions.live)?.wrote : undefined;
     for (const { says, changes } of all.slice(versions.list.length, versions.count)) {
       const number = versions.list.length + 1;
-      const wrote = this.ledger.direct ? filesOf(this.edits.root, changes, under) : incomplete('writes-nothing');
-      this.ledger.setVersion(edit.id, number, { wrote, changes });
-      versions.list.push({ says: says || `Version ${number}`, ...(wrote.incomplete ? { notKept: wrote.incomplete } : {}) });
+      const { incomplete: notKept } = parsed(this.trial.workOut(changes));
+      this.ledger.setVersion(edit.id, number, changes);
+      versions.list.push({ says: says || `Version ${number}`, ...(notKept ? { notKept } : {}) });
       edit.updatedAt = Date.now();
-      this.edits.log('say', `Version ${number}: ${says}${wrote.incomplete ? ' (does not fit the code)' : ''}`);
+      this.edits.log('say', `Version ${number}: ${says}${notKept ? ' (does not fit the code)' : ''}`);
     }
     this.edits.changed();
   }
@@ -86,8 +61,7 @@ export class Rounds {
         Object.assign(edit, { status: 'failed', updatedAt: Date.now(), result: `Version ${versions.live} is still in the code: the agent could not put it back. ${result.note ?? ''}`.trim() });
         return 0;
       }
-      Object.assign(versions, OUT_OF_CODE);
-      this.ledger.versionOut(edit.id);
+      this.trial.putBack();
     } else {
       this.said(edit, result.versions ?? []);
       if (result.status === 'failed' || !versions.list.length) versions.stopped ??= `The agent made no versions. ${result.note ?? ''}`.trim();
@@ -136,17 +110,17 @@ export class Rounds {
     if (!tried) this.trial.show(id, number, '', '');
     if (versions.live !== number) return edit;
 
-    const kept = this.ledger.version(id, number);
-    const files = kept?.wrote.files.map((one) => one.file) ?? [];
-    this.trial.endWatch(id);
+    const wrote = this.trial.live()!.wrote;
+    const files = wrote.files.map((one) => one.file);
     this.notes.turnOver(edit);
     Object.assign(edit, { note: `Use version ${number}: ${version.says}`, undo: undefined });
     Object.assign(versions, { ...OUT_OF_CODE, chosen: number, turn: undefined });
     const where = files.length ? `: ${listOf(files)}` : '';
     this.notes.done(edit, stuck ? `Last Word left the code as it is now, with version ${number} in it.` : `Version ${number} is in the code${where}.`);
-    this.ledger.endVersions(id, kept ?? undefined);
+    this.ledger.endVersions(id, number, wrote);
     this.ledger.tellAgents(edit, files, `put version ${number} of a note in, which the person chose to use`);
     this.edits.save();
+    this.trial.keep();
     this.edits.log('done', `Kept version ${number} in the code${where}.`);
     this.edits.changed();
     return edit;
@@ -156,8 +130,7 @@ export class Rounds {
   keepOriginal(id: string): boolean {
     const edit = this.edits.get(id);
     if (!edit || !inRound(edit) || withAgent(edit)) return false;
-    if (edit.versions.live) this.trial.takeOutLive(edit);
-    if (holdsVersion(edit)) return false;
+    if (edit.versions.live && !this.trial.leave()) return false;
     this.edits.drop(id);
     this.edits.log('done', 'Kept the original. The versions are gone.');
     this.edits.changed();

@@ -34,9 +34,13 @@ It stays there when you close the card, and the note's marker shows a dot meanwh
 - leave the page or close it (a reload is fine);
 - stop the dev server. If the dev server was killed, the version comes out when it starts again.
 
-Last Word swaps or takes out a version only if every file it changed is still exactly as it put it in. If you saved one of them meanwhile, it writes nothing, and the card names the file. **Use this one** then keeps the code as it is, and **Put the code back** asks the agent to undo the version.
+Only one version is ever in your code. Look at a version of another note, and the first one comes out.
 
-Nothing else is sent to the agent while a version is in your code. It goes out once the version is out.
+What your code was is saved before a version goes in. If that cannot be done, for example because the disk is full, the version does not go in and the card says why.
+
+Last Word swaps or takes out a version only if every file it changed is still exactly as it put it in. If you saved one of them meanwhile, it writes nothing, and the card names the file. **Use this one** then keeps the code as it is, and **Put the code back** asks the agent to undo the version. If you undid the version yourself, for example with `git checkout`, it is out.
+
+You can go on meanwhile. A text you retype, or another note you reject, is written into your code without the version, and the version is put in again. If it no longer fits, it stays out and its tab says why. Nothing is sent to the agent while a version is in your code: that goes out once you have decided.
 
 ### When a version does not fit or does not run
 
@@ -48,4 +52,4 @@ A version can be wrong code: it may not compile, or break the page. Flip to anot
 
 An [agent session of your own](agents.md#use-your-own-session) says the versions in the same way, and they are put in your code in the same way. With `direct: false` Last Word writes no code itself, so it cannot show versions.
 
-In Next.js the page follows as fast as Next.js notices a changed file. See [Limits](limits.md).
+How fast the page follows is up to your dev server. See [Limits](limits.md).

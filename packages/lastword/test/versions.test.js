@@ -205,8 +205,11 @@ test('a version whose change does not fit the code is not offered, and the other
   const edit = await made('n6', 3, [twice, VERSIONS[0], secret]);
   assert.deepEqual(edit.versions.list.map((version) => version.notKept), [{ code: 'does-not-fit', file: 'src/App.tsx' }, undefined, { code: 'secret', file: '.env' }]);
   assert.equal(edit.status, 'landed');
-  assert.deepEqual(await show('n6', 1), { error: 'Only a version that is there to compare can be shown.' });
+  // Asked for all the same, it is tried again, and the version in the code stays.
   assert.equal((await show('n6', 2)).versions.live, 2);
+  const refused = await show('n6', 1);
+  assert.deepEqual([refused.versions.live, refused.versions.refused], [2, { code: 'does-not-fit', file: 'src/App.tsx' }]);
+  assert.deepEqual(await show('n6', 4), { error: 'Only a version that is there to compare can be shown.' });
   await clear();
 
   const none = await made('n7', 2, [twice, secret]);
@@ -261,20 +264,21 @@ test('a hub that stops takes the version out on its way down, and one that was k
   await start();
   assert.equal((await editOf('n10')).versions.live, undefined);
 
-  // Killed in the middle of a flip: the state says version 1, and the files hold version 2.
+  // Killed after a flip, before it had saved its state: that names no version, and the files hold the second.
+  await agent.editOf('n10');
+  const kept = ['.lastword/state.json', '.lastword/live.json', 'src/App.tsx', 'src/styles.css'];
+  const state0 = readFileSync(join(root, kept[0]), 'utf8');
   await show('n10', 1);
-  const state1 = readFileSync(join(root, '.lastword/state.json'), 'utf8');
   await show('n10', 2);
-  const left = { app: source(), styles: styles() };
+  const left = kept.map((file) => readFileSync(join(root, file), 'utf8'));
   tab.abort();
   await agent.close();
-  writeFileSync(join(root, '.lastword/state.json'), state1);
-  writeFileSync(join(root, 'src/App.tsx'), left.app);
-  writeFileSync(join(root, 'src/styles.css'), left.styles);
+  kept.forEach((file, index) => writeFileSync(join(root, file), index ? left[index] : state0));
   await start();
   asOriginal();
   const edit = await editOf('n10');
   assert.deepEqual([edit.status, edit.versions.live], ['landed', undefined]);
+  assert.equal(existsSync(join(root, '.lastword/live.json')), false);
   assert.ok((await state()).activity.some((line) => line.text === 'Version 2 was still in the code when the dev server stopped. It was taken out.'));
   await clear();
 });

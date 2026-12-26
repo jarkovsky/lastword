@@ -23,6 +23,8 @@ Then it checks its own work before it saves. The changed file must still parse, 
 
 The page has the last word. If it does not show your text after all, the change says **The page shows something else**, and you can put it back.
 
+The words go into your code also while a [version of an element](versions.md) is in it: the version steps aside for a moment and is put in again.
+
 ## Putting a note back
 
 When you reject a note, your code should be exactly as it was. Last Word does this at once, without the agent, when both of these hold:
@@ -44,6 +46,6 @@ The agent puts the note back instead when:
 
 It keeps copies up to 8 MB for a note and 32 MB in all. When there are more, the oldest notes lose theirs.
 
-[Versions of an element](versions.md#versions-of-an-element) are put in and taken out in the same way, with the same checks. The agent changes no file for them: it says each version as replacements, and Last Word writes the one you look at. A version is written only if each text it replaces stands in its file exactly once, and the file is in your project, is text, and holds no secrets.
+[Versions of an element](versions.md#versions-of-an-element) are put in and taken out in the same way, with the same checks. The agent changes no file for them: it says each version as replacements, and Last Word writes the one you look at. A version is written only if each text it replaces stands in its file exactly once, the file is in your project, is text, and holds no secrets, and what your code was is saved in `.lastword/live.json`. One version is in your code at a time.
 
 If a write was cut short and a file changed before Last Word could undo it, it puts nothing back until you delete `.lastword/writing.json`. The copies it made then stay beside your files, named `.<file>.lastword-…`.

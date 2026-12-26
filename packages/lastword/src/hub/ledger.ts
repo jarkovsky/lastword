@@ -2,12 +2,11 @@ import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ProjectIndex } from '../core/project.js';
 import { type Change, type Edit, type Made, type MadeLog, type SelfWrite, inRound, lastAsked } from '../shared/protocol.js';
-import { type BackReason, type Refusal, savedRefusal } from '../shared/why.js';
+import { savedRefusal } from '../shared/why.js';
 import type { DevServers } from './devservers.js';
-import { type Edits, asWas, holdsVersion, listOf, pinned, withAgent } from './edits.js';
+import { type Edits, asWas, listOf, pinned, withAgent } from './edits.js';
 import { replaceFile } from './files.js';
 import { type Wrote, incomplete, noSecrets } from './record.js';
-import { filesOf } from './said.js';
 import { type Plan, type Refused, type Restored, recover, writePlan } from './restore.js';
 
 /** How much is kept for one note, and for all of them together. */
@@ -23,21 +22,15 @@ const MAX_SELF_NOTE = 160;
 /** What was replaced, when the hub did not see it. */
 const NOT_SEEN: MadeLog = { list: [], partial: true };
 
-/** One version of a note: the changes an agent said, and the files they make, whole, as the hub worked them out. */
-export interface VersionKept {
-  wrote: Wrote;
-  changes: Change[];
-}
-
 /** What a version replaces in the code, for an agent that is to put it back when the hub cannot. */
-const madeOf = ({ changes }: VersionKept): MadeLog => ({ list: changes.map(({ file, from, to }): Made => (from ? { file, from, to } : { file })) });
+const madeOf = (changes: Change[]): MadeLog => ({ list: changes.map(({ file, from, to }): Made => (from ? { file, from, to } : { file })) });
 
 /** What is kept for one note. */
 interface Kept {
   /** What each run on it wrote, whole. */
   turns: Wrote[];
-  /** By the version's number less one. */
-  versions: (VersionKept | null)[];
+  /** What an agent said each version changes, by the version's number less one. */
+  versions: (Change[] | null)[];
   /** What was replaced, for an agent that puts the code back when the hub cannot. */
   made?: MadeLog;
 }
@@ -105,11 +98,11 @@ export class Ledger {
     for (const id of ids) {
       const edit = this.edits.get(id);
       if (!pinned(edit)) continue;
-      const { turns, versions, made: before } = this.notes.get(id) ?? NOTHING;
+      const { turns, made: before } = this.notes.get(id) ?? NOTHING;
       if (made.length) this.keep(id, { made: longer(before, made, shared) });
-      const kept = JSON.stringify([turns, versions, own]).length <= MAX_WROTE ? own : incomplete('too-much');
-      // A turn that put a version back left the code as it was before the note, which the versions' records hold.
+      // A turn that put a version back left the code as it was before the note.
       if (inRound(edit)) continue;
+      const kept = JSON.stringify([turns, own]).length <= MAX_WROTE ? own : incomplete('too-much');
       this.keep(id, { turns: [...turns.filter((turn) => turn !== this.begun.get(id)), kept] });
       this.begun.delete(id);
     }
@@ -120,13 +113,11 @@ export class Ledger {
   private letGo(): void {
     let size = [...this.sizes.values()].reduce((sum, one) => sum + one, 0);
     if (size <= MAX_KEPT) return;
-    const spare = this.edits.all().filter((edit) => this.sizes.has(edit.id) && !holdsVersion(edit) && !withAgent(edit));
+    const spare = this.edits.all().filter((edit) => this.sizes.has(edit.id) && this.of(edit.id).length && !withAgent(edit));
     for (const { id } of spare.sort((a, b) => a.updatedAt - b.updatedAt)) {
       if (size <= MAX_KEPT) return;
-      const { turns, versions } = this.notes.get(id)!;
-      const gone = incomplete('let-go');
       size -= this.sizes.get(id)!;
-      this.keep(id, { turns: turns.length ? [gone] : [], versions: versions.map((one) => one && { ...one, wrote: gone }) });
+      this.keep(id, { turns: [incomplete('let-go')] });
       size += this.sizes.get(id)!;
     }
   }
@@ -159,67 +150,49 @@ export class Ledger {
 
   // ---- Versions ----
 
-  version(id: string, number: number): VersionKept | null {
+  /** What an agent said a version changes. */
+  version(id: string, number: number): Change[] | null {
     return this.notes.get(id)?.versions[number - 1] ?? null;
   }
 
-  /** The record of a version, when the hub may write from it; otherwise why not. */
-  usable(id: string, number: number): VersionKept | { why: Refusal<BackReason> } {
-    const kept = this.version(id, number);
-    if (!this.direct) return { why: { code: 'writes-nothing' } };
-    if (!kept) return { why: { code: 'no-record' } };
-    return kept.wrote.incomplete ? { why: kept.wrote.incomplete } : kept;
-  }
-
-  /** Works a version's files out again, from its changes and the code as it is now, which must not hold a version. */
-  remade(id: string, number: number): VersionKept | { why: Refusal<BackReason> } {
-    const kept = this.usable(id, number);
-    // One that never fitted the code may fit it now, and is tried the same way.
-    const changes = 'why' in kept ? this.version(id, number)?.changes : kept.changes;
-    if (!changes || !this.direct) return 'why' in kept ? kept : { why: { code: 'no-record' } };
-    const wrote = filesOf(this.edits.root, changes);
-    if (wrote.incomplete) return { why: wrote.incomplete };
-    this.setVersion(id, number, { wrote, changes });
-    return { wrote, changes };
-  }
-
-  setVersion(id: string, number: number, kept: VersionKept | null): void {
+  setVersion(id: string, number: number, changes: Change[]): void {
     const versions = [...(this.notes.get(id)?.versions ?? [])];
     while (versions.length < number - 1) versions.push(null);
-    versions[number - 1] = kept;
+    versions[number - 1] = changes;
     this.keep(id, { versions });
   }
 
-  /** The code of a version is in: what leads back from it is the note's, for an agent that is to put it back. */
-  versionIn(id: string, kept: VersionKept): void {
-    this.keep(id, { made: madeOf(kept) });
+  /** A version that the hub could not take out is for an agent to put back: what it replaced leads there. With no version, none is. */
+  putBackBy(id: string, version?: number): void {
+    const changes = version && this.version(id, version);
+    if (changes || this.madeFor(id)) this.keep(id, { made: changes ? madeOf(changes) : undefined });
   }
 
-  /** The code of a version is out. */
-  versionOut(id: string): void {
-    this.keep(id, { made: undefined });
-  }
-
-  /** The round is over. `chosen`, the version the person uses, is what was written for the note from now on. */
-  endVersions(id: string, chosen?: VersionKept): void {
-    this.keep(id, { versions: [], ...(chosen ? { turns: [chosen.wrote], made: madeOf(chosen) } : {}) });
+  /** The round is over. `wrote`, of the version the person uses, is what was written for the note from now on. */
+  endVersions(id: string, chosen?: number, wrote?: Wrote): void {
+    const changes = chosen && this.version(id, chosen);
+    this.keep(id, { versions: [], ...(wrote ? { turns: [wrote], made: changes ? madeOf(changes) : NOT_SEEN } : {}) });
   }
 
   // ---- What the hub writes ----
 
-  /**
-   * Writes a plan into the code for a note. `did` says what the write is, for agents that read the code before it.
-   * It is left out for a version that is only looked at: no agent works meanwhile, and it comes out again.
-   */
-  write(plan: Plan | Refused, edit: Edit, did?: string): Restored {
+  /** Writes a plan into the code for a note. `did` says what the write is, for agents that read the code before it. */
+  write(plan: Plan | Refused, edit: Edit, did: string): Restored {
+    const done = this.put(plan, edit);
+    if (!done.ok || 'why' in plan) return done;
+    this.edits.carry(plan.changes);
+    this.tellAgents(edit, done.files, did);
+    return done;
+  }
+
+  /** The same for a version that is only looked at: it comes out again, so no agent hears of it, and `Trial` moves the places of notes. */
+  put(plan: Plan | Refused, edit?: Edit): Restored {
     const done = writePlan(this.edits.root, plan);
     if (!done.ok || 'why' in plan) return done;
-    // The dev server first: the person waits for the page, and nothing else here is seen.
     const written = plan.changes.filter(({ from, to }) => from !== to);
-    edit.code = this.devServers.wrote(written.map(({ file, from, to }) => ({ file, ...(from === null ? { event: 'add' as const } : to === null ? { event: 'unlink' as const } : {}) })));
-    this.index.refresh(true);
-    this.edits.carry(plan.changes);
-    if (did !== undefined) this.tellAgents(edit, done.files, did);
+    const number = this.devServers.wrote(written.map(({ file, from, to }) => ({ file, ...(from === null ? { event: 'add' as const } : to === null ? { event: 'unlink' as const } : {}) })));
+    if (edit) edit.code = number;
+    this.index.changed();
     return done;
   }
 
@@ -241,7 +214,7 @@ export class Ledger {
 
   private keep(id: string, change: Partial<Kept>): void {
     const { turns, versions, made } = { ...(this.notes.get(id) ?? NOTHING), ...change };
-    const kept: Kept = { turns: turns.map(noSecrets), versions: versions.map((one) => one && { ...one, wrote: noSecrets(one.wrote) }), made };
+    const kept: Kept = { turns: turns.map(noSecrets), versions, made };
     const file = /^[\w-]{1,80}$/.test(id) ? join(this.dir, `${id}.json`) : null;
     const nothing = !turns.length && !versions.length && !made;
     const text = JSON.stringify(kept);
@@ -298,14 +271,13 @@ function readKept(file: string): Kept | null {
   try {
     const { turns, versions = [], made } = JSON.parse(readFileSync(file, 'utf8')) as Kept;
     const state = (text: unknown): boolean => text === null || typeof text === 'string';
-    const wrote = [...turns, ...versions.flatMap((one) => one?.wrote ?? [])];
-    for (const { files, dirs = [] } of wrote) {
+    for (const { files, dirs = [] } of turns) {
       if (!files.every((one) => typeof one.file === 'string' && state(one.before) && state(one.after)) || !dirs.every((dir) => typeof dir === 'string')) return null;
     }
     if (made !== undefined && !Array.isArray(made.list)) return null;
-    if (!versions.every((one) => one === null || Array.isArray(one.changes))) return null;
-    for (const one of wrote) one.incomplete = savedRefusal(one.incomplete);
-    return { turns, versions, made };
+    for (const one of turns) one.incomplete = savedRefusal(one.incomplete);
+    // An earlier version of Last Word kept the files of a version here, and not what an agent said of it.
+    return { turns, versions: versions.map((one) => (Array.isArray(one) ? one : null)), made };
   } catch {
     return null;
   }

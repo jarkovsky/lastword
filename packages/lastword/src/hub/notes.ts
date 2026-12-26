@@ -3,7 +3,8 @@ import { Clips, type Recorded, fewerClips, forgetClips } from './clips.js';
 import { type Edits, asWas, listOf, pinned } from './edits.js';
 import type { Ledger } from './ledger.js';
 import { Looks } from './looks.js';
-import { planBack } from './restore.js';
+import { type Restored, planBack } from './restore.js';
+import type { Trial } from './trial.js';
 
 /** How many turns of a note's conversation are kept, and how long a request may be. */
 const MAX_TURNS = 40;
@@ -26,6 +27,7 @@ export class Notes {
   constructor(
     private readonly edits: Edits,
     private readonly ledger: Ledger,
+    private readonly trial: Trial,
   ) {
     this.looks = new Looks(edits.root);
     this.clips = new Clips(edits.root);
@@ -86,7 +88,7 @@ export class Notes {
     if (!edit || edit.undo || inRound(edit) || (edit.status === 'failed' && !edit.thread?.length)) return null;
     this.turnOver(edit);
     edit.undo = true;
-    const back = this.ledger.direct ? this.ledger.write(planBack(this.ledger.of(id)), edit, 'put the code back as it was before a note, which the person rejected') : null;
+    const back = this.ledger.direct ? this.back(edit) : null;
     if (back?.ok) {
       const { files } = back;
       this.atBefore(edit);
@@ -95,6 +97,13 @@ export class Notes {
     } else this.edits.handOver(edit, back?.why);
     this.edits.changed();
     return edit;
+  }
+
+  /** Puts the code back as it was before a note. A version that was put in the same files since steps aside for it. */
+  private back(edit: Edit): Restored {
+    const plan = planBack(this.ledger.of(edit.id));
+    const files = 'why' in plan ? [] : plan.changes.map((change) => change.file);
+    return this.trial.aside(files, () => this.ledger.write(plan, edit, 'put the code back as it was before a note, which the person rejected'));
   }
 
   /** The code is as it was before the note: nothing is left to put back, and what was recorded for it shows what is gone. */
