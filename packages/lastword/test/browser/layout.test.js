@@ -175,6 +175,11 @@ describe('the layout of the editor', () => {
       'waiting, with nothing to do': { summary: 'No changes yet', edits: [], agent: ready },
       'waiting to be sent': { summary: '2 to send', edits: changes(2, 'pending'), agent: ready },
       'waiting for an agent of the person': { summary: '2 waiting', edits: changes(2, 'sent'), agent: { connected: true, waiting: false } },
+      'waiting for a version in the code': {
+        summary: '1 waiting for version 2 · 1 to decide',
+        edits: [...changes(1, 'sent'), ...changes(1, 'landed', { ...decided, versions: { count: 2, live: 2, list: [{ says: 'Larger' }, { says: 'Smaller' }] } })],
+        agent: ready,
+      },
       'working with one change': { summary: '1 with the agent', edits: changes(1, 'working'), agent: working, activity: reading },
       'working with nine changes': { summary: '9 with the agent', edits: changes(9, 'working'), agent: working, activity: searching },
       'an agent of the person working': { summary: '3 with the agent', edits: changes(3, 'working'), agent: { connected: true, waiting: false } },

@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { describe } from 'node:test';
 import { pause, until } from '../support.js';
 import { viteDemo } from './support/demo.js';
-import { click, clickMarker, pinNote } from './support/input.js';
-import { cardButton, problemsOf, ui } from './support/ui.js';
+import { click, clickMarker, holdDown, pinNote, point } from './support/input.js';
+import { apart, cardButton, problemsOf, ui } from './support/ui.js';
 import { askForVersions, inFeatures, tab } from './support/versions.js';
 
 /**
@@ -110,6 +110,24 @@ async function compare(page, more = {}) {
   await tab(page, '1').waitFor();
   assert.equal((await note()).versions.live, undefined);
 }
+
+/** Where the note's card, the agent's card and the element are, and whether the note's card has made way for the page but for its tabs. */
+const boxes = (page) =>
+  page.evaluate(() => {
+    const card = [...document.querySelectorAll('last-word-pin')].map((pin) => pin.shadowRoot.querySelector('.popover')).find(Boolean);
+    const box = (element) => {
+      const { left, top, width, height } = element.getBoundingClientRect();
+      return { left: Math.round(left), top: Math.round(top), width: Math.round(width), height: Math.round(height) };
+    };
+    const seen = (selector) => getComputedStyle(card.querySelector(selector)).visibility === 'visible';
+    return {
+      card: box(card),
+      dock: box(document.querySelector('last-word-root').shadowRoot.querySelector('.dock')),
+      element: box(document.querySelector('section.features')),
+      gaveWay: !seen('.item .head'),
+      tabsSeen: seen('.versions .tabs'),
+    };
+  });
 
 /** Every file of the demo is as it was, and the file a version made is gone. */
 function asItWas() {
@@ -373,6 +391,57 @@ describe('versions of an element, in the code itself', () => {
     await page.close();
     await until(async () => !(await note()).versions.live, 'the version to come out once the pages are gone', 20_000);
     asItWas();
+  });
+
+  test('the card keeps clear of the element, and stays where it is once the largest version was seen', async (page) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await compare(page);
+    const seen = [];
+    for (const [key, to] of [['ArrowRight', 1], ['ArrowRight', 2], ['ArrowRight', 3], ['ArrowLeft', 2], ['ArrowLeft', 1], ['ArrowLeft', 0]]) {
+      await page.keyboard.press(key);
+      await showing(page, to);
+      // Once it holds still.
+      await point(ui(page, '.popover .versions'));
+      seen.push(await boxes(page));
+    }
+    assert.ok(seen[0].element.height > seen[1].element.height + 50, 'the first version is the largest');
+    for (const one of seen) {
+      const what = JSON.stringify(one);
+      assert.ok(apart(one.card, one.element), `the card lies over the element: ${what}`);
+      assert.ok(apart(one.card, one.dock), `the card lies over the agent's card: ${what}`);
+      assert.deepEqual([one.card.left, one.card.top], [seen[0].card.left, seen[0].card.top], what);
+      assert.equal(one.gaveWay, false);
+    }
+  });
+
+  test('the card makes way for the page where the window has no room', async (page) => {
+    // A low window: no room over the section, under it, or beside it.
+    await page.setViewportSize({ width: 1280, height: 520 });
+    await compare(page);
+    await point(ui(page, '.popover .versions'));
+    const before = await boxes(page);
+    assert.ok(!apart(before.card, before.element), `the card has room after all: ${JSON.stringify(before)}`);
+
+    // Held, the key shows the next version, and the card steps back but for its tabs, where it is.
+    await page.keyboard.down('ArrowRight');
+    await showing(page, 1);
+    const held = await boxes(page);
+    assert.deepEqual([held.gaveWay, held.tabsSeen, held.card], [true, true, before.card]);
+    // A key that repeats while it is held flips no further.
+    await page.keyboard.down('ArrowRight');
+    await pause(300);
+    assert.equal(await shows(page), 1);
+    await page.keyboard.up('ArrowRight');
+    await until(async () => !(await boxes(page)).gaveWay, 'the card to come back');
+    assert.equal(await shows(page), 1);
+
+    // The same with a tab held down by the mouse.
+    await holdDown(page, tab(page, '2'));
+    await showing(page, 2);
+    assert.equal((await boxes(page)).gaveWay, true);
+    await page.mouse.up();
+    await until(async () => !(await boxes(page)).gaveWay, 'the card to come back');
+    assert.equal(await shows(page), 2);
   });
 
   test('a version that does not run is marked on its tab, and stepping back works', async (page) => {

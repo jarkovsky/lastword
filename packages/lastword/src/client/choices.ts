@@ -20,7 +20,7 @@ export function stepOf(event: KeyboardEvent): 1 | -1 | 0 {
 interface TabLook {
   on: boolean;
   disabled?: boolean;
-  /** Being written, built or pictured. */
+  /** Being written. */
   busy?: boolean;
   /** Not offered: struck through. */
   dropped?: boolean;

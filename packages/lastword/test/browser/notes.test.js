@@ -4,7 +4,7 @@ import { until } from '../support.js';
 import { viteDemo } from './support/demo.js';
 import { holdAndLook, look } from './support/held.js';
 import { click, clickMarker, holdDown, pinNote, point, retype, switchOn } from './support/input.js';
-import { cardButton, markerOn, markers, noteField, tool, typed, ui } from './support/ui.js';
+import { cardButton, markerOn, markers, noteField, scriptOf, tool, typed, ui } from './support/ui.js';
 
 /** Notes on an element: written, sent, answered, compared with how it was, and turned down. */
 
@@ -55,6 +55,55 @@ async function keptOnHeading(page, carryOut) {
     await page.keyboard.press('Escape');
   }
 }
+
+/**
+ * Elements counted in the ways a page counts, each drawing its counters in a `::before`, and the text Chrome draws there,
+ * as read off a screenshot of it: nested counters, a counter set outright, one that a previous sibling began, an element
+ * that is not drawn, and counter styles.
+ */
+const COUNTED = `<style>
+#counted p, #counted div { margin: 0; }
+#counted .n { counter-reset: s; } #counted .n > .i { counter-increment: s; } #counted .i::before { content: counters(s, ".") " "; }
+#counted .h { counter-increment: k 2; } #counted .h::before { content: counter(k) " "; } #counted .z { counter-set: k 10; }
+#counted .r { counter-reset: q 4; } #counted .q { counter-increment: q; } #counted .q::before { content: counter(q) " "; }
+#counted .y { counter-increment: y 4; }
+#counted .y::before { content: counter(y, upper-roman) "|" counter(y, lower-alpha) "|" counter(y, decimal-leading-zero) "|" counter(y, disc) " "; }
+</style><div class="n"><p class="i">a</p><div class="i n">b<p class="i">c</p><p class="i">d</p></div><p class="i">e</p><p class="i" style="display: none">hidden</p><p class="i">f</p></div>
+<p class="h">g</p><p class="h">h</p><p class="h z">i</p><p class="h">j</p>
+<div><p class="r">k</p><p class="q">l</p></div><p class="q">m</p>
+<p class="y">n</p>`;
+
+const COUNTED_SHOWS = ['1 ', '1.1 ', '1.2 ', '1.3 ', '2 ', '3 ', '2 ', '4 ', '10 ', '12 ', '5 ', '1 ', 'IV|d|04|• '];
+
+/**
+ * Counters whose number cannot be known for certain, beside one that can: one drawn where none was set, one begun by
+ * an element with `display: contents`, the counter of lists, and one drawn in a style the page defined itself.
+ */
+const DOUBTED = `<style>
+@counter-style thumbs { system: cyclic; symbols: "+"; }
+#counted .m::before { content: counter(nope); }
+#counted .dd::before { content: counter(dd); }
+#counted li::before { content: counter(list-item); }
+#counted .t { counter-increment: t; } #counted .t::before { content: counter(t, thumbs); }
+#counted .c { counter-increment: c; } #counted .c::before { content: "c" counter(c); }
+</style><p class="m">m</p><div style="display: contents; counter-reset: dd 7"><p class="dd">dd</p></div><ol><li>li</li></ol><p class="t">t</p><p class="c">c</p>`;
+
+/** Puts `html` on the page of the demo and gives what a picture of it draws in each `::before`, in order. */
+const counted = async (page, html) =>
+  page.evaluate(async ([html, script]) => {
+    const { takeLook } = await import(script);
+    document.querySelector('#counted')?.remove();
+    const element = document.createElement('div');
+    element.id = 'counted';
+    element.innerHTML = html;
+    // The editor's own element stays last.
+    const host = document.querySelector('last-word-root');
+    host.parentElement.insertBefore(element, host);
+    const look = takeLook(element);
+    element.remove();
+    const picture = new DOMParser().parseFromString(look.html, 'text/html');
+    return [...picture.querySelectorAll('span')].map((span) => span.textContent);
+  }, [html, await scriptOf(page, 'look.js')]);
 
 describe('a note', () => {
   test('that only asks for versions is sent, and one that asks nothing cannot be', async (page) => {
@@ -249,6 +298,39 @@ describe('a note', () => {
     assert.equal((await told).ok(), true);
     assert.equal((await edits()).length, 0);
     assert.match(read(source), /className="hero" style=/);
+  });
+
+  test('has the numbers that CSS counters show in the picture of the original, or none', async (page) => {
+    // The browser tells a script what `content` says, never the number it draws: the picture works it out from the page.
+    // The counter of lists is one whose number differs between what the browser draws beside an item and what it gives `content`.
+    const features = page.locator('section.features');
+    for (const [content, shown] of [['counter(feature)', ['1', '2', '3']], ['"No. " counter(list-item)', ['', '', '']]]) {
+      plan({ mode: 'apply', changes: [{ file: source, from: '<section className="features" id="features">', to: '<section className="features" id="features" style={{ background: "#fef3c7" }}>' }] });
+      const style = await page.addStyleTag({
+        content: `.features .grid { counter-reset: feature; } .features .card { counter-increment: feature; } .features .card::before { content: ${content}; }`,
+      });
+      await pinNote(page, features, 'Number them another way', 0.5, 0.16);
+      await recorded();
+      await click(page, ui(page, '.dock .send'));
+      await until(async () => (await edits())[0].status === 'landed', 'the note to be answered');
+      await until(async () => (await features.evaluate((element) => getComputedStyle(element).backgroundColor)) === 'rgb(254, 243, 199)', 'the page to show what the agent made');
+      await clickMarker(page, features, 'A note');
+      await holdDown(page, cardButton(page, 'Hold to see original'));
+      const cards = page.locator('last-word-pin [data-lw-look] article');
+      await cards.first().waitFor();
+      assert.deepEqual(await cards.evaluateAll((all) => all.map((card) => (card.firstElementChild.localName === 'span' ? card.firstElementChild.textContent : null))), shown);
+      await page.mouse.up();
+      await page.keyboard.press('Escape');
+      await discardEdits();
+      demo.restore();
+      await style.evaluate((element) => element.remove());
+      await until(async () => (await features.evaluate((element) => getComputedStyle(element).backgroundColor)) !== 'rgb(254, 243, 199)', 'the page to be as it was');
+    }
+  });
+
+  test('has every kind of counter worked out in its picture, and what is not sure left out', { mode: 'off' }, async (page) => {
+    assert.deepEqual(await counted(page, COUNTED), COUNTED_SHOWS);
+    assert.deepEqual(await counted(page, DOUBTED), ['', '', '', '', 'c1']);
   });
 
   test('is kept for later with Live off, and has one way on, to send it, with Live on', async (page) => {

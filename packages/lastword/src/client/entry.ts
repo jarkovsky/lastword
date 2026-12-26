@@ -1,4 +1,4 @@
-import { type Edit, type Versions, inRound } from '../shared/protocol.js';
+import { type Edit, type Versions, inRound, offered } from '../shared/protocol.js';
 import { agentWhy, plainBack, tryWhy } from '../shared/why.js';
 import { type Child, button, glyph, h, solid, titled } from './build.js';
 import { type Piece, wordDiff } from './diff.js';
@@ -156,11 +156,12 @@ export class Entry {
     if (stopped || missing.length) remarks.push(h('span', null, [stopped, ...missing].filter(Boolean).join(' ')));
     const why = tryWhy(round);
     if (why) remarks.push(h('span', { class: 'why' }, why));
-    if (!live) return;
+    if (!offered(round).length) return;
+    // The same words whichever is on show: with others, the card would change its size and move while the person flips.
     const says =
-      liveIn && liveIn !== this.editor.tab
+      live && liveIn && liveIn !== this.editor.tab
         ? `Version ${live} is in your code now: another tab put it there. Flipping here puts the one you choose in instead.`
-        : `Closing this card leaves version ${live} in your code. Keeping the original, hiding the editor or leaving the page takes it out.`;
+        : 'A version stays in your code when you close this card. Hiding the editor or leaving the page takes it out.';
     remarks.push(h('span', { class: 'live' }, says));
   }
 

@@ -58,9 +58,9 @@ export class HubClient {
     return this.call('PUT', `${editPath(id)}/look`, look);
   }
 
-  /** How a note's element looked when the note was sent, or how `version` of it looked, when that was kept. */
-  look(id: string, version = 0): Promise<Look | null> {
-    return this.call<{ look: Look | null }>('GET', version ? `${editPath(id)}/versions/${version}` : `${editPath(id)}/look`).then(
+  /** How a note's element looked when the note was sent, when that was kept. */
+  look(id: string): Promise<Look | null> {
+    return this.call<{ look: Look | null }>('GET', `${editPath(id)}/look`).then(
       (answer) => answer.look,
       () => null,
     );

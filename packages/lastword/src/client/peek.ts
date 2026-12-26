@@ -5,12 +5,9 @@ import { PEEK_ATTR, VEILED_ATTR } from './dom.js';
 import type { Editor } from './editor.js';
 import { whenReleased } from './held.js';
 import { groundOf, lookElement } from './look.js';
-import type { Before } from './looks.js';
+import type { Pictured } from './looks.js';
 import type { Pin } from './pins.js';
 import type { Part } from './stage.js';
-
-/** The edge of a picture of a version: where it ends, over what is around the element. */
-const EDGE = '0 0 0 1px rgba(24,24,27,.3), 0 10px 30px rgba(24,24,27,.22)';
 
 /**
  * Showing the page as it was for as long as a button of a card is held, while the editor holds still. What a note
@@ -120,12 +117,12 @@ export class Peek implements Part {
 
   /**
    * Lays the picture of how an element looked over that element, which is not drawn meanwhile. Null takes it away.
-   * `edged` draws its edge: a version may be larger or smaller than the element. Returns whether the picture is shown.
+   * Returns whether the picture is shown.
    */
-  showBefore(was: Pick<Before, 'look' | 'block'> | null, edged = false): boolean {
+  showBefore(was: Pictured | null): boolean {
     // Already there, as it is drawn again with the card: nothing is laid again.
     const shown = this.lookBox.firstElementChild;
-    if (was && this.looking === was.block && shown && shown === this.pictures.get(was.look) && !!(shown as HTMLElement).style.boxShadow === edged) return true;
+    if (was && this.looking === was.block && shown && shown === this.pictures.get(was.look)) return true;
     if (this.looking) {
       this.looking.removeAttribute(VEILED_ATTR);
       this.looking = null;
@@ -137,7 +134,6 @@ export class Peek implements Part {
     if (!box.width || !box.height) return false;
     const picture = this.pictureFor(was.look);
     picture.style.backgroundColor = groundOf(was.block);
-    picture.style.boxShadow = edged ? EDGE : '';
     this.lookBox.replaceChildren(picture);
     was.block.setAttribute(VEILED_ATTR, '');
     this.looking = was.block;

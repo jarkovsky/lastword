@@ -43,12 +43,12 @@ export class Notes {
 
   /** Keeps how a note's element looked when the note was sent. */
   saveLook(id: string, look: Look): boolean {
-    return this.edits.get(id)?.kind === 'note' && this.looks.write(id, 0, look);
+    return this.edits.get(id)?.kind === 'note' && this.looks.write(id, look);
   }
 
-  /** How a note's element looked before the note, or how `version` of it looked. */
-  look(id: string, version = 0): Look | null {
-    return this.edits.get(id) ? this.looks.read(id, version) : null;
+  /** How a note's element looked before the note. */
+  look(id: string): Look | null {
+    return this.edits.get(id) ? this.looks.read(id) : null;
   }
 
   /** Gives a note that is not sent yet what the person recorded for it, or takes it off with null. */

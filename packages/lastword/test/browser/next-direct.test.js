@@ -14,6 +14,7 @@ const { edits, lines, open, plan, read, recorded, test } = demo;
 const home = 'app/page.tsx';
 const card = 'components/PlanCard.tsx';
 const RED = 'rgb(220, 20, 60)';
+const IMPORT = "import type { Plan } from '../lib/data';";
 
 const VERSIONS = [
   { says: 'The price in red', changes: [{ file: card, from: '<div className="price">', to: '<div className="price" style={{ color: "crimson" }}>' }] },
@@ -109,6 +110,46 @@ describe('a version of a server component', () => {
     await until(async () => (await edits()).length === 0, 'the note to be done');
     assert.equal(read(card), demo.original[card]);
     await until(async () => (await price(page)) !== RED, 'the page to show the card as it was', 30_000);
+  });
+
+  test('is there on a page that is loaded again, with its card, and the keys flip on', async (page) => {
+    plan({ mode: 'apply', delay: 300, versions: VERSIONS });
+    await build(page);
+    await showFirst(page);
+    const problems = problemsOf(page);
+    await page.reload();
+    assert.equal(await price(page), RED, 'the server sends it');
+    await until(async () => (await ui(page, '.popover .versions .tab.on').textContent().catch(() => '')) === '1', 'the card to come back on version 1');
+    await page.keyboard.press('ArrowRight');
+    await until(async () => (await fine(page)) === 'Cancel whenever you like.', 'the page to show the second version', 30_000);
+    assert.notEqual(await price(page), RED);
+    await page.keyboard.press('ArrowLeft');
+    await until(async () => (await price(page)) === RED, 'the page to show the first version again', 30_000);
+    assert.deepEqual(problems, [], 'React had nothing to complain about');
+    await click(page, cardButton(page, 'Keep the original'));
+    await until(async () => (await edits()).length === 0, 'the note to be done');
+    assert.equal(read(card), demo.original[card]);
+  });
+
+  test('that does not run is marked on its tab, and flipped away from', async (page) => {
+    const missing = { says: 'Needs a file that is not there', changes: [{ file: card, from: '<div className="price">', to: '<Missing /><div className="price">' }, { file: card, from: IMPORT, to: `${IMPORT}\nimport { Missing } from './Missing';` }] };
+    const throws = { says: 'Throws as it draws', changes: [{ file: card, from: '<div className="price">', to: `<div className="price" title={(() => { throw new Error('the plan card throws'); })()}>` }] };
+    plan({ mode: 'apply', delay: 300, versions: [missing, throws] });
+    await build(page);
+    await clickMarker(page, growthCard(page), 'A note');
+    const marked = (number) => until(async () => /\bbroken\b/.test((await ui(page, `.popover .versions .tab:text-is("${number}")`).getAttribute('class').catch(() => '')) ?? ''), `version ${number} to be marked`, 30_000);
+    const says = () => ui(page, '.popover .versions .says').textContent();
+    await ui(page, '.popover .versions .tab:text-is("1")').waitFor();
+    await page.keyboard.press('ArrowRight');
+    await marked(1);
+    assert.match(await says(), /^Needs a file that is not there\. It does not run: .*Can't resolve '\.\/Missing'/);
+    await page.keyboard.press('ArrowRight');
+    await marked(2);
+    assert.match(await says(), /^Throws as it draws\. It does not run: /);
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowLeft');
+    await until(() => read(card) === demo.original[card], 'the version to come out');
+    await until(async () => (await fine(page).catch(() => '')) === 'No credit card required.', 'the page to be right again', 30_000);
   });
 
   test('stays in the code with its card closed, and its marker carries the dot', async (page) => {

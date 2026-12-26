@@ -30,8 +30,6 @@ interface Kept {
   asking?: boolean;
   /** Whether it was wanted again while it was on its way: when it does not come, it is asked for once more. */
   again?: boolean;
-  /** For a version: when it was made. The same number may be made again. */
-  at?: number;
 }
 
 /** Whether an element still looked like its picture, when it was last compared for an edit as it stood then. */
@@ -44,7 +42,7 @@ interface Compared {
   wait: number;
 }
 
-/** The pictures of what notes are pinned to: how an element looked before the note, and how each version of it looks. */
+/** The pictures of what notes are pinned to: how each element looked before its note. */
 export class Looks {
   private readonly kept = new Map<string, Kept>();
   private readonly compared = new Map<string, Compared>();
@@ -57,7 +55,7 @@ export class Looks {
     // A note that was answered has its picture, and one whose version may be in the code does not look as it did.
     if (edit.thread?.length || edit.versions?.live) return;
     // Found by what it reads now, not by where an earlier picture had it.
-    this.kept.delete(keyOf(edit.id));
+    this.kept.delete(edit.id);
     const block = this.session.finder.blockOf(edit);
     const look = block && takeLook(block);
     if (look) {
@@ -66,7 +64,7 @@ export class Looks {
       if (index >= 0) Object.assign(look, { index, of: elements.length });
       void this.session.api.saveLook(edit.id, look).catch(() => undefined);
     }
-    this.kept.set(keyOf(edit.id), { look });
+    this.kept.set(edit.id, { look });
   }
 
   /** How a note's element looked when the note was sent. A page loaded since asks the hub for it, and tells when it is there. */
@@ -75,39 +73,34 @@ export class Looks {
     return this.ask(edit.id);
   }
 
-  private ask(id: string, number = 0, at?: number): Look | null {
-    const key = keyOf(id, number);
-    const known = this.kept.get(key);
-    if (known && known.at === at) return known.look;
-    const asked: Kept = { look: null, asking: true, at };
-    this.kept.set(key, asked);
-    void this.session.api.look(id, number).then((look) => {
+  private ask(id: string): Look | null {
+    const known = this.kept.get(id);
+    if (known) return known.look;
+    const asked: Kept = { look: null, asking: true };
+    this.kept.set(id, asked);
+    void this.session.api.look(id).then((look) => {
       asked.asking = false;
       // One taken here in the meantime is the newer.
-      if (this.kept.get(key) !== asked || !(look || asked.again)) return;
+      if (this.kept.get(id) !== asked || !(look || asked.again)) return;
       if (look) asked.look = look;
-      else this.kept.delete(key);
+      else this.kept.delete(id);
       this.session.hooks.changed();
     });
     return null;
   }
 
-  /** Has the pictures that did not come asked for again: of every note, of one, or of one version of it, 0 being the original. */
-  askAgain(id?: string, number?: number): void {
-    for (const [key, kept] of this.kept) {
-      const wanted = !id || (number === undefined ? key.startsWith(`${id}:`) : key === keyOf(id, number));
-      if (!wanted || kept.look) continue;
+  /** Has the pictures that did not come asked for again: of every note, or of one. */
+  askAgain(only?: string): void {
+    for (const [id, kept] of this.kept) {
+      if ((only && id !== only) || kept.look) continue;
       if (kept.asking) kept.again = true;
-      else this.kept.delete(key);
+      else this.kept.delete(id);
     }
   }
 
   /** How a note's element looked before the note, and the element now. */
-  original(edit: Edit): Pictured | null {
-    return this.over(edit, this.of(edit));
-  }
-
-  private over(edit: Edit, look: Look | null): Pictured | null {
+  private original(edit: Edit): Pictured | null {
+    const look = this.of(edit);
     const block = look && this.session.finder.blockOf(edit);
     return look && block?.isConnected ? { look, block } : null;
   }
@@ -145,16 +138,8 @@ export class Looks {
     return compared;
   }
 
-  /** Lets go of the pictures of notes, and of versions, that are gone. */
+  /** Lets go of the pictures of notes that are gone. */
   forget(): void {
-    for (const key of this.kept.keys()) {
-      const [id, number] = key.split(':');
-      const edit = this.session.edits.get(id);
-      if (!edit || (number !== '0' && !edit.versions)) this.kept.delete(key);
-    }
-    for (const id of this.compared.keys()) if (!this.session.edits.get(id)) this.compared.delete(id);
+    for (const known of [this.kept, this.compared]) for (const id of known.keys()) if (!this.session.edits.get(id)) known.delete(id);
   }
 }
-
-/** The name a picture is kept under: that of its note, and the number of the version, 0 for the original. */
-const keyOf = (id: string, number = 0): string => `${id}:${number}`;
