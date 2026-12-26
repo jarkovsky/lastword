@@ -13,12 +13,15 @@ import { TOKEN_HEADER } from './shared/protocol.js';
 export function followHub(info: HubInfo, root: string, server: ViteDevServer): void {
   const stop = new AbortController();
   server.httpServer?.once('close', () => stop.abort());
+  /** The write heard last, and the run of the hub that numbered it: what was missed while the stream was down is asked for. */
+  let heard = { run: '', n: 0 };
 
   const tell = ({ file, event }: Told): void => {
     const path = join(root, ...file.split('/'));
     if (event === 'unlink') {
       // What imported it was changed in the same write, and lets go of it. An update for a file that is gone would fail in the page.
-      for (const environment of Object.values(server.environments)) environment.moduleGraph.onFileDelete(path);
+      const graphs = server.environments ? Object.values(server.environments).map((environment) => environment.moduleGraph) : [server.moduleGraph];
+      for (const graph of graphs) graph.onFileDelete(path);
       return;
     }
     server.watcher.emit(event, path);
@@ -27,7 +30,7 @@ export function followHub(info: HubInfo, root: string, server: ViteDevServer): v
   };
 
   const listen = async (): Promise<void> => {
-    const response = await fetch(`${hubUrl(info)}/dev/changes`, { headers: { [TOKEN_HEADER]: info.token }, signal: stop.signal });
+    const response = await fetch(`${hubUrl(info)}/dev/changes?run=${heard.run}&after=${heard.n}`, { headers: { [TOKEN_HEADER]: info.token }, signal: stop.signal });
     if (!response.ok || !response.body) throw new Error(`the hub answered ${response.status}`);
     let rest = '';
     for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
@@ -36,7 +39,8 @@ export function followHub(info: HubInfo, root: string, server: ViteDevServer): v
       for (const line of lines) {
         if (!line.startsWith('data: ')) continue;
         // A new file is told of before the files that import it.
-        const files = (JSON.parse(line.slice(6)) as { files: Told[] }).files;
+        const { run, n, files } = JSON.parse(line.slice(6)) as { run: string; n: number; files: Told[] };
+        heard = { run, n };
         for (const told of [...files.filter((one) => one.event === 'add'), ...files.filter((one) => one.event !== 'add')]) tell(told);
       }
     }

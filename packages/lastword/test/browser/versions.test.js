@@ -1,458 +1,323 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe } from 'node:test';
-import { until } from '../support.js';
+import { pause, until } from '../support.js';
 import { viteDemo } from './support/demo.js';
-import { click, clickMarker, holdDown, point } from './support/input.js';
-import { apart, cardButton, scriptOf, ui } from './support/ui.js';
+import { click, clickMarker } from './support/input.js';
+import { cardButton, problemsOf, ui } from './support/ui.js';
 import { askForVersions, inFeatures, tab } from './support/versions.js';
 
 /**
- * Versions of an element, asked for in a note and compared in place. The stand-in for Claude Code builds each one in
- * the code and puts it back; the page takes the pictures.
+ * Versions of an element, asked for in a note and compared in the code itself: the stand-in for Claude Code says them
+ * and changes no file, and the dev server puts one at a time in the code as the person flips. Vite watches no file
+ * here: it hears of each change from the hub alone.
  */
 
-const demo = viteDemo({ LASTWORD_DIRECT: 'off' });
+const demo = viteDemo({ LASTWORD_TEST_WATCH: 'off' });
 const { edits, plan, read, test } = demo;
 
 const source = 'src/App.tsx';
 const styles = 'src/styles.css';
-const HEADING = 'Everything you need to succeed';
+const badge = 'src/components/Tally.tsx';
+const GRID = '<div className="grid">';
+const CARD_RULE = '.card-link { font-size: 14px; font-weight: 600; text-decoration: none; }\n';
 
-/** Three ways to show the features: in two columns, which is taller, on a warm band, and with another heading. */
+/** Three ways to show the features: by the markup, by the style sheet with a rule for the mouse, and with a component of its own that keeps a count. */
 const VERSIONS = [
-  { says: 'Cards in two columns', changes: [{ file: source, from: '<div className="grid">', to: `<div className="grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>` }] },
-  // Eight words, as the agent is asked for: more than one line of the card holds.
-  { says: 'Feature cards resting on a warm, yellowish background', changes: [{ file: source, from: '<section className="features" id="features">', to: `<section className="features" id="features" style={{ background: '#fef3c7' }}>` }] },
-  { says: 'A heading that says more', changes: [{ file: source, from: `<h2>${HEADING}</h2>`, to: '<h2>Everything you need to get paid on time</h2>' }] },
+  { says: 'Cards in two columns', changes: [{ file: source, from: GRID, to: `<div className="grid" data-version="columns" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>` }] },
+  {
+    says: 'Cards that lift under the mouse',
+    changes: [{ file: styles, from: CARD_RULE, to: `${CARD_RULE}.features .card { border-radius: 24px; }\n.features .card:hover { outline: 3px solid rgb(1, 2, 3); }\n` }],
+  },
+  {
+    says: 'A tally above the cards',
+    changes: [
+      { file: source, from: "import { Card } from './components/Card';", to: "import { Card } from './components/Card';\nimport { Tally } from './components/Tally';" },
+      { file: source, from: GRID, to: `<Tally />\n        ${GRID}` },
+      {
+        file: badge,
+        from: '',
+        to: "import { useState } from 'react';\n\nexport function Tally() {\n  const [count, setCount] = useState(0);\n  return (\n    <button className=\"tally\" onClick={() => setCount(count + 1)}>\n      Counted {count}\n    </button>\n  );\n}\n",
+      },
+    ],
+  },
 ];
 
-/** The note, as the hub has it. */
 const note = async () => (await edits())[0];
+const features = (page) => page.locator('section.features');
+
+/** Which version the page itself shows now, read off its own elements and styles. No picture is involved. */
+const WHICH = () => {
+  const grid = document.querySelector('.features .grid');
+  const card = document.querySelector('.features .card');
+  if (!grid || !card) return 'gone';
+  if (document.querySelector('.features .tally')) return 3;
+  if (getComputedStyle(card).borderRadius === '24px') return 2;
+  if (grid.dataset.version === 'columns') return 1;
+  return 0;
+};
+const shows = (page) => page.evaluate(WHICH);
+const showing = async (page, number) => {
+  try {
+    await until(async () => (await shows(page)) === number, `the page to show version ${number}`);
+  } catch (error) {
+    const edit = await note().catch(() => null);
+    const seen = { shows: await shows(page).catch(() => 'closed'), status: edit?.status, result: edit?.result, versions: edit?.versions, tally: existsSync(join(demo.root, badge)), source: read(source) === demo.original[source], styles: read(styles) === demo.original[styles] };
+    throw new Error(`${error.message}: ${JSON.stringify(seen)}`);
+  }
+};
 
 /**
- * What the editor shows of a note's versions now: where its card, its marker, the agent's card and the element are,
- * which tab is on, whether the card has made way for the page, and the picture laid over the element, if any.
+ * Has the page time each flip: from the key going down to the first frame in which its own elements show the version
+ * next to the one they showed, on the side the key points to. `between` counts the frames on the way that showed
+ * neither: a version of two files reaches the page as two updates. The times are kept in `window.__flips`.
  */
-const look = (page) =>
-  page.evaluate(() => {
-    const pins = [...document.querySelectorAll('last-word-pin')];
-    const card = pins.map((pin) => pin.shadowRoot.querySelector('.popover')).find(Boolean);
-    const picture = pins.map((pin) => pin.shadowRoot.querySelector('[data-lw-look]')).find((element) => element?.isConnected && element.getClientRects().length);
-    const marker = pins.map((pin) => pin.shadowRoot.querySelector('.marker')).find(Boolean);
-    const box = (element) => {
-      if (!element) return null;
-      const r = element.getBoundingClientRect();
-      return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
-    };
-    const shown = picture?.shadowRoot ?? picture;
-    const head = card?.querySelector('.item .head');
-    // The agent's line for the version on show, and how many lines of the card its words take.
-    const line = card?.querySelector('.versions .says');
-    const lines = () => {
-      if (!line?.firstChild) return 0;
-      const range = document.createRange();
-      range.selectNodeContents(line);
-      return Math.round(range.getBoundingClientRect().height / parseFloat(getComputedStyle(line).lineHeight));
-    };
-    return {
-      card: box(card),
-      marker: box(marker),
-      dock: box(document.querySelector('last-word-root').shadowRoot.querySelector('.dock')),
-      element: box(document.querySelector('section.features')),
-      on: card?.querySelector('.versions .tab.on')?.textContent ?? null,
-      says: line?.textContent ?? null,
-      saysWhole: !!line && line.scrollHeight <= line.clientHeight && line.scrollWidth <= line.clientWidth,
-      saysLines: lines(),
-      gaveWay: !!head && getComputedStyle(head).visibility === 'hidden',
-      tabsSeen: !!card?.querySelector('.versions .tabs') && getComputedStyle(card.querySelector('.versions .tabs')).visibility === 'visible',
-      picture: box(picture),
-      heading: shown?.querySelector('h2')?.textContent ?? null,
-      band: shown?.querySelector('section') ? getComputedStyle(shown.querySelector('section')).backgroundColor : null,
-      veiled: document.querySelectorAll('[data-lw-veiled]').length,
-    };
-  });
-
-/**
- * On the card of the note: whether each of its buttons lies wholly inside what its list shows at once, and how many
- * lines the placeholder of its box to answer in takes, as measured by the box: an empty box is as tall as its placeholder.
- */
-const inSight = (page) =>
-  page.evaluate(() => {
-    const card = [...document.querySelectorAll('last-word-pin')].map((pin) => pin.shadowRoot.querySelector('.popover')).find(Boolean);
-    const list = card.querySelector('.items');
-    const top = list.getBoundingClientRect().top + list.clientTop;
-    const bottom = top + list.clientHeight;
-    const seen = {};
-    for (const button of card.querySelectorAll('.btn')) {
-      const box = button.getBoundingClientRect();
-      seen[button.textContent.trim()] = box.top >= top && box.bottom <= bottom;
-    }
-    const field = card.querySelector('.answer textarea');
-    const style = getComputedStyle(field);
-    const words = field.scrollHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-    return { ...seen, placeholderLines: field.value ? null : Math.round(words / parseFloat(style.lineHeight)) };
-  });
-
-/** The rule of the demo's style sheet that the versions below add theirs after. */
-const LAST_CARD_RULE = '.card-link { font-size: 14px; font-weight: 600; text-decoration: none; }\n';
-
-/** A version that numbers the three cards of the features with a counter, drawn as `content` says. */
-const numbered = (says, content) => ({
-  says,
-  changes: [{
-    file: styles,
-    from: LAST_CARD_RULE,
-    to: `${LAST_CARD_RULE}.features .grid { counter-reset: feature; }\n.features .card { counter-increment: feature; }\n.features .card::before { content: ${content}; font-weight: 700; }\n`,
-  }],
-});
-
-/** What the picture on show draws before each card of the features: the text of the copy of its `::before`. */
-const numbers = (page) =>
-  page.evaluate(() => {
-    const picture = [...document.querySelectorAll('last-word-pin')].map((pin) => pin.shadowRoot.querySelector('[data-lw-look]')).find((element) => element?.isConnected && element.getClientRects().length);
-    return picture ? [...picture.shadowRoot.querySelectorAll('article')].map((card) => card.firstElementChild?.localName === 'span' ? card.firstElementChild.textContent : null) : null;
-  });
-
-/**
- * Elements counted in the ways a page counts, each drawing its counters in a `::before`, and the text Chrome draws there,
- * as read off a screenshot of it: nested counters, a counter set outright, one that a previous sibling began, an element
- * that is not drawn, and counter styles.
- */
-const COUNTED = `<style>
-#counted p, #counted div { margin: 0; }
-#counted .n { counter-reset: s; } #counted .n > .i { counter-increment: s; } #counted .i::before { content: counters(s, ".") " "; }
-#counted .h { counter-increment: k 2; } #counted .h::before { content: counter(k) " "; } #counted .z { counter-set: k 10; }
-#counted .r { counter-reset: q 4; } #counted .q { counter-increment: q; } #counted .q::before { content: counter(q) " "; }
-#counted .y { counter-increment: y 4; }
-#counted .y::before { content: counter(y, upper-roman) "|" counter(y, lower-alpha) "|" counter(y, decimal-leading-zero) "|" counter(y, disc) " "; }
-</style><div class="n"><p class="i">a</p><div class="i n">b<p class="i">c</p><p class="i">d</p></div><p class="i">e</p><p class="i" style="display: none">hidden</p><p class="i">f</p></div>
-<p class="h">g</p><p class="h">h</p><p class="h z">i</p><p class="h">j</p>
-<div><p class="r">k</p><p class="q">l</p></div><p class="q">m</p>
-<p class="y">n</p>`;
-
-const COUNTED_SHOWS = ['1 ', '1.1 ', '1.2 ', '1.3 ', '2 ', '3 ', '2 ', '4 ', '10 ', '12 ', '5 ', '1 ', 'IV|d|04|• '];
-
-/**
- * Counters whose number cannot be known for certain, beside one that can: one drawn where none was set, one begun by
- * an element with `display: contents`, the counter of lists, and one drawn in a style the page defined itself.
- */
-const DOUBTED = `<style>
-@counter-style thumbs { system: cyclic; symbols: "+"; }
-#counted .m::before { content: counter(nope); }
-#counted .dd::before { content: counter(dd); }
-#counted li::before { content: counter(list-item); }
-#counted .t { counter-increment: t; } #counted .t::before { content: counter(t, thumbs); }
-#counted .c { counter-increment: c; } #counted .c::before { content: "c" counter(c); }
-</style><p class="m">m</p><div style="display: contents; counter-reset: dd 7"><p class="dd">dd</p></div><ol><li>li</li></ol><p class="t">t</p><p class="c">c</p>`;
-
-/** Puts `html` on the page of the demo and gives what a picture of it draws in each `::before`, in order. */
-const counted = async (page, html) =>
-  page.evaluate(async ([html, script]) => {
-    const { takeLook } = await import(script);
-    document.querySelector('#counted')?.remove();
-    const element = document.createElement('div');
-    element.id = 'counted';
-    element.innerHTML = html;
-    // The editor's own element stays last.
-    const host = document.querySelector('last-word-root');
-    host.parentElement.insertBefore(element, host);
-    const look = takeLook(element);
-    element.remove();
-    const picture = new DOMParser().parseFromString(look.html, 'text/html');
-    return [...picture.querySelectorAll('span')].map((span) => span.textContent);
-  }, [html, await scriptOf(page, 'look.js')]);
-
-describe('versions of an element', () => {
-  test('are made one after another, flipped through in place, and one is built for good', async (page) => {
-    // Slow enough that the first can be looked at well before the last is made.
-    plan({ mode: 'apply', delay: 800, versions: VERSIONS });
-    const features = page.locator('section.features');
-    await features.evaluate((element) => element.scrollIntoView({ block: 'start' }));
-    const was = await features.boundingBox();
-    const asked = await askForVersions(demo, page, await inFeatures(page), 'Show the features in another way', 3);
-    assert.equal(asked.target.tag, 'section');
-    assert.deepEqual((await note()).versions, { count: 3, list: [] });
-
-    // The first can be looked at while the others are still made.
-    await until(async () => (await note()).versions.list[0]?.seen === 'shown', 'the first version to be pictured', 30_000);
-    await clickMarker(page, features, 'A note');
-    await until(async () => !(await tab(page, '1').isDisabled()), 'the first version to be ready to look at');
-    await click(page, tab(page, '1'));
-    const early = await until(async () => {
-      const now = await look(page);
-      return now.on === '1' && now.picture ? now : null;
-    }, 'the first version on show');
-    assert.equal(early.says, VERSIONS[0].says);
-    assert.notEqual((await note()).status, 'landed');
-    // Taller than the element, it lies over what is under it at its own size.
-    assert.ok(early.picture.height > was.height + 50, `${early.picture.height} against ${was.height}`);
-    await click(page, tab(page, 'Original'));
-    await until(async () => (await note()).status === 'landed', 'the versions to be ready', 60_000);
-    // Each was put back: the code is as it was.
-    assert.equal(read(source), demo.original[source]);
-    assert.deepEqual(
-      (await note()).versions.list.map((version) => [version.says, version.seen]),
-      VERSIONS.map((version) => [version.says, 'shown']),
+const timeFlips = (page) =>
+  page.evaluate((which) => {
+    const shown = new Function(`return (${which})()`);
+    window.__flips = [];
+    window.addEventListener(
+      'keydown',
+      (event) => {
+        if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+        const from = shown();
+        const to = from + (event.key === 'ArrowRight' ? 1 : -1);
+        const at = performance.now();
+        let between = 0;
+        const look = () => {
+          const now = shown();
+          if (now === to) return void window.__flips.push({ from, to, ms: performance.now() - at, between });
+          if (now !== from) between++;
+          if (performance.now() - at < 5000) requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      },
+      true,
     );
-    await until(async () => (await ui(page, '.popover .item .head').textContent()).includes('3 versions to compare'), 'the card to count them');
-    assert.equal(await cardButton(page, 'Use this one').isDisabled(), true);
-    assert.equal(await cardButton(page, 'Reject').count(), 0);
+  }, WHICH.toString());
 
-    // Flipped through with the pointer, then the keys, while the editor holds still and the picture changes.
-    await click(page, tab(page, '1'));
-    const first = await until(async () => {
-      const now = await look(page);
-      return now.on === '1' && now.picture ? now : null;
-    }, 'the first version on show');
-    const seen = [first];
-    await click(page, tab(page, '2'));
-    seen.push(await look(page));
-    await page.keyboard.press('ArrowRight');
-    seen.push(await look(page));
-    await page.keyboard.press('ArrowLeft');
-    seen.push(await look(page));
-    await page.keyboard.press('ArrowLeft');
-    seen.push(await look(page));
-    await page.keyboard.press('ArrowLeft');
-    seen.push(await look(page));
-    assert.deepEqual(
-      seen.map((one) => [one.on, one.says]),
-      [...[1, 2, 3, 2, 1].map((number) => [String(number), VERSIONS[number - 1].says]), ['Original', 'As it is now. The code is as it was.']],
-    );
-    for (const one of seen) {
-      assert.deepEqual(one.card, first.card);
-      assert.deepEqual(one.marker, first.marker);
-      // Whole, on one line or two, the longer ones as well.
-      assert.equal(one.saysWhole, true, one.says);
-    }
-    assert.deepEqual(seen.map((one) => one.saysLines), [1, 2, 1, 2, 1, 1]);
-    // Each picture lies on the element's top left corner, and the page under it is not drawn.
-    const live = await features.boundingBox();
-    for (const one of seen.slice(0, 5)) {
-      assert.deepEqual([one.picture.left, one.picture.top], [Math.round(live.x), Math.round(live.y)]);
-      assert.equal(one.veiled, 1);
-    }
-    assert.ok(seen[0].picture.height > seen[1].picture.height, 'two columns are taller');
-    assert.equal(seen[1].band, 'rgb(254, 243, 199)');
-    assert.equal(seen[2].heading, 'Everything you need to get paid on time');
-    assert.equal(seen[1].heading, HEADING);
-    // The original is the element itself.
-    assert.equal(seen[5].picture, null);
-    assert.equal(seen[5].veiled, 0);
+const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 
-    // Kept across a load of the page: the versions and their pictures.
-    await page.reload();
-    await ui(page, '.rail').waitFor();
-    await clickMarker(page, features, 'A note');
-    await click(page, tab(page, '2'));
-    await until(async () => (await look(page)).band === 'rgb(254, 243, 199)', 'the second version on show after the load');
-    await page.keyboard.press('Escape');
-    await ui(page, '.popover .item').waitFor({ state: 'detached' });
-    assert.equal(await page.locator('[data-lw-veiled]').count(), 0);
+/**
+ * Asks for three versions of the features, and opens the note's card once they are all there: the page shows the
+ * original then, until the person flips.
+ */
+async function compare(page, more = {}) {
+  plan({ mode: 'apply', versions: VERSIONS, ...more });
+  await features(page).evaluate((element) => element.scrollIntoView({ block: 'start' }));
+  await askForVersions(demo, page, await inFeatures(page), 'Show the features in another way', 3);
+  await until(async () => (await note()).status === 'landed', 'the versions to be said', 60_000);
+  await clickMarker(page, features(page), 'A note');
+  await tab(page, '1').waitFor();
+  assert.equal((await note()).versions.live, undefined);
+}
 
-    // Used: the agent builds it again, for good. Then it waits for a yes or a no like any note.
-    await clickMarker(page, features, 'A note');
-    await click(page, tab(page, '2'));
-    await click(page, cardButton(page, 'Use this one'));
-    await until(async () => {
-      const now = await note();
-      return now.status === 'landed' && now.versions?.chosen === 2;
-    }, 'the version to be built for good', 30_000);
-    assert.match(read(source), /style=\{\{ background: '#fef3c7' \}\}/);
-    assert.doesNotMatch(read(source), /repeat\(2, 1fr\)|get paid on time/);
-    await until(async () => (await features.evaluate((element) => getComputedStyle(element).backgroundColor)) === 'rgb(254, 243, 199)', 'the page to show it');
-    await cardButton(page, 'Resolve').waitFor();
-    // What finishes the note is in sight without scrolling the card, and the placeholder of the box to answer in
-    // takes one line.
-    let last = '';
-    const finish = await until(async () => {
-      const now = await inSight(page);
-      // Twice the same: the card has settled.
-      const still = JSON.stringify(now) === last;
-      last = JSON.stringify(now);
-      return still && now;
-    }, 'the card to settle');
-    assert.deepEqual([finish.Resolve, finish.Reject], [true, true], 'Resolve and Reject lie inside what the card shows at once');
-    assert.equal(finish.placeholderLines, 1, 'the placeholder of the box to answer in takes one line');
-    await click(page, cardButton(page, 'Resolve'));
-    await until(async () => (await edits()).length === 0, 'the note to be done');
-  });
+/** Every file of the demo is as it was, and the file a version made is gone. */
+function asItWas() {
+  for (const [file, content] of Object.entries(demo.original)) assert.equal(read(file), content, `${file} is as it was`);
+  assert.equal(existsSync(join(demo.root, badge)), false, 'the file a version made is gone');
+}
 
-  test('can be stopped while they are made, with the code as it was', async (page) => {
-    // The second version never comes: its run hangs until it is stopped.
-    plan({ mode: 'apply', delay: 300, versions: VERSIONS, hangAt: 2 });
-    const features = page.locator('section.features');
-    await features.evaluate((element) => element.scrollIntoView({ block: 'start' }));
-    await askForVersions(demo, page, await inFeatures(page), 'Show the features in another way', 2);
-    await until(async () => (await note()).versions.list[0]?.seen === 'shown', 'the first version to be pictured', 30_000);
-    await until(async () => {
-      const now = await note();
-      return now.status === 'working' && now.versions.turn === 'build' && now.versions.list.length === 1;
-    }, 'the second version to be built', 30_000);
-    await clickMarker(page, features, 'A note');
-    await until(async () => (await ui(page, '.popover .item .head').textContent()).includes('Building version 2 of 2'), 'the card to say so');
-    await click(page, cardButton(page, 'Stop'));
-    // Stopped, what was built is put back by the agent, and what was pictured is there to compare.
-    await until(async () => (await note()).status === 'landed', 'the round to end', 30_000);
-    assert.equal(read(source), demo.original[source]);
-    assert.equal(await ui(page, '.popover .item .meta span').first().textContent(), 'Stopped by you.');
-    // The dev server writes nothing here: the versions are pictures, and the card says why there is no "Try it".
-    assert.equal(await ui(page, '.popover .item .meta .why').textContent(), 'These can be looked at, not tried: the dev server is set to write nothing itself.');
-    assert.equal(await cardButton(page, 'Try it').count(), 0);
-    assert.equal(await ui(page, '.popover .versions .says').textContent(), 'As it is now. The code is as it was.');
-    await until(async () => (await ui(page, '.popover .item .head').textContent()).includes('1 version to compare'), 'the card to count it');
+describe('versions of an element, in the code itself', () => {
+  test('the first shows by itself, the arrow keys flip through them on the page, and each is live', async (page, t) => {
+    const problems = problemsOf(page);
+    let loads = 0;
+    page.on('load', () => loads++);
+    const accounts = [];
+    page.on('request', (request) => request.url().endsWith('/api/account.json') && accounts.push(request.url()));
 
-    await click(page, cardButton(page, 'Keep the original'));
-    await until(async () => (await edits()).length === 0, 'the note to be done');
-    assert.equal(read(source), demo.original[source]);
-    await until(async () => !(await page.locator('last-word-pin').evaluateAll((pins) => pins.some((pin) => pin.shadowRoot.querySelector('.marker') && pin.style.display !== 'none'))), 'the marker to go');
-  });
-
-  test('a picture that did not come is asked for again when its tab is opened', async (page) => {
-    plan({ mode: 'apply', delay: 100, versions: VERSIONS });
-    const features = page.locator('section.features');
-    await features.evaluate((element) => element.scrollIntoView({ block: 'start' }));
-    await askForVersions(demo, page, await inFeatures(page), 'Show the features in another way', 2);
-    await until(async () => (await note()).status === 'landed', 'the versions to be ready', 60_000);
-    // The first request for the picture of each version fails, as one does when the dev server is away for a moment.
-    const asked = { 1: 0, 2: 0 };
-    await page.route(/\/api\/edits\/[^/?]+\/versions\/\d$/, (route) => {
-      if (route.request().method() !== 'GET') return route.fallback();
-      const number = route.request().url().slice(-1);
-      return asked[number]++ ? route.fallback() : route.abort('connectionrefused');
-    });
-    await clickMarker(page, features, 'A note');
-    await until(async () => !(await tab(page, '2').isDisabled()), 'the versions to be there to look at');
-    await until(() => asked[1] === 1 && asked[2] === 1, 'the pictures to be asked for');
-    await page.waitForTimeout(500);
-
-    // Flipped to, the first is asked for again, and shown.
-    await click(page, tab(page, '1'));
-    await until(async () => {
-      const now = await look(page);
-      return now.on === '1' && now.picture ? now : null;
-    }, 'the first version on show');
-    // Opened again, the card asks again for the second, which is there when its tab is flipped to.
-    await page.keyboard.press('Escape');
-    await ui(page, '.popover .item').waitFor({ state: 'detached' });
-    await clickMarker(page, features, 'A note');
-    await until(() => asked[2] === 2, 'the second picture to be asked for again');
-    await page.waitForTimeout(500);
-    await click(page, tab(page, '2'));
-    await until(async () => (await look(page)).band === 'rgb(254, 243, 199)', 'the second version on show');
-    // Never asked for again once it came, and never in a loop.
-    await page.keyboard.press('ArrowLeft');
-    await page.keyboard.press('ArrowRight');
-    await page.waitForTimeout(1000);
-    assert.deepEqual(asked, { 1: 2, 2: 2 });
-  });
-
-  test('their card keeps clear of the largest of them, and holds its place', async (page) => {
-    plan({ mode: 'apply', delay: 100, versions: VERSIONS });
-    await page.setViewportSize({ width: 1280, height: 800 });
-    const features = page.locator('section.features');
-    await features.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+    // Slow enough that the first is there well before the last.
+    plan({ mode: 'apply', versions: VERSIONS, delay: 1500 });
+    await features(page).evaluate((element) => element.scrollIntoView({ block: 'start' }));
     await askForVersions(demo, page, await inFeatures(page), 'Show the features in another way', 3);
-    await until(async () => (await note()).status === 'landed', 'the versions to be ready', 60_000);
-    await clickMarker(page, features, 'A note');
-    // Once the card has come up, has every picture, and holds still.
-    await until(async () => !(await tab(page, '3').isDisabled()), 'the versions to be there to look at');
-    await point(ui(page, '.popover .versions'));
-    const seen = [await look(page)];
-    for (const label of ['1', '2', '3']) {
-      await click(page, tab(page, label));
-      seen.push(await until(async () => {
-        const now = await look(page);
-        return now.on === label && now.picture ? now : null;
-      }, `version ${label} on show`));
+    await clickMarker(page, features(page), 'A note');
+    // The card is open while the agent is at work: the first version is put in the code and shows by itself.
+    await showing(page, 1);
+    assert.notEqual((await note()).status, 'landed', 'the others are still being made');
+    assert.match(read(source), /data-version="columns"/);
+    assert.equal(await tab(page, '1').getAttribute('class'), 'tab on live');
+    await until(async () => (await note()).status === 'landed', 'the versions to be said', 60_000);
+    assert.equal((await note()).versions.live, 1, 'it stays in while the others come');
+    assert.equal(await shows(page), 1);
+    // The stand-in was asked once, with no tool that writes.
+    const [run] = demo.lines('claude.jsonl').filter((line) => line.args?.includes('--json-schema'));
+    assert.equal(run.args[run.args.indexOf('--tools') + 1], 'Read,Grep,Glob');
+
+    await timeFlips(page);
+    // A real key for each flip. The style sheet alone changes for the second.
+    await page.keyboard.press('ArrowRight');
+    await showing(page, 2);
+    assert.equal(read(source), demo.original[source], 'the markup of the version before is out');
+    assert.match(read(styles), /border-radius: 24px/);
+    // It is the page, not a picture of it: a rule for the mouse applies under the mouse.
+    const card = page.locator('.features .card').first();
+    const box = await card.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await until(() => card.evaluate((element) => getComputedStyle(element).outlineColor === 'rgb(1, 2, 3)'), 'the card to answer the mouse');
+
+    // The third brings a file of its own, with state. The page takes a real click.
+    await page.keyboard.press('ArrowRight');
+    await showing(page, 3);
+    assert.equal(existsSync(join(demo.root, badge)), true);
+    await page.locator('.features .tally').click();
+    await page.locator('.features .tally').click();
+    assert.equal(await page.locator('.features .tally').textContent(), 'Counted 2');
+    // The card is still open, and the keys still flip.
+    assert.equal(await tab(page, '3').getAttribute('class'), 'tab on live');
+
+    // Back and forth many times, as fast as the page follows.
+    for (let round = 0; round < 6; round++) {
+      for (const [key, to] of [['ArrowLeft', 2], ['ArrowLeft', 1], ['ArrowLeft', 0], ['ArrowRight', 1], ['ArrowRight', 2], ['ArrowRight', 3]]) {
+        await page.keyboard.press(key);
+        await showing(page, to);
+      }
     }
-    for (const key of ['ArrowLeft', 'ArrowLeft', 'ArrowLeft']) {
-      await page.keyboard.press(key);
-      seen.push(await look(page));
+    const flips = await page.evaluate(() => window.__flips);
+    const times = flips.map((flip) => flip.ms);
+    const sorted = [...times].sort((a, b) => a - b);
+    t.diagnostic(`key to page, ${times.length} flips: median ${median(times).toFixed(0)} ms, fastest ${sorted[0].toFixed(0)}, slowest ${sorted.at(-1).toFixed(0)}, nine in ten under ${sorted[Math.floor(sorted.length * 0.9)].toFixed(0)}`);
+    for (const to of [0, 1, 2, 3]) {
+      const of = flips.filter((flip) => flip.to === to).map((flip) => flip.ms);
+      if (of.length) t.diagnostic(`  to ${to ? `version ${to}` : 'the original'}: median ${median(of).toFixed(0)} ms of ${of.length}`);
     }
-    assert.deepEqual(seen.map((one) => one.on), ['Original', '1', '2', '3', '2', '1', 'Original']);
-    // The case where a version is larger than the element: the card keeps clear of the largest.
-    assert.ok(seen[1].picture.height > seen[0].element.height + 50, JSON.stringify(seen[1]));
-    for (const one of seen) {
-      const what = JSON.stringify(one);
-      assert.ok(apart(one.card, one.element), `the card lies over the element: ${what}`);
-      if (one.picture) assert.ok(apart(one.card, one.picture), `the card lies over the version: ${what}`);
-      assert.ok(apart(one.card, one.dock), `the card lies over the agent's card: ${what}`);
-      assert.deepEqual(one.card, seen[0].card, what);
-      assert.equal(one.gaveWay, false);
+    const mixed = flips.filter((flip) => flip.between);
+    t.diagnostic(`  ${mixed.length} of ${flips.length} flips drew a frame between two versions, ${Math.max(0, ...mixed.map((flip) => flip.between))} frames at most`);
+    assert.ok(times.length >= 30, `${times.length} flips were timed`);
+    assert.ok(median(times) < 250, `the median flip took ${median(times).toFixed(0)} ms`);
+
+    // What the rest of the page holds is kept: it was never loaded again, and the dashboard, which asks for its account
+    // whenever it is mounted, never asked again.
+    assert.equal(loads, 0);
+    assert.deepEqual(accounts, []);
+
+    // Back to the original with the keys: the code is byte for byte as it was.
+    for (const to of [2, 1, 0]) {
+      await page.keyboard.press('ArrowLeft');
+      await showing(page, to);
     }
-    // A card that covers nothing has no need to make way while a key is held.
-    await page.keyboard.down('ArrowRight');
-    const held = await look(page);
-    await page.keyboard.up('ArrowRight');
-    assert.deepEqual([held.on, held.gaveWay, held.card], ['1', false, seen[0].card]);
+    await until(async () => !(await note()).versions.live, 'the version to be out of the code');
+    asItWas();
+    assert.deepEqual(problems, [], 'the page wrote no error');
   });
 
-  test('their card makes way for the page where the window has no room', async (page) => {
-    plan({ mode: 'apply', delay: 100, versions: VERSIONS.slice(0, 2) });
-    const features = page.locator('section.features');
-    await features.evaluate((element) => element.scrollIntoView({ block: 'start' }));
-    await askForVersions(demo, page, await inFeatures(page), 'Show the features in another way', 2);
-    await until(async () => (await note()).status === 'landed', 'the versions to be ready', 60_000);
-    // A low window: no room over the section, under it, or beside it.
-    await page.setViewportSize({ width: 1280, height: 520 });
-    await clickMarker(page, features, 'A note');
-    await until(async () => !(await tab(page, '2').isDisabled()), 'the versions to be there to look at');
-    await point(ui(page, '.popover .versions'));
-    const before = await look(page);
-    assert.ok(!apart(before.card, before.element), `the card has room after all: ${JSON.stringify(before)}`);
+  test('"Use this one" leaves the version in the code, and "Keep the original" leaves the code as it was', async (page) => {
+    await compare(page);
+    await page.keyboard.press('ArrowRight');
+    await showing(page, 1);
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await showing(page, 3);
+    const runs = demo.lines('claude.jsonl').length;
+    await click(page, cardButton(page, 'Use this one'));
+    const used = await until(async () => ((await note()).versions.chosen ? note() : null), 'the version to be kept');
+    assert.deepEqual([used.status, used.direct, used.versions.chosen, used.versions.live], ['landed', true, 3, undefined]);
+    assert.equal(await shows(page), 3);
+    assert.match(read(source), /<Tally \/>/);
+    assert.equal(demo.lines('claude.jsonl').length, runs, 'no agent was started for it');
+    // It is a note like any other now: rejected, the code is put back by the dev server.
+    await click(page, cardButton(page, 'Reject'));
+    await showing(page, 0);
+    asItWas();
 
-    // Held, the key shows the next version and the card steps back but for its tabs, where it is.
-    await page.keyboard.down('ArrowRight');
-    const held = await until(async () => {
-      const now = await look(page);
-      return now.picture ? now : null;
-    }, 'the first version on show');
-    assert.deepEqual([held.on, held.gaveWay, held.tabsSeen], ['1', true, true]);
-    assert.deepEqual(held.card, before.card);
-    // A key that repeats while it is held flips no further.
-    await page.keyboard.down('ArrowRight');
-    assert.equal((await look(page)).on, '1');
-    await page.keyboard.up('ArrowRight');
-    const let_go = await look(page);
-    assert.deepEqual([let_go.on, let_go.gaveWay, !!let_go.picture], ['1', false, true]);
-    assert.deepEqual(let_go.card, before.card);
-
-    // The same with a tab held down by the mouse.
-    await holdDown(page, tab(page, '2'));
-    const pressed = await until(async () => {
-      const now = await look(page);
-      return now.on === '2' || now.band ? now : null;
-    }, 'the second version on show');
-    assert.deepEqual([pressed.gaveWay, pressed.band], [true, 'rgb(254, 243, 199)']);
-    await page.mouse.up();
-    const after = await until(async () => {
-      const now = await look(page);
-      return now.gaveWay ? null : now;
-    }, 'the card to come back');
-    assert.deepEqual([after.on, after.band], ['2', 'rgb(254, 243, 199)']);
-    assert.deepEqual(after.card, before.card);
+    await demo.discardEdits();
+    await page.keyboard.press('Escape');
+    await compare(page);
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await showing(page, 2);
+    await click(page, cardButton(page, 'Keep the original'));
+    await showing(page, 0);
+    await until(async () => (await edits()).length === 0, 'the note to go');
+    asItWas();
   });
 
-  test('a picture draws the numbers its CSS counters show, or leaves them out', async (page) => {
-    // The browser tells a script what `content` says, never the number it draws: the picture works it out from the page.
-    // The counter of lists is one whose number differs between what the browser draws beside an item and what it gives `content`.
-    plan({ mode: 'apply', delay: 100, versions: [numbered('Numbered cards', 'counter(feature)'), numbered('Cards numbered as items of a list', '"No. " counter(list-item)')] });
-    const features = page.locator('section.features');
-    await features.evaluate((element) => element.scrollIntoView({ block: 'start' }));
-    await askForVersions(demo, page, await inFeatures(page), 'Number the cards', 2);
-    await until(async () => (await note()).status === 'landed', 'the versions to be ready', 60_000);
-    assert.equal(read(styles), demo.original[styles]);
-    await clickMarker(page, features, 'A note');
-    await until(async () => !(await tab(page, '2').isDisabled()), 'the versions to be there to look at');
-    await click(page, tab(page, '1'));
-    assert.deepEqual(await until(async () => (await look(page)).on === '1' && numbers(page), 'the first version on show'), ['1', '2', '3']);
-    await click(page, tab(page, '2'));
-    assert.deepEqual(await until(async () => (await look(page)).on === '2' && numbers(page), 'the second version on show'), ['', '', '']);
+  test('a page loaded again keeps the version, another tab shows the same code, and with the last page gone it comes out', async (page) => {
+    await compare(page);
+    await page.keyboard.press('ArrowRight');
+    await showing(page, 1);
+    await page.reload();
+    await showing(page, 1);
+    assert.equal((await note()).versions.live, 1);
+    // Its card comes back by itself, on the version in the code, and the keys flip on.
+    await tab(page, '1').waitFor();
+    assert.equal(await tab(page, '1').getAttribute('class'), 'tab on live');
+    await page.keyboard.press('ArrowRight');
+    await showing(page, 2);
+
+    // A second tab is the same app on the same code: it shows what the first put in, and can flip as well.
+    const other = await demo.open({ mode: 'off' });
+    await showing(other, 2);
+    await clickMarker(other, features(other), 'A note');
+    await tab(other, '2').waitFor();
+    assert.equal(await tab(other, '2').getAttribute('class'), 'tab on live');
+    await other.keyboard.press('ArrowRight');
+    await showing(other, 3);
+    await showing(page, 3);
+    await until(async () => (await tab(page, '3').getAttribute('class')) === 'tab on live', 'the first tab to mark it');
+
+    // Both gone, nobody is looking: the dev server takes it out.
+    await other.close();
+    await page.close();
+    await until(async () => !(await note()).versions.live, 'the version to come out once the pages are gone', 20_000);
+    asItWas();
   });
 
-  test('a picture works out every kind of counter, and leaves out what is not sure', { mode: 'off' }, async (page) => {
-    assert.deepEqual(await counted(page, COUNTED), COUNTED_SHOWS);
-    assert.deepEqual(await counted(page, DOUBTED), ['', '', '', '', 'c1']);
+  test('a version that breaks the page is flipped away from, and a hub that was killed puts the code back', async (page) => {
+    const broken = [
+      { says: 'Throws as it draws', changes: [{ file: source, from: GRID, to: `<div className="grid" data-version={(() => { throw new Error('version one throws'); })()}>` }] },
+      { says: 'Does not compile', changes: [{ file: source, from: GRID, to: '<div className="grid" data-version="columns"' }] },
+      VERSIONS[0],
+    ];
+    await compare(page, { versions: broken });
+    await page.keyboard.press('ArrowRight');
+    await until(async () => (await note()).versions.live === 1, 'the one that throws to be in the code');
+    await until(async () => (await shows(page)) === 'gone', 'the page to break');
+    // The card is the editor's own, outside the app: the keys still flip.
+    await page.keyboard.press('ArrowLeft');
+    await showing(page, 0);
+    // The app is drawn anew, and the card has moved over to the new element.
+    await tab(page, '1').waitFor();
+    await page.keyboard.press('ArrowRight');
+    await until(async () => (await note()).versions.live === 1, 'the one that throws to be in again');
+    await page.keyboard.press('ArrowRight');
+    await until(async () => (await note()).versions.live === 2, 'the one that does not compile to be in the code');
+    await pause(500);
+    await page.keyboard.press('ArrowRight');
+    await showing(page, 1);
+    assert.equal((await note()).versions.live, 3);
+
+    // The hub is killed with the version in the code, and started again: it takes it out, and Vite hears of it
+    // though it was not listening at that moment.
+    await demo.stopHub('SIGKILL');
+    assert.match(read(source), /data-version="columns"/);
+    await demo.startHub();
+    await showing(page, 0);
+    asItWas();
+    assert.equal((await note()).versions.live, undefined);
+  });
+
+  // The last test here: Vite watches nothing, so it never hears that the file saved in this one was put back afterwards.
+  test('a file saved under the version in the code is never written over', async (page) => {
+    await compare(page);
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await showing(page, 2);
+    // The person saves the style sheet in their code editor while version 2 is in it.
+    const saved = `${read(styles)}/* saved meanwhile */\n`;
+    demo.write(styles, saved);
+    await page.keyboard.press('ArrowRight');
+    const stuck = await until(async () => ((await note()).status === 'failed' ? note() : null), 'the note to say it is stuck');
+    assert.deepEqual([stuck.result, stuck.versions.live, stuck.versions.refused], ['Version 2 is still in the code.', 2, { code: 'changed-since', file: styles }]);
+    assert.equal(read(styles), saved);
+    assert.equal(read(source), demo.original[source]);
+    assert.equal(existsSync(join(demo.root, badge)), false, 'nothing of version 3 was written');
+    await until(async () => (await ui(page, '.popover .item .head').textContent()).includes('Version 2 is still in the code'), 'the card to say so');
+    assert.equal(await cardButton(page, 'Put the code back').count(), 1);
+    // Kept as the code is now.
+    await click(page, cardButton(page, 'Use this one'));
+    const used = await until(async () => ((await note()).versions.chosen ? note() : null), 'the version to be kept');
+    assert.equal(used.result, 'Last Word left the code as it is now, with version 2 in it.');
+    assert.equal(read(styles), saved);
   });
 });

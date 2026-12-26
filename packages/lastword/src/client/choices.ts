@@ -6,7 +6,7 @@ import { type Child, counter, glyph, h, keepCaret } from './build.js';
  */
 
 /** How long the tab of the original is held before it is a look rather than a click. */
-const LOOK_MS = 250;
+export const LOOK_MS = 250;
 
 /** Whether a key shows the original for as long as it is held: O, by itself. */
 export const showsOriginal = (event: KeyboardEvent): boolean => event.key.toLowerCase() === 'o' && !event.metaKey && !event.ctrlKey && !event.altKey;

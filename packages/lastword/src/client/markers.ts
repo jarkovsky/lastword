@@ -55,8 +55,9 @@ export class Markers implements Part {
       if (marked.has(element)) continue;
       marker.remove();
       this.markers.delete(element);
-      // The page put another element in place of this one, as a version tried in the code may.
-      if (popover.shows(element)) popover.close('replaced');
+      // The page put another element in place of this one, as a version in the code may. A card that is the way
+      // back from that version stays until the element is there again.
+      if (popover.shows(element) && !popover.card?.stays?.()) popover.close('replaced');
     }
     for (const [element, what] of marked) {
       const marker = this.markers.get(element) ?? new Marker(this.editor, element);

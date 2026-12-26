@@ -1,6 +1,9 @@
 import { type Edit, inRound, offered } from '../shared/protocol.js';
 import type { Editor } from './editor.js';
 
+/** How long a page is given to draw the version that was put in the code. */
+const SETTLE_MS = 3000;
+
 /**
  * Which version of a note is on show: the one its code holds, so the page itself shows it, to hover, click and
  * resize. Flipping asks the dev server to put another in its place. Until it has answered, the one asked for counts
@@ -12,6 +15,7 @@ export class Flip {
   /** What the dev server last answered, until the state it sends says the same or something newer. */
   private answered: { id: string; number: number; at: number } | null = null;
   private asking = false;
+  private askedAt = -SETTLE_MS;
   /** The notes whose first version was put on show by itself, or whose person flipped. */
   private readonly begun = new Set<string>();
   /** The most room the element has taken on this card, whichever version was on show. */
@@ -28,14 +32,15 @@ export class Flip {
     return edit.versions.live ?? 0;
   }
 
-  /** Whether the code is on its way to the version on show. */
-  get busy(): boolean {
-    return this.asking;
+  /** Whether a version was asked for a moment ago: the page may still be on its way to it. */
+  get justAsked(): boolean {
+    return this.asking || performance.now() - this.askedAt < SETTLE_MS;
   }
 
   /** Puts a version of a note in the code, in place of the one that is there. 0 takes it out. */
   show(id: string, number: number): void {
     this.begun.add(id);
+    this.askedAt = performance.now();
     this.wanted = { id, number };
     void this.ask();
   }
@@ -74,14 +79,13 @@ export class Flip {
   }
 
   /**
-   * The note on the open card changed. While its versions are still being said, the first one that fits is put on
-   * show by itself: the person asked to see them, and need not wait for the rest.
+   * The version to put on show by itself, if there is one: the first that fits, while the others are still being
+   * made and the person has not flipped yet. They asked to see versions, and need not wait for the rest.
    */
-  update(edit: Edit | undefined): void {
-    if (!edit || !inRound(edit) || this.begun.has(edit.id)) return;
+  first(edit: Edit | undefined): number | undefined {
+    if (!edit || !inRound(edit) || this.begun.has(edit.id)) return undefined;
     const [first] = offered(edit);
-    if (edit.status !== 'working' || edit.versions.turn !== 'make' || edit.versions.live || !first) return;
-    if (edit.page !== this.editor.session.page) return;
-    this.show(edit.id, first);
+    const making = edit.status === 'working' && edit.versions.turn === 'make';
+    return making && !edit.versions.live && edit.page === this.editor.session.page ? first : undefined;
   }
 }

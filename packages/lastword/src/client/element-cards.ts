@@ -69,6 +69,8 @@ export class ElementCards {
 class ElementCard {
   /** What the card shows, as markup: it is drawn again only when that has changed, so that a button that is held stays. */
   private shown: string | null = null;
+  /** Where the card was last held. */
+  private last: DOMRect | null = null;
 
   constructor(
     private readonly editor: Editor,
@@ -100,9 +102,10 @@ class ElementCard {
         kind: 'items',
         element: this.element,
         ids: this.ids,
-        rect: this.rect,
+        rect: () => this.placed(),
+        stays: () => this.stays,
         update: () => {
-          flip.update(this.round);
+          versionsCard.follow(this.round);
           this.draw();
         },
         key: (event) => versionsCard.key(this.round, event) || peek.key(event),
@@ -112,6 +115,29 @@ class ElementCard {
       'popover',
     );
     this.draw();
+  }
+
+  /**
+   * Where the card is held. A version that does not run can take the element off the page, and the framework can draw
+   * it anew: the card of a note whose version is in the code stays where it was then, since it is the way back.
+   */
+  private placed(): DOMRect | null {
+    const now = this.rect();
+    if (now) return (this.last = now);
+    const { round } = this;
+    const { elementCards, markers } = this.editor;
+    if (!round || !this.last || !this.stays) return null;
+    const again = markers.of(round.id);
+    // Drawn anew, the element has a marker again: the card moves over to it.
+    if (again && again.element !== this.element && again.element.isConnected) queueMicrotask(() => elementCards.openMarked(round.id));
+    return this.last;
+  }
+
+  /** Whether the card is the way back from a version in the code, or was a moment ago. */
+  private get stays(): boolean {
+    const { round } = this;
+    const { flip } = this.editor;
+    return !!round && (flip.of(round.id) > 0 || flip.justAsked);
   }
 
   private closed(why: Closing): void {

@@ -1,6 +1,6 @@
 import { type Edit, type Versions, offered } from '../shared/protocol.js';
 import { type Child, button, glyph, h, titled } from './build.js';
-import { showsOriginal, stepOf } from './choices.js';
+import { LOOK_MS, showsOriginal, stepOf } from './choices.js';
 import type { Editor } from './editor.js';
 import { whenReleased } from './held.js';
 import { apart } from './spots.js';
@@ -45,9 +45,20 @@ export class VersionsCard {
 
   /** Puts a version of a note on show, 0 the original, and marks it on the card. */
   show(id: string, number: number): void {
-    const { flip, popover } = this.editor;
+    const { flip, popover, trials } = this.editor;
     if (flip.of(id) !== number) flip.show(id, number);
+    if (number) {
+      // The page is the person's to use while it shows a version: the editor's tools step back, and the card stays.
+      this.editor.setMode('off');
+      trials.showOn(id);
+    }
     popover.update();
+  }
+
+  /** The note on the open card changed: its first version is put on show as soon as it is there. */
+  follow(edit: Edit | undefined): void {
+    const first = this.editor.flip.first(edit);
+    if (edit && first) this.show(edit.id, first);
   }
 
   /** The arrow keys flip through the versions, one for each press, and O shows the original while it is held. */
@@ -77,8 +88,10 @@ export class VersionsCard {
     const back = (): void => {
       // A card that closed meanwhile leaves the original in.
       if (!popover.card?.ids?.includes(id)) return;
-      if (flip.of(id) === 0) this.show(id, from);
-      released(performance.now() - since);
+      const ms = performance.now() - since;
+      // A short click on its tab is not a look: the original stays.
+      if ((by !== 'mouse' || ms >= LOOK_MS) && flip.of(id) === 0) this.show(id, from);
+      released(ms);
       popover.update();
     };
     if (!this.makeWay(by, back)) whenReleased(by, back);
