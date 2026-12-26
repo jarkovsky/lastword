@@ -146,7 +146,7 @@ Buttons are explained in three ways:
 - **A control that needs more than a line** names its explanation with `data-explain`: the Live switch and **Clip** on the agent's card. `Editor.explain` gives the text and `src/client/tip.ts` draws it, for the pointer and for the keyboard. It is asked for each time it is shown, and its button is looked up again after every render, since the button may have been replaced. It takes no click and no focus, and goes when the editor is hidden.
 - **Any other button** has a `title`, if its word does not say enough. A `title` comes late, and never to the keyboard. Use `data-explain` for anything a person must know.
 
-A control that is drawn again keeps the keyboard only if it has a `data-line` of its own (`src/client/controls.ts`).
+A control that is drawn again keeps the keyboard only if it has a `data-line` of its own (`src/client/controls.ts`). On the card of an element, a button keeps it when one with the same words comes in its place.
 
 ### Listen for the pointer inside the editor
 

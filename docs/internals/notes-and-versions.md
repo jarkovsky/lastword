@@ -21,6 +21,21 @@ It is kept as a note whose target is the page, only while the agent has it. It i
 
 Both hold on a page that was loaded since.
 
+## What is to decide is gone through like a to-do list
+
+`Decisions` in `src/client/decisions.ts` keeps the order, what was decided and what was put off. Tests: `test/browser/to-decide.test.js`, and "resolving a note leads to the next one" in `next.test.js`.
+
+- **What waits** is a note that an agent has answered, a rejection that could not be put back, and versions of a text to pick from (`waits` in `src/client/status.ts`).
+- **What counts as a decision** is **Resolve**, **Reject**, **Keep the original**, and picking from the versions of a text. An answer to the agent is not, and neither is **Use this one** on a note: the person goes on with the same note.
+- **The order** is the one the page is read in, from the note that was decided and then from the top. After it come notes whose element is not on the page, then other pages, and last what was skipped.
+- **A rejection holds nothing up.** The next one opens while the code is put back. If that fails, the note waits again.
+- **Nothing typed is lost.** `Decisions.open` leaves the page only when nothing on it would go: no unsent words, no recording, and no words typed into a field of the app. Otherwise it says why and opens the list. Someone who is typing in the page when a decision lands is left alone.
+- **The page is left only once the hub has the decision** (`Edits.settled`). A request that is cut off would bring the note back.
+- **Picking from the versions of a text goes on only when they were opened from the list.** Someone who asks for versions while editing is in the middle of editing.
+- **The keyboard is on Resolve**, and the button shows ↵ while it is. An <kbd>Enter</kbd> that is held down presses once, and the second click of a double click is dropped. Either would decide on a note that nobody has seen.
+- **The page scrolls only when the element is not in plain sight** (`bringInSight` in `src/client/bounds.ts`), and then to the middle of the room above the agent's card.
+- **What was decided stays on the list** for this tab until everything is decided and the list is closed.
+
 ## The original of a note is a picture, and the page is never changed
 
 What an agent will make of a note cannot be shown beforehand. So the element is copied when the note is sent (`takeLook` in `src/client/look.ts`): its HTML, with every style written on the copy, since the agent may change the page's style sheets.

@@ -306,6 +306,29 @@ describe('on the Next.js demo', () => {
     await until(async () => (await page.locator('main h1').textContent()) === HEADING, 'the original to be back');
   });
 
+  test('resolving a note leads to the next one, on the page it is on', { path: 'changelog' }, async (page) => {
+    await switchOn(page, 'note');
+    await pinNote(page, page.locator('main h1'), 'Name the product');
+    await page.goto(demo.url);
+    await switchOn(page, 'note');
+    await pinNote(page, page.locator('main h1'), 'Make it calmer');
+    await page.keyboard.press('Escape');
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits()).every((edit) => edit.status === 'landed'), 'both notes to be answered', 30_000);
+
+    const problems = problemsOf(page);
+    await clickMarker(page, page.locator('main h1'), 'A note');
+    await click(page, cardButton(page, 'Resolve'));
+    await page.waitForURL((url) => url.pathname === '/changelog');
+    await ui(page, '.popover .item:has-text("Name the product")').waitFor();
+    assert.deepEqual((await edits()).map((edit) => edit.page), ['/changelog']);
+    await ui(page, '.popover .btn.primary:focus').waitFor();
+    await page.keyboard.press('Enter');
+    await ui(page, '.toast.on:has-text("All decided")').waitFor();
+    await until(async () => (await edits()).length === 0, 'the last note to go');
+    assert.deepEqual(problems.filter((text) => /hydrat|did(n't| not) match/i.test(text)), []);
+  });
+
   test('changes are kept from page to page, and a Markdown page is retyped as well', { path: 'changelog' }, async (page) => {
     await mark(page);
     await retype(page, page.locator('main p').first(), 'All that is new, latest first.');

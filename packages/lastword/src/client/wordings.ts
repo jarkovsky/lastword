@@ -1,5 +1,6 @@
 import type { VariationRequest } from '../shared/protocol.js';
 import { UNREACHABLE } from './api.js';
+import { bringInSight } from './bounds.js';
 import { button, h, solid } from './build.js';
 import { ORIGINAL_TITLE, askLine, drawTab, flipHint, showsOriginal, stepOf, versionTab } from './choices.js';
 import { fillsLine, normalize, randomId, rectOf, textNodesIn } from './dom.js';
@@ -38,7 +39,7 @@ export class Wordings {
     if (request.page !== session.page) return elsewhere.goTo(request.page, request.id);
     const node = session.finder.textFor(request);
     if (node) {
-      node.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (node.parentElement) bringInSight(node.parentElement, agentCard.box);
       agentCard.leaveList();
       this.open(node, request);
     } else {
@@ -120,7 +121,7 @@ class WordingsCard {
         key: (event) => this.key(event),
       },
       'sheet wordings',
-      h('div', { class: 'versions' }, this.tabs, this.says, h('div', { class: 'actions' }, button('Keep the original', () => this.done()), h('span', { class: 'grow' }), this.use)),
+      h('div', { class: 'versions' }, this.tabs, this.says, h('div', { class: 'actions' }, button('Keep the original', () => this.done('Original kept')), h('span', { class: 'grow' }), this.use)),
       h('div', { class: 'rule' }),
       this.wish,
       this.again,
@@ -223,14 +224,17 @@ class WordingsCard {
     const chosen = this.versions[this.index - 1];
     if (chosen === undefined) return;
     if (this.node.isConnected) this.session.typing.replace(this.node, chosen);
-    this.done();
+    this.done('Picked');
   }
 
   /** The versions are done with: they are dropped, and so is their card. */
-  private done(): void {
+  private done(how: string): void {
+    const { decisions, popover, stage } = this.wordings.editor;
+    const { request } = this;
     if (this.requestId) this.session.edits.cancelVariations(this.requestId);
-    this.wordings.editor.popover.close();
-    this.wordings.editor.stage.render();
+    popover.close();
+    if (request) decisions.picked(request, how);
+    stage.render();
   }
 
   private ask(): void {

@@ -93,6 +93,8 @@ export const css = `${baseCss}
 kbd { font: 11px ui-sans-serif, system-ui, sans-serif; color: var(--muted); }
 .key { display: inline-block; min-width: 16px; padding: 0 3px; border: 1px solid var(--line-strong); border-radius: 4px; font-size: 10px; line-height: 14px; text-align: center; }
 .primary kbd, .send kbd { color: inherit; opacity: .72; }
+/* The key is the button's for as long as it has the keyboard. */
+.item .btn:not(:focus) kbd { opacity: 0; }
 .dock.writing .send kbd { color: var(--soft); opacity: 1; }
 
 /* The tools, down a side edge. They start on the right, over the agent's card, since the left edge is where an app keeps its own navigation, and go where the person drags them.
@@ -275,6 +277,7 @@ button.field:hover { border-color: var(--edge-on); }
 .item .meta .live { color: var(--text); padding-left: 12px; position: relative; }
 .item .meta .live::before { content: ''; position: absolute; left: 1px; top: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 18%, transparent); }
 .item .head .btn { height: 22px; margin: -2px -4px -2px auto; padding: 0 5px; }
+.item .head .btn + .btn { margin-left: 4px; }
 /* Held, the tabs are what is left of the card over the page: a strip of glass of their own, so that they read on anything. */
 .popover.peeking .tabs.held {
   background: var(--glass); -webkit-backdrop-filter: var(--blur-thin); backdrop-filter: var(--blur-thin); box-shadow: var(--rim), var(--shadow-small);
@@ -348,6 +351,10 @@ button.field:hover { border-color: var(--edge-on); }
 .row .what div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .what small { color: var(--muted); font-size: 11.5px; }
 .row s { color: var(--muted); }
+/* Done with, and told apart from what is left at a glance. */
+.row.decided > svg { color: var(--done); }
+.row.decided .what div { color: var(--muted); }
+div.row.decided:hover { background: none; }
 .empty { padding: 26px 18px; color: var(--muted); text-align: center; font-size: 12.5px; line-height: 1.55; }
 .help { padding: 10px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.5; }
 .help code, .empty code { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: var(--fill); padding: 1px 5px; border-radius: 4px; }
@@ -404,7 +411,7 @@ button.field:hover { border-color: var(--edge-on); }
 .plane.ready { background: var(--ink); color: var(--ink-text); }
 .plane.ready:hover { background: var(--ink-hover); }
 
-.toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); padding: 9px 14px; border-radius: 14px; font-size: 12.5px; max-width: 440px; display: none; z-index: 101; }
+.toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); padding: 9px 14px; border-radius: 14px; font-size: 12.5px; width: max-content; max-width: min(440px, 100vw - 24px); display: none; z-index: 101; }
 .toast.on { display: block; animation: arrive .18s var(--ease) both; transform-origin: 0 100%; }
 /* An explanation of one of the editor's buttons. It takes no click and no focus. */
 .tip { position: fixed; z-index: 300; width: max-content; max-width: 288px; padding: 9px 11px; color: var(--text); font-size: 12px; line-height: 1.45; pointer-events: none; }

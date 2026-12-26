@@ -1,3 +1,5 @@
+import { covered } from './marker-spot.js';
+
 /** How near the edges of the window what is drawn on the page may come. */
 const EDGE = 4;
 
@@ -18,7 +20,31 @@ export function shiftInto(box: DOMRect, edge = EDGE): { x: number; y: number } {
 }
 
 /** Whether a box is whole in the window. */
-export function whole(box: DOMRect): boolean {
-  const { x, y } = shiftInto(box);
+export function whole(box: DOMRect, edge = EDGE): boolean {
+  const { x, y } = shiftInto(box, edge);
   return !x && !y;
+}
+
+/**
+ * Scrolls to an element, unless all of it is in sight already. `over` is the agent's card, which lies over the page: the
+ * element comes to the middle of the room above it, which leaves room for a card under the element too.
+ */
+export function bringInSight(element: Element, over: DOMRect | null): void {
+  const box = element.getBoundingClientRect();
+  if (whole(box, 0) && !(over && !apart(box, over)) && !covered(element, box.left + box.width / 2, box.top + 1)) return;
+  const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  const { height } = windowBox();
+  const free = over && box.left < over.right && box.right > over.left ? over.top : height;
+  // Not much higher than the middle of the window: a header that sticks may lie over its top.
+  const middle = Math.max(height / 3, Math.min(free, height) / 2);
+  if (scrollsInside(element) || box.height > free) element.scrollIntoView({ block: 'center', behavior });
+  else window.scrollBy({ top: box.top + box.height / 2 - middle, behavior });
+}
+
+/** Whether something other than the page itself is to be scrolled to an element. */
+function scrollsInside(element: Element): boolean {
+  for (let around = element.parentElement; around && around !== document.body && around !== document.documentElement; around = around.parentElement) {
+    if (around.scrollHeight > around.clientHeight && /auto|scroll/.test(getComputedStyle(around).overflowY)) return true;
+  }
+  return false;
 }

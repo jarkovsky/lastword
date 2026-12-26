@@ -94,16 +94,21 @@ export class Edits {
     }
   }
 
-  /** Has a send wait for work that has to reach the hub before it. */
+  /** Has a send, and leaving the page, wait for work that has to reach the hub before it. */
   track(task: Promise<unknown>): void {
     this.tasks.add(task);
     void task.finally(() => this.tasks.delete(task));
   }
 
+  /** Waits until all of that has reached the hub, or was found not to. */
+  async settled(): Promise<void> {
+    while (this.tasks.size) await Promise.allSettled([...this.tasks]);
+  }
+
   /** The edits that wait to be sent, or those of them that are named, once the hub has them all. */
   async waiting(only?: string[]): Promise<Edit[]> {
     this.saveUnsaved();
-    while (this.tasks.size) await Promise.allSettled([...this.tasks]);
+    await this.settled();
     return this.state.edits.filter((edit) => edit.status === 'pending' && (!only || only.includes(edit.id)));
   }
 
@@ -127,14 +132,14 @@ export class Edits {
   }
 
   /** Turns down what was made of a note, for the code to be put back as it was before. */
-  async reject(id: string): Promise<void> {
+  reject(id: string): void {
     const edit = this.get(id);
-    if (edit) await this.change([answer(edit, { undo: true })], 'Could not ask for it to be put back.', () => this.api.reject(id));
+    if (edit) this.track(this.change([answer(edit, { undo: true })], 'Could not ask for it to be put back.', () => this.api.reject(id)));
   }
 
   cancelVariations(id: string): void {
     this.state = { ...this.state, variations: this.state.variations.filter((request) => request.id !== id) };
-    void this.api.cancelVariations(id).catch(() => undefined);
+    this.track(this.api.cancelVariations(id).catch(() => undefined));
   }
 
   /** Asks the hub for something, and tells the person when it could not be asked. */
