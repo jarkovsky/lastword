@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { Demo, cardButton, click, clickMarker, markers, nextDev, noteField, pinNote, point, problemsOf, retype, switchOn, tool, typed, ui, until, viteDev } from './support.js';
 
 /**
@@ -15,14 +14,14 @@ import { Demo, cardButton, click, clickMarker, markers, nextDev, noteField, pinN
 
 const app = 'src/App.tsx';
 const data = 'src/data.ts';
-const vite = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/vite-demo/', import.meta.url))), [app, data]);
+const vite = await Demo.prepare('vite-demo');
 const { skip, api, edits, recorded, plan, lines, open, tidy, read } = vite;
 const TIMEOUT = 60_000;
 const HEADING = 'Unlock the power of seamless invoicing';
 
 // The Next.js demo adds what Vite cannot show: a page the server renders, made of server components.
 const home = 'app/page.tsx';
-const next = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/next-demo/', import.meta.url))), [home]);
+const next = await Demo.prepare('next-demo');
 
 before(() => vite.start(viteDev));
 before(() => next.start(nextDev), { timeout: 150_000 });

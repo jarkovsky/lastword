@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { Demo, cardButton, click, clickMarker, holdDown, noteField, point, switchOn, ui, until, viteDev } from './support.js';
 
 /**
@@ -12,7 +10,7 @@ import { Demo, cardButton, click, clickMarker, holdDown, noteField, point, switc
 
 const source = 'src/App.tsx';
 const styles = 'src/styles.css';
-const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/vite-demo/', import.meta.url))), [source, styles]);
+const demo = await Demo.prepare('vite-demo');
 const { skip, api, edits, recorded, plan, open, tidy, read } = demo;
 const TIMEOUT = 90_000;
 const HEADING = 'Everything you need to succeed';

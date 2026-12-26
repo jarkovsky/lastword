@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { Demo, cardButton, click, clickMarker, markerDot, nextDev, noteField, switchOn, ui, until } from './support.js';
 
 /**
@@ -11,7 +9,7 @@ import { Demo, cardButton, click, clickMarker, markerDot, nextDev, noteField, sw
  */
 
 const card = 'components/PlanCard.tsx';
-const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/next-demo/', import.meta.url))), [card]);
+const demo = await Demo.prepare('next-demo');
 const { skip, edits, recorded, plan, open, tidy, read } = demo;
 const TIMEOUT = 150_000;
 const RED = 'rgb(220, 20, 60)';

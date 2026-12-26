@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDown, keepsData, markerOn, markers, noteField, pinNote, point, retype, switchOn, tool, typed, ui, until, viteDev, wentRound } from './support.js';
 
 /**
@@ -14,7 +13,7 @@ import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDow
 const source = 'src/App.tsx';
 const data = 'src/data.ts';
 const stat = 'src/components/Stat.tsx';
-const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/vite-demo/', import.meta.url))), [source, data, stat]);
+const demo = await Demo.prepare('vite-demo');
 const { skip, api, edits, recorded, discardEdits, plan, lines, open, tidy, read, placeOf } = demo;
 const TIMEOUT = 60_000;
 const HEADING = 'Unlock the power of seamless invoicing';
@@ -1885,7 +1884,7 @@ test('a place in the code opens in the code editor, from the keyboard and mouse 
   // Nothing was started by that click.
   assert.equal(await typed(page).count(), 0);
   const [asked] = await until(async () => (lines('editor.jsonl').length ? lines('editor.jsonl') : null), 'the editor to be asked');
-  assert.match(asked[0], /examples\/vite-demo\/src\/App\.tsx:\d+:\d+$/);
+  assert.match(asked[0], /src\/App\.tsx:\d+:\d+$/);
   const line = Number(asked[0].match(/:(\d+):\d+$/)[1]);
   assert.match(demo.original[source].split('\n')[line - 1], new RegExp(HEADING));
 
@@ -1894,7 +1893,7 @@ test('a place in the code opens in the code editor, from the keyboard and mouse 
   await typed(page).waitFor();
   await click(page, tool(page, 'Open in code editor'));
   const second = await until(async () => lines('editor.jsonl')[1], 'the editor to be asked again');
-  assert.match(second[0], /examples\/vite-demo\/src\/data\.ts:\d+:\d+$/);
+  assert.match(second[0], /src\/data\.ts:\d+:\d+$/);
   await page.keyboard.press('Escape');
   await tidy(page);
 });

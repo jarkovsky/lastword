@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findHub } from '../../dist/hub/ensure.js';
+import { hubUrl, readHubFile } from '../../dist/hub/ensure.js';
 
 /**
  * What the tests that drive a demo app in a real browser share.
@@ -18,12 +17,12 @@ import { findHub } from '../../dist/hub/ensure.js';
  * It needs a Chromium: the one `npx playwright-core install chromium` fetches,
  * or an installed Chrome. Without either, the tests are skipped.
  *
- * The dev server a test file starts is given stand-ins for Claude Code and for
- * the code editor (`test/fixtures`), so nothing here starts the real ones. A dev
- * server that is already running for a demo keeps its own hub, with the real
- * ones: then the tests for that demo are skipped as well.
+ * Each test file runs on a copy of its demo, and its dev server is given stand-ins
+ * for Claude Code and for the code editor (`test/fixtures`): nothing here edits a
+ * committed file, meets a demo that someone is running, or starts the real ones.
  */
 
+const top = fileURLToPath(new URL('../../../../', import.meta.url));
 const fixtures = fileURLToPath(new URL('../fixtures/', import.meta.url));
 
 /** What Node runs, in a demo's folder, to start its dev server on a port. */
@@ -517,49 +516,55 @@ export async function clickMarker(page, locator, title) {
   await click(page, button);
 }
 
-/** One of the demo apps, run for a test file with stand-ins for Claude Code and the code editor. */
+/** What a dev server makes in a demo's folder, which a copy starts without. */
+const MADE = new Set(['.lastword', '.next', '.vite', '.vite-temp', 'next-env.d.ts']);
+
+/**
+ * Copies a demo to a git-ignored folder of the workspace. The copy is as deep in the workspace as the demo is, so the
+ * relative links in its `node_modules` lead where the demo's do.
+ */
+function copyOf(name) {
+  const copies = join(top, '.demos');
+  mkdirSync(copies, { recursive: true });
+  const root = mkdtempSync(join(copies, `${name}-`));
+  cpSync(join(top, 'examples', name), root, { recursive: true, verbatimSymlinks: true, filter: (path) => !MADE.has(basename(path)) });
+  return root;
+}
+
+/** The files of a demo by their path in it, without what is installed. */
+const filesIn = (root) =>
+  Object.fromEntries(
+    readdirSync(root, { recursive: true, withFileTypes: true })
+      .map((entry) => ({ entry, path: join(entry.parentPath, entry.name) }))
+      .filter(({ entry, path }) => entry.isFile() && !path.includes('node_modules'))
+      .map(({ path }) => [path.slice(root.length + 1), readFileSync(path, 'utf8')]),
+  );
+
+/** A copy of one of the demo apps, run for a test file with stand-ins for Claude Code and the code editor. */
 export class Demo {
   /** Why the tests cannot run, or false. */
   skip = false;
   url = '';
-  /** The files the stand-in agent may change, as they were. Every test puts them back. */
-  original = {};
   #browser = null;
   #server = null;
-  #hub = null;
-  /** Where the stand-ins write down what they were asked. */
-  #notes = '';
-  /** The edits that were in the demo before this run. They are left alone. */
-  #existing = new Set();
   /** The environment the dev server was started with, which a hub started again by a test gets too. */
   #env = {};
-  /** The ids written down in the run's record (`#record`). */
-  #made = new Set();
 
-  /**
-   * @param root the demo's folder
-   * @param sources the files of it, relative to that folder, that the stand-in agent may change
-   */
-  static async prepare(root, sources) {
-    const demo = new Demo(root, sources);
-    // A hub outlives its dev server by a moment: one left by the run before this one is given time to go.
-    let taken = await findHub(root);
-    for (let waited = 0; taken && waited < 6000; waited += 200) {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      taken = await findHub(root);
-    }
-    if (taken) {
-      demo.skip = 'A dev server is already running for this demo. Stop it: these tests start their own, with a stand-in for Claude Code';
+  /** @param name the demo's folder in `examples` */
+  static async prepare(name) {
+    const demo = new Demo();
+    demo.#browser = await launch();
+    if (!demo.#browser) {
+      demo.skip = 'No Chromium to drive: run `npx playwright-core install chromium`, or install Chrome';
       return demo;
     }
-    demo.#browser = await launch();
-    if (!demo.#browser) demo.skip = 'No Chromium to drive: run `npx playwright-core install chromium`, or install Chrome';
+    demo.root = copyOf(name);
+    /** The demo's files as they were. Every test puts them back. */
+    demo.original = filesIn(demo.root);
+    // Where the stand-ins write down what they were asked. The hub makes `.lastword` for its own files as well.
+    demo.notes = join(demo.root, '.lastword', 'stand-ins');
+    mkdirSync(demo.notes, { recursive: true });
     return demo;
-  }
-
-  constructor(root, sources) {
-    this.root = root;
-    this.sources = sources;
   }
 
   /**
@@ -568,10 +573,6 @@ export class Demo {
    */
   start = async (command, ready = '', env = {}) => {
     if (this.skip) return;
-    this.#leftBehind();
-    for (const file of this.sources) this.original[file] = readFileSync(join(this.root, file), 'utf8');
-    this.#write();
-    this.#notes = realpathSync(mkdtempSync(join(tmpdir(), 'lw-browser-')));
     this.plan({ mode: 'apply' });
     const port = await freePort();
     this.url = `http://localhost:${port}/`;
@@ -585,69 +586,28 @@ export class Demo {
       LASTWORD_EFFORT: '',
       LASTWORD_DIRECT: '',
       ...env,
-      FAKE_CLAUDE_LOG: join(this.#notes, 'claude.jsonl'),
-      FAKE_CLAUDE_PLAN: join(this.#notes, 'plan.json'),
-      FAKE_EDITOR_LOG: join(this.#notes, 'editor.jsonl'),
+      FAKE_CLAUDE_LOG: join(this.notes, 'claude.jsonl'),
+      FAKE_CLAUDE_PLAN: join(this.notes, 'plan.json'),
+      FAKE_EDITOR_LOG: join(this.notes, 'editor.jsonl'),
     };
     this.#server = spawn(process.execPath, command(port), { cwd: this.root, stdio: 'ignore', env: this.#env });
     await until(async () => (await fetch(this.url + ready).catch(() => null))?.ok, 'the demo to start', 90_000);
   };
 
-  /** Puts the demo back as it was, and stops the browser and the dev server. */
+  /** Stops the browser, the dev server and its hub, and takes the copy away. */
   stop = async () => {
     if (this.skip) return;
-    const left = this.#hub ? await this.discardEdits().catch(() => [null]) : [];
-    this.restore();
     await this.#browser.close();
-    if (this.#server && this.#server.exitCode === null) {
+    if (this.#server?.exitCode === null) {
       const gone = new Promise((resolve) => this.#server.once('exit', resolve));
       this.#server.kill();
       await gone;
     }
-    // Nothing of this run is left: the next starts from the demo as it is.
-    if (!left.length) rmSync(this.#record(), { force: true });
+    if (readHubFile(this.root)) await this.stopHub();
+    rmSync(this.root, { recursive: true, force: true, maxRetries: 5 });
   };
 
-  /**
-   * Where a run writes down what it would leave behind if it ended half way: the files the stand-in agent may change,
-   * as they were, and the ids of the edits it made. Kept in the demo's `.lastword`, beside the hub's own state, until
-   * the run has taken all of it away.
-   */
-  #record = () => join(this.root, '.lastword', 'browser-run.json');
-
-  #write = () => {
-    mkdirSync(join(this.root, '.lastword'), { recursive: true });
-    writeFileSync(this.#record(), JSON.stringify({ original: this.original, edits: [...this.#made] }));
-  };
-
-  /**
-   * Takes away what a run that ended half way left in the demo, before its dev server starts: the files go back as
-   * they were, and its edits leave the hub's state. That run may have been stopped in the middle of a trial, or a
-   * test of it failed with a version in the code, which keeps its note. The hub, started next, sweeps what it kept
-   * for those edits, and a version it finds out of the code is a trial that has ended.
-   */
-  #leftBehind = () => {
-    let left;
-    try {
-      left = JSON.parse(readFileSync(this.#record(), 'utf8'));
-    } catch {
-      return;
-    }
-    for (const [file, content] of Object.entries(left.original ?? {})) {
-      if (readFileSync(join(this.root, file), 'utf8') !== content) writeFileSync(join(this.root, file), content);
-    }
-    const ids = new Set(left.edits ?? []);
-    const file = join(this.root, '.lastword', 'state.json');
-    if (ids.size && existsSync(file)) {
-      const state = JSON.parse(readFileSync(file, 'utf8'));
-      state.edits = (state.edits ?? []).filter((edit) => !ids.has(edit.id));
-      for (const id of ids) delete state.made?.[id];
-      writeFileSync(file, JSON.stringify(state, null, 2));
-    }
-    rmSync(this.#record(), { force: true });
-  };
-
-  /** Puts back the files the stand-in agent may change, where they differ from how they were. */
+  /** Puts back the demo's files, where they differ from how they were. */
   restore = () => {
     for (const [file, content] of Object.entries(this.original)) {
       if (readFileSync(join(this.root, file), 'utf8') !== content) writeFileSync(join(this.root, file), content);
@@ -670,17 +630,16 @@ export class Demo {
    * has time to tidy up, or with SIGKILL, which gives it none.
    */
   stopHub = async (signal = 'SIGTERM') => {
-    const { pid } = JSON.parse(readFileSync(join(this.root, '.lastword', 'hub.json'), 'utf8'));
-    process.kill(pid, signal);
-    const gone = () => {
+    const { pid } = readHubFile(this.root);
+    const gone = (sent) => {
       try {
-        process.kill(pid, 0);
+        process.kill(pid, sent);
         return false;
       } catch {
         return true;
       }
     };
-    await until(gone, 'the hub to stop');
+    if (!gone(signal)) await until(() => gone(0), 'the hub to stop');
   };
 
   /** Starts the hub again for the running dev server, as the dev server would: on the port and with the token it had. */
@@ -703,24 +662,17 @@ export class Demo {
     });
   };
 
-  /** Asks the demo's hub, as a page does: `path` with `init` for `fetch`. The hub is known once a page was opened. */
+  /** Asks the demo's hub, as a page does: `path` with `init` for `fetch`. */
   api = async (path, init) => {
-    const response = await fetch(this.#hub.hub + path, { ...init, headers: { 'x-lastword-token': this.#hub.token, 'content-type': 'application/json' } });
+    const hub = readHubFile(this.root);
+    const response = await fetch(hubUrl(hub) + path, { ...init, headers: { 'x-lastword-token': hub.token, 'content-type': 'application/json' } });
     return response.json();
   };
 
-  /** The edits made by this run. Each is written down in the run's record the first time it is seen. */
-  edits = async () => {
-    const state = await this.api('/api/state');
-    const made = state.edits.filter((edit) => !this.#existing.has(edit.id));
-    if (made.some((edit) => !this.#made.has(edit.id))) {
-      for (const edit of made) this.#made.add(edit.id);
-      this.#write();
-    }
-    return made;
-  };
+  /** The edits the hub has. */
+  edits = async () => (await this.api('/api/state')).edits;
 
-  /** Waits until this run has made `count` edits, and gives them. */
+  /** Waits until `count` edits were made, and gives them. */
   recorded = (count = 1) =>
     until(async () => {
       const made = await this.edits();
@@ -728,9 +680,8 @@ export class Demo {
     }, `${count} edit(s) to be recorded`);
 
   /**
-   * Takes away the edits of this run, and the other wordings that were asked for. The hub keeps a note whose code may
-   * hold one of its versions, so a version is taken out first, the way the person does it: by keeping the original.
-   * Gives the edits of this run that are still there, which is none unless the hub could not take a version out.
+   * Takes away the edits, and the other wordings that were asked for. The hub keeps a note whose code may hold one of
+   * its versions, so a version is taken out first, the way the person does it: by keeping the original.
    */
   discardEdits = async () => {
     for (const edit of await this.edits()) {
@@ -739,18 +690,14 @@ export class Demo {
     }
     // Other wordings that were asked for are kept by the hub like edits are.
     for (const request of (await this.api('/api/state')).variations) await this.api(`/api/variations/${request.id}`, { method: 'DELETE' });
-    const left = await this.edits();
-    this.#made = new Set(left.map((edit) => edit.id));
-    this.#write();
-    return left;
   };
 
   /** Tells the stand-in for Claude Code how to behave from its next run on. */
-  plan = (value) => writeFileSync(join(this.#notes, 'plan.json'), JSON.stringify(value));
+  plan = (value) => writeFileSync(join(this.notes, 'plan.json'), JSON.stringify(value));
 
   /** What a stand-in wrote down: `claude.jsonl` or `editor.jsonl`. */
   lines = (name) => {
-    const file = join(this.#notes, name);
+    const file = join(this.notes, name);
     return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
   };
 
@@ -766,7 +713,6 @@ export class Demo {
     if (!asked) {
       await page.goto(this.url + path);
       await page.waitForFunction(() => window.__lastWordLoaded);
-      await this.#meetHub(page);
       return page;
     }
     // The editor stays out of a browser that a program drives, such as this one, unless it asks.
@@ -775,7 +721,7 @@ export class Demo {
     if (!hidden) await page.addInitScript(() => localStorage.getItem('lastword:open') ?? localStorage.setItem('lastword:open', '1'));
     await page.goto(this.url + path);
     await page.locator(`last-word-root ${hidden ? '.launcher' : '.rail'}`).waitFor();
-    if (!(await this.#meetHub(page)) && (await this.edits()).length) {
+    if ((await this.edits()).length) {
       // A test that failed half way left its edits behind.
       await this.discardEdits();
       await page.reload();
@@ -785,16 +731,8 @@ export class Demo {
     return page;
   };
 
-  /** Learns the hub from the first page that is opened, and which edits it held before this run. Says whether it did so now. */
-  #meetHub = async (page) => {
-    if (this.#hub) return false;
-    this.#hub = await page.evaluate(() => window.__lastWord);
-    this.#existing = new Set((await this.api('/api/state')).edits.map((edit) => edit.id));
-    return true;
-  };
-
   /**
-   * Puts back what a test left behind: the edits of this run, and then the demo's source. In that order: a version
+   * Puts back what a test left behind: its edits, and then the demo's source. In that order: a version
    * being tried is the hub's to take out, and it does so only from the code it put in.
    */
   tidy = async (page) => {

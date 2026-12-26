@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDown, keepsData, markerOn, nextDev, noteField, pinNote, point, problemsOf, retype, switchOn, tool, typed, ui, until, wentRound } from './support.js';
 
 /**
@@ -15,7 +14,7 @@ import { Demo, cardButton, click, clickMarker, explainedAcross, goRound, holdDow
 const home = 'app/page.tsx';
 const changelog = 'app/changelog/page.mdx';
 const card = 'components/PlanCard.tsx';
-const demo = await Demo.prepare(resolve(fileURLToPath(new URL('../../../../examples/next-demo/', import.meta.url))), [home, changelog, card]);
+const demo = await Demo.prepare('next-demo');
 const { skip, edits, recorded, plan, open, tidy, read, placeOf } = demo;
 const TIMEOUT = 120_000;
 const HEADING = 'Revolutionize the way you get paid';

@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { Demo, click, clickMarker, noteField, pictures, point, switchOn, ui, until, viteDev } from './support.js';
 
 /**
@@ -11,10 +10,8 @@ import { Demo, click, clickMarker, noteField, pictures, point, switchOn, ui, unt
  * as a person sees it, is the browser's and is not shown in a browser that a program drives.
  */
 
-const root = resolve(fileURLToPath(new URL('../../../../examples/vite-demo/', import.meta.url)));
-const source = 'src/App.tsx';
-const demo = await Demo.prepare(root, [source]);
-const { skip, edits, recorded, plan, lines, open, tidy } = demo;
+const demo = await Demo.prepare('vite-demo');
+const { skip, root, edits, recorded, plan, lines, open, tidy } = demo;
 const TIMEOUT = 60_000;
 
 before(() => demo.start(viteDev, '', { LASTWORD_DIRECT: 'off' }));
