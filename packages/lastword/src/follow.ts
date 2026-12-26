@@ -1,8 +1,11 @@
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, statSync } from 'node:fs';
 import { type ClientRequest, get } from 'node:http';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { hubUrl, readHubFile } from './hub/ensure.js';
+import { PROBES } from './probe-files.js';
 import { type CodeState, TOKEN_HEADER, type WroteEvent } from './shared/protocol.js';
 
 /** How long a dev server waits to listen again once the hub went away, and how long at most while it stays away. */
@@ -233,48 +236,27 @@ export class Changes {
   }
 }
 
-/** How long the system is given to tell of anything at all in a folder that is watched since a moment ago. */
-const READY_MS = 1000;
-/** How long it stays quiet before the one write that is timed. */
-const QUIET_MS = 60;
+/** How long the whole measuring may take, the start of its process included. */
+const PROBE_MS = 3000;
 
 /**
  * Whether the system tells of a file written in `dir` within `ms`. On a computer that has run for long, or is short of
- * memory, and on some network drives and containers, it takes seconds, or never comes.
+ * memory, and on some network drives and containers, it takes seconds, or never comes. On such a one the end of a
+ * watcher can hold a process up for half a minute, so another process measures it, which is not waited for.
  */
-export async function tellsWithin(dir: string, ms: number): Promise<boolean> {
-  const files = ['watch-probe', 'watch-probe-timed'];
-  const heard = new Set<string>();
-  let wake: () => void = () => undefined;
-  const until = async (name: string, most: number, meanwhile?: () => void): Promise<boolean> => {
-    for (const end = Date.now() + most; !heard.has(name) && Date.now() < end; ) {
-      meanwhile?.();
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, Math.min(50, end - Date.now()));
-        wake = () => (clearTimeout(timer), resolve());
-      });
-    }
-    return heard.has(name);
-  };
-  let watcher: ReturnType<typeof watch> | null = null;
-  try {
-    mkdirSync(dir, { recursive: true });
-    // The whole folder, the way a dev server watches a project.
-    watcher = watch(dir, { recursive: true }, (_, name) => {
-      heard.add(String(name));
-      wake();
-    });
-    watcher.on('error', () => undefined);
-    // It may not tell of what was written before it was ready, so the first file is written again and again.
-    if (!(await until(files[0], READY_MS, () => writeFileSync(join(dir, files[0]), String(Date.now()))))) return false;
-    await new Promise((done) => setTimeout(done, QUIET_MS));
-    writeFileSync(join(dir, files[1]), '');
-    return await until(files[1], ms);
-  } catch {
-    // Nothing is known of a folder that cannot be watched, or written to.
-    return true;
-  } finally {
-    watcher?.close();
-    for (const file of files) rmSync(join(dir, file), { force: true });
-  }
+export function tellsWithin(dir: string, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [fileURLToPath(new URL('./probe.js', import.meta.url)), dir, String(ms)], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const answer = (tells: boolean): void => {
+      clearTimeout(timer);
+      child.kill('SIGKILL');
+      for (const file of PROBES) rmSync(join(dir, file), { force: true });
+      resolve(tells);
+    };
+    const timer = setTimeout(() => answer(false), PROBE_MS);
+    child.stdout.once('data', (said: Buffer) => answer(String(said) === 'yes'));
+    // Nothing is known when it could not be measured, and then nothing is done.
+    child.once('error', () => answer(true));
+    child.once('exit', () => answer(true));
+  });
 }

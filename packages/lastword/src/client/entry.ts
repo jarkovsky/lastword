@@ -264,6 +264,7 @@ export class Entry {
       say(has ? 'The code of this note is put back, and the page has it. What still looks different comes from something else.' : 'This still looks different from before the note. The page may not have the old code yet.');
       return !has;
     }
+    if (state === 'placed') say('This looks as it did, in another place.');
     if (state !== 'same' && state !== 'moved') return false;
     // A change of how the element moves does not show at rest, so loading the page again would show nothing new.
     if (state === 'moved' || aboutMovement(this.edit)) {

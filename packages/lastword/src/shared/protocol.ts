@@ -313,6 +313,8 @@ export interface Look {
   mark: string;
   /** The same for its transitions and animations, which do not show at rest. */
   moves?: string;
+  /** Where it stood, in whole pixels: from the left of the page, from the top of its parent, and how wide the window was. */
+  place?: [left: number, top: number, window: number];
   /** Which of the elements written at the same place of the code it was, such as one card of a row, and how many there were. */
   index?: number;
   of?: number;

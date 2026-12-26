@@ -249,17 +249,33 @@ export function takeLook(element: HTMLElement): Look | null {
     height: Math.round(box.height * 100) / 100,
     mark: digest(taking.mark.join('')),
     moves: digest(taking.moves.join('\n')),
+    place: placeOf(element, box),
   };
 }
 
+/** Where an element stands. From the top of the page it would be moved by whatever changes above it. */
+function placeOf(element: HTMLElement, box: DOMRect): Look['place'] {
+  // On the move, it stands somewhere else at every moment.
+  if (element.getAnimations?.().length) return undefined;
+  const above = element.parentElement?.getBoundingClientRect().top ?? 0;
+  return [Math.round(box.left + window.scrollX), Math.round(box.top - above), document.documentElement.clientWidth];
+}
+
+/** Whether an element stands somewhere else. In a window of another width everything may, and that says nothing. */
+function elsewhere(now: Look['place'], before: Look['place']): boolean {
+  if (!now || !before || now[2] !== before[2]) return false;
+  return Math.abs(now[0] - before[0]) > 1 || Math.abs(now[1] - before[1]) > 1;
+}
+
 /**
- * Whether an element looks now as it did in a picture of it (`like`), and, when it does, whether it moves otherwise
- * than it did then (`moved`): its transitions or animations changed, which the picture does not show.
+ * Whether an element looks now as it did in a picture of it (`like`), and, when it does, what the picture does not
+ * show: whether it stands somewhere else (`placed`), and whether it moves otherwise than it did then (`moved`), since
+ * its transitions or animations changed.
  */
-export function compareLook(element: HTMLElement, look: Look): { like: boolean; moved: boolean } {
+export function compareLook(element: HTMLElement, look: Look): { like: boolean; placed: boolean; moved: boolean } {
   const now = takeLook(element);
   const like = now?.mark === look.mark;
-  return { like, moved: like && look.moves !== undefined && now?.moves !== look.moves };
+  return { like, placed: like && elsewhere(now?.place, look.place), moved: like && look.moves !== undefined && now?.moves !== look.moves };
 }
 
 /** The colour a picture is laid on, that of the nearest element that paints one: the page around it would show through. */

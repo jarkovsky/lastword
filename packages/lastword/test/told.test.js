@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { Changes, followHub } from '../dist/follow.js';
+import { Changes, followHub, tellsWithin } from '../dist/follow.js';
 import { DevServers } from '../dist/hub/devservers.js';
 import { findHub } from '../dist/hub/ensure.js';
 import { demoCopy, folder, pause, stampOf, talkTo, until, writeFiles } from './support.js';
@@ -134,6 +134,17 @@ test('a write that the hub and the watcher both tell of is handed on once, which
   assert.equal(changes.pass(pathOf('a.css')).taken, 5);
   assert.equal(changes.waits(6), true);
   assert.equal(changes.pass(pathOf('b.css')).taken, 6);
+});
+
+test('how soon the system tells of a saved file is measured in a few seconds at most, and leaves nothing behind', async () => {
+  const dir = join(folder('probe'), '.lastword');
+  const began = Date.now();
+  // Which of the two it is depends on the computer that runs the test.
+  assert.equal(typeof (await tellsWithin(dir, 250)), 'boolean');
+  assert.ok(Date.now() - began < 5000, `it took ${Date.now() - began} ms`);
+  assert.deepEqual(readdirSync(dir), []);
+  // Nobody waits for longer than a file could take.
+  assert.equal(await tellsWithin(dir, 0), false);
 });
 
 const closing = [];

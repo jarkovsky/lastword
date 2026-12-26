@@ -19,9 +19,10 @@ export interface Before extends Pictured {
    * - `changed`: it looks different now. The picture is worth showing.
    * - `same`: it looks exactly as it did. Either the change is not one to be seen here, or the page has not taken it.
    * - `settling`: it looks as it did, and the agent finished a moment ago: the page may be about to change.
+   * - `placed`: it looks as it did, and stands somewhere else.
    * - `moved`: it looks as it did at rest, and its transitions or animations are not what they were.
    */
-  state: 'changed' | 'same' | 'settling' | 'moved';
+  state: 'changed' | 'same' | 'settling' | 'placed' | 'moved';
 }
 
 /** A picture as far as it is known here: null while it is on its way (`asking`), when it did not come, or when there is none. */
@@ -39,6 +40,7 @@ interface Compared {
   at: number;
   edit: number;
   like: boolean;
+  placed: boolean;
   moved: boolean;
   /** How long until it is compared again. */
   wait: number;
@@ -138,12 +140,13 @@ export class Looks {
     const known = code.shows(edit.code);
     const coming = !known && code.bring(edit.code);
     // What was compared before the page drew that code says nothing of it.
-    const { like, moved, wait } = this.compare(edit, pictured, known ? code.drawnAt(edit.code) : 0);
+    const { like, placed, moved, wait } = this.compare(edit, pictured, known ? code.drawnAt(edit.code) : 0);
     const age = Date.now() - edit.updatedAt;
     // Not yet what it should be: the page may still be drawing it. Without knowing the code, a time is all there is to go by.
-    const settling = known ? like !== !!edit.undo && !code.sure(edit.code) : (coming || age < GRACE_MS) && (like || !!edit.undo);
+    const asAwaited = edit.undo ? like : !like || placed;
+    const settling = known ? !asAwaited && !code.sure(edit.code) : (coming || age < GRACE_MS) && (!asAwaited || !!edit.undo);
     if (like || age < GRACE_MS * 2) this.session.later(wait);
-    return { ...pictured, state: settling ? 'settling' : !like ? 'changed' : moved ? 'moved' : 'same' };
+    return { ...pictured, state: settling ? 'settling' : !like ? 'changed' : placed ? 'placed' : moved ? 'moved' : 'same' };
   }
 
   private compare(edit: Edit, { look, block }: Pictured, since: number): Compared {
