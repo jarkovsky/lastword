@@ -46,7 +46,7 @@ Both need the token.
 ## Next.js
 
 - **webpack** is told. `toldPlugin` in `src/webpack.ts` wraps each compiler's `watchFileSystem`. A build is started by calling what webpack's watcher would call. Webpack asks the watcher what it knows when the build starts, so the answer is wrapped too: the told file has no time in it, and webpack asks the disk. `took` is said when every compiler that reads the file has built. For a write marked `look`, webpack is handed the files it read that were saved since its last build began. The editor asks for such a write (`POST /api/look`) when it opens and when the person comes back to the page.
-- **Turbopack takes no word of a change.** It has its own watcher, in native code, with no way in from the config or the server. It learns of a write from the system, or by looking at the files every `watchOptions.pollIntervalMs`. So `withLastWord` measures at start how soon the system tells (`tellsWithin`), and when it takes longer than `IN_TIME_MS`, sets `pollIntervalMs` and says so. `LASTWORD_POLL` chooses: `off`, or a number of milliseconds.
+- **Turbopack takes no word of a change.** It has its own watcher, in native code, with no way in from the config or the server. It learns of a write from the system, or by looking at the files every `watchOptions.pollIntervalMs`. So `withLastWord` measures at start how soon the system tells (`tellsWithin`, in a process of its own, since the end of a watcher can block for half a minute on such a computer), and when it takes longer than `IN_TIME_MS`, sets `pollIntervalMs` and says so. `LASTWORD_POLL` chooses: `off`, or a number of milliseconds.
 - A page under Next.js is not told which write an update is.
 
 ## Rules
