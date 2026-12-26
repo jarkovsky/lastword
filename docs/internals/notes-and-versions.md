@@ -85,7 +85,9 @@ A note can ask for two to four versions (`Edit.versions`). There is no second ro
 
 **As the answer is written.** Claude Code streams its answer. `saidSoFar` reads the versions that stand whole in it so far, and `Rounds.said` offers each at once. The page shows the first as soon as it is there, if the note's card is open (`Flip.first`).
 
-**What does not fit is asked for once more**, with the reason, and never a third time. Claude Code gets a second run for those alone (`Runner.makeVersions`), with the files as they are without any version, since the person may have one on show. The others can be looked at meanwhile, and `versions.again` says which are being made again. An agent of the person's own hears it in the answer of `report_edits`. It reads the files itself, so no version may be in them, and the page is shown none before its second report (`Rounds.leftOff`).
+**What does not fit is asked for once more**, with the reason, and never a third time. Claude Code gets a second run for those alone (`Runner.makeVersions`), with the files as they are without any version, since the person may have one on show. The others can be looked at meanwhile, and `versions.again` says which are being made again. An agent of the person's own hears it in the answer of `report_edits`. The page is shown none before its second report (`Rounds.leftOff`).
+
+**An agent that reads the files itself reads them without a version.** One of the person's own does, for as long as it makes versions. None of another note goes in meanwhile (`Trial.readFor`): the agent would take it for the code, and what it says would fit nothing afterwards. The hub's own agent is handed the files as they are without any version.
 
 **No other work while a version is in the code** (`versions.live`). The page cannot dismiss or overwrite that note. Work that is sent meanwhile waits (`Work.offered`), and the head of the agent's card says for which version (`waitsFor` in `src/client/status.ts`).
 

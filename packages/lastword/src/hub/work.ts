@@ -198,7 +198,7 @@ export class Work {
       edit.status = 'working';
       edit.updatedAt = Date.now();
       this.taken.set(edit.id, agent);
-      if (inRound(edit)) this.rounds.begin(edit);
+      if (inRound(edit)) this.rounds.begin(edit, agent === OWN_AGENT);
       else if (agent !== OWN_AGENT) this.ledger.unseen(edit.id);
     }
     if (fresh.length) this.edits.changed();

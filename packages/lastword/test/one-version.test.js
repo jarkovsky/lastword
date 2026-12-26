@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { OWN_AGENT } from '../dist/hub/agents.js';
 import { openProject } from '../dist/hub/project.js';
 import { replaceOnce } from '../dist/hub/replace.js';
 import { filesOf } from '../dist/hub/said.js';
@@ -135,6 +136,28 @@ test('when the version of another note cannot be taken out, nothing is written',
   assert.deepEqual([it.note('hint').status, it.note('hint').versions.live, it.note('title').versions.live], ['landed', undefined, 1]);
   it.show('title', 0);
   it.asOriginal();
+});
+
+test('no version goes in while an agent that reads the files itself makes those of another note', () => {
+  const it = project();
+  ask(it, 'hint', 'p', HINTS);
+  it.hub.work.save(pinned('title', 'h1', stampOf(APP, 'src/App.tsx', '<h1'), { versions: { count: 2 } }));
+  it.hub.work.send(['title']);
+  it.hub.work.take('mine');
+  it.show('hint', 1);
+  assert.deepEqual([it.note('hint').versions.live, it.note('hint').versions.refused], [undefined, { code: 'agent-at-work' }]);
+  it.asOriginal('the agent reads the code as it is');
+  it.hub.work.report([{ id: 'title', status: 'applied', versions: HEADINGS }]);
+  it.show('hint', 1);
+  assert.equal(it.note('hint').versions.live, 1);
+  it.show('hint', 0);
+
+  // The hub's own agent is handed the files as they are without any version: they can be looked at meanwhile.
+  it.hub.work.save(pinned('foot', 'footer', stampOf(APP, 'src/App.tsx', '<footer'), { versions: { count: 2 } }));
+  it.hub.work.send(['foot']);
+  it.hub.work.takeEdits(OWN_AGENT);
+  it.show('hint', 1);
+  assert.equal(it.note('hint').versions.live, 1);
 });
 
 test('no version goes in before what it replaces is on disk', () => {

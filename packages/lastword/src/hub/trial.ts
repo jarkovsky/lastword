@@ -39,6 +39,8 @@ export function settle(edit: InRound): void {
 export class Trial {
   /** How long the page that shows a version may be gone before the version comes out: a page that is loaded again is back sooner. */
   goneMs = 8_000;
+  /** Notes whose versions an agent says that reads the files itself, as one of the person's own does. */
+  readonly readFor = new Set<string>();
   /** The version in the code, with what puts the code back. */
   private held: LiveRecord | null = null;
   /** The page that shows it, and the wait for it to come back once it is gone. */
@@ -136,11 +138,14 @@ export class Trial {
     return true;
   }
 
-  /** What an agent said a version changes, when it can go in now. While an agent is at work in the code, it could change the same files. */
+  /**
+   * What an agent said a version changes, when it can go in now. While an agent is at work in the code, it could change the
+   * same files, or read the version there and take it for the code.
+   */
   private said(id: string, number: number): { changes: Change[] } | { why: Refusal<BackReason> } {
     const changes = this.ledger.version(id, number);
     if (!changes) return { why: { code: 'no-record' } };
-    const atWork = this.edits.all().some((edit) => edit.status === 'working' && edit.versions?.turn !== 'make');
+    const atWork = this.edits.all().some((edit) => edit.status === 'working' && (edit.versions?.turn !== 'make' || this.readFor.has(edit.id)));
     return atWork ? { why: { code: 'agent-at-work' } } : { changes };
   }
 

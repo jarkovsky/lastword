@@ -63,6 +63,6 @@ A version can be wrong code: it may not compile, or break the page. Its tab then
 
 ### Other agents
 
-An [agent session of your own](agents.md#use-your-own-session) says the versions in the same way, and they are put in your code in the same way. With `direct: false` Last Word writes no code itself, so it cannot show versions.
+An [agent session of your own](agents.md#use-your-own-session) says the versions in the same way, and they are put in your code in the same way. It reads your files while it works, so the versions of another note cannot be looked at until it is done. With `direct: false` Last Word writes no code itself, so it cannot show versions.
 
 How fast the page follows is up to your dev server. See [Limits](limits.md).

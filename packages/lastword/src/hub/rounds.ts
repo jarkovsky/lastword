@@ -41,9 +41,14 @@ export class Rounds {
     private readonly trial: Trial,
   ) {}
 
-  /** An agent takes the note: to say its versions, or to put back one that the hub could not take out. */
-  begin(edit: InRound): void {
+  /**
+   * An agent takes the note: to say its versions, or to put back one that the hub could not take out. The hub's `own` is
+   * handed the files. Any other reads them itself.
+   */
+  begin(edit: InRound, own: boolean): void {
     const { versions } = edit;
+    if (own) this.trial.readFor.delete(edit.id);
+    else this.trial.readFor.add(edit.id);
     versions.turn = versions.live ? 'back' : 'make';
     if (versions.turn === 'back' || !versions.list.length) return;
     // A run that was cut off said some of them. This one says them all again.
