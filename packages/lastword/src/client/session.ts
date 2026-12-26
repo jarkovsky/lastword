@@ -9,7 +9,6 @@ import { Mirrors } from './mirrors.js';
 import { Overlay } from './overlay.js';
 import { Proof } from './proof.js';
 import { type Taken, toUpload } from './record.js';
-import { Shots } from './shots.js';
 import { Sources } from './sources.js';
 import { Typing, newEdit } from './typing.js';
 
@@ -47,7 +46,6 @@ export class Session {
   readonly typing = new Typing(this);
   readonly looks = new Looks(this);
   readonly proof = new Proof(this);
-  private readonly shots = new Shots(this);
   private timer = 0;
   private dueAt = Infinity;
 
@@ -88,7 +86,6 @@ export class Session {
   refresh(): void {
     this.finder.lookAgain();
     this.proof.update();
-    this.shots.update(this.pageEdits());
     this.looks.forget();
     this.finder.forget();
     this.hooks.changed();

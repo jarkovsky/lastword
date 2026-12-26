@@ -1,4 +1,4 @@
-import { type Edit, type HubState, aboutPage, inRound } from '../shared/protocol.js';
+import { type Edit, type HubState, aboutPage, inRound, offered } from '../shared/protocol.js';
 import { type Child, h } from './build.js';
 import { normalize } from './dom.js';
 
@@ -38,27 +38,22 @@ export const startsClaudeCode = (agent: HubState['agent']): boolean => !!(agent.
 /** Whether a note has been answered by an agent, so that the person can answer back. */
 export const answered = (edit: Edit): boolean => edit.kind === 'note' && !aboutPage(edit) && (edit.status === 'landed' || edit.status === 'failed');
 
-/** The numbers of the versions the page took a picture of: those there are to compare. */
-export const pictured = (edit: Edit): number[] => (edit.versions?.list ?? []).flatMap((version, index) => (version.seen === 'shown' ? [index + 1] : []));
 
 /** How a note's versions stand, for the head of its entry. Null when the note's own state says it. */
 function versionsLine(edit: Edit): string | null {
   if (!inRound(edit)) return null;
   const { versions } = edit;
-  const next = `Building version ${versions.list.length + 1} of ${versions.count}`;
-  if (edit.status === 'working') {
-    if (versions.waiting) return `Taking a picture of version ${versions.waiting} of ${versions.count}`;
-    return versions.turn === 'back' ? 'Putting the code back' : next;
+  const count = offered(edit).length;
+  if (edit.status === 'working' || (edit.status === 'sent' && versions.live)) {
+    if (versions.turn === 'back' || edit.status === 'sent') return 'Putting the code back';
+    if (versions.live) return `Version ${versions.live} is in the code now. Making the others`;
+    return count ? `${count} of ${versions.count} versions to compare. Making the others` : `Making ${versions.count} versions`;
   }
-  // Between one turn and the next.
-  if (edit.status === 'sent' && (versions.dirty || versions.list.length)) return versions.dirty ? 'Putting the code back' : next;
   if (edit.status === 'landed') {
     if (versions.live) return `Version ${versions.live} is in the code now`;
-    const count = pictured(edit).length;
     return `${count} ${count === 1 ? 'version' : 'versions'} to compare`;
   }
   if (edit.status === 'failed' && versions.live) return `Version ${versions.live} is still in the code`;
-  if (edit.status === 'failed' && versions.dirty) return 'The code may still hold a version';
   return null;
 }
 

@@ -66,8 +66,9 @@ test('the card of a rejected note says why the agent puts it back', () => {
   );
 });
 
-test('what is said of a version compares the code with what it was built from', () => {
-  assert.equal(plainTry({ code: 'changed-since', file: 'src/App.tsx' }), 'src/App.tsx has changed since this version was built');
+test('what is said of a version compares the code with what it was made from', () => {
+  assert.equal(plainTry({ code: 'changed-since', file: 'src/App.tsx' }), 'src/App.tsx has changed since this version was made');
+  assert.equal(plainTry({ code: 'does-not-fit', file: 'src/App.tsx' }), 'what it replaces in src/App.tsx does not stand there exactly once');
   assert.equal(
     plainTry({ code: 'cut-short' }),
     'an earlier change of the code was cut short, and a file has changed since: Last Word writes nothing until .lastword/writing.json is deleted',
@@ -80,9 +81,9 @@ test('what is said of a version compares the code with what it was built from', 
 
 test('the card says why a version was not put in, until one is', () => {
   const note = { kind: 'note', before: '', after: '', note: 'Other layouts', status: 'landed', versions: { count: 2, list: [], refused: { code: 'changed-since', file: 'src/App.tsx' } } };
-  assert.equal(tryWhy(note), 'Last Word did not put it in the code: src/App.tsx has changed since this version was built.');
+  assert.equal(tryWhy(note), 'Last Word did not put it in the code: src/App.tsx has changed since this version was made.');
   // Tried, or not refused: nothing to say. A version left in the code says why in a line of its own.
   assert.equal(tryWhy({ ...note, versions: { ...note.versions, refused: undefined } }), null);
-  assert.equal(tryWhy({ ...note, status: 'failed', versions: { ...note.versions, live: 1, dirty: true } }), null);
-  assert.equal(tryWhy({ ...note, versions: { ...note.versions, live: 1, dirty: true } }), null);
+  assert.equal(tryWhy({ ...note, status: 'failed', versions: { ...note.versions, live: 1 } }), null);
+  assert.equal(tryWhy({ ...note, versions: { ...note.versions, live: 1 } }), null);
 });

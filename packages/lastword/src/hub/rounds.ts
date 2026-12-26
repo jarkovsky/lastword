@@ -1,13 +1,10 @@
-import { type Edit, type EditResult, type Look, type Reported, type Version, type Versions, inRound, notOffered, versionsToAsk } from '../shared/protocol.js';
+import { type Edit, type EditResult, type SaidVersion, type Versions, inRound, offered, versionsToAsk } from '../shared/protocol.js';
 import { type Edits, type InRound, holdsVersion, listOf, pinned, withAgent } from './edits.js';
 import type { Ledger } from './ledger.js';
 import type { Notes } from './notes.js';
-import { type Restored, planAgain } from './restore.js';
+import { incomplete } from './record.js';
+import { filesOf } from './said.js';
 import { OUT_OF_CODE, type Trial } from './trial.js';
-
-/** How long a page has to take the picture of a version. */
-const PICTURE_MS = 20_000;
-const MAX_SAYS = 160;
 
 /** The versions a page asks for with a note: how many, and nothing else. */
 export function askedVersions(edit: Edit): Versions | undefined {
@@ -15,226 +12,142 @@ export function askedVersions(edit: Edit): Versions | undefined {
   return edit.versions && pinned(edit) && Number.isFinite(count) ? { count: versionsToAsk(count), list: [] } : undefined;
 }
 
-/** What an agent is to do next with a note's versions: put the code back, or build the next one. */
-function nextTurn({ versions }: InRound): Versions['turn'] {
-  if (versions.dirty) return 'back';
-  return !versions.stopped && versions.list.length < versions.count ? 'build' : undefined;
-}
-
-/** Moves a note on once a turn is over: to the next one, or to being ready to compare, or to nothing to compare. */
-function goOn(edit: InRound): void {
+/** A note whose agent is done: its versions are there to compare, or there are none. */
+function settle(edit: InRound): void {
   const { versions } = edit;
-  Object.assign(versions, { waiting: undefined, turn: undefined });
+  Object.assign(versions, { turn: undefined });
   Object.assign(edit, { updatedAt: Date.now(), confirmedBy: undefined, result: undefined });
-  if (nextTurn(edit)) {
-    edit.status = 'sent';
+  if (offered(edit).length) {
+    const list = versions.list.map((version, index) => `${index + 1}. ${version.says}${version.notKept ? ' (does not fit the code)' : ''}`);
+    Object.assign(edit, { status: 'landed', confirmedBy: 'agent', result: `Versions to compare: ${list.join(' ')}` });
     return;
   }
-  if (versions.list.some((version) => !notOffered(version))) {
-    const list = versions.list.map((version, index) => {
-      const why = notOffered(version);
-      return `${index + 1}. ${version.says}${why ? ` (${why})` : ''}`;
-    });
-    Object.assign(edit, { status: 'landed', confirmedBy: 'agent', result: `Versions to compare, each put back since: ${list.join(' ')}` });
-    return;
-  }
-  const none = versions.list.every((version) => version.seen === 'same')
-    ? 'None of the versions looked any different on the page.'
-    : 'No page took a picture of the versions, so there is nothing to compare.';
+  const unwritten = versions.list.some((version) => version.notKept?.code === 'writes-nothing');
+  const none = unwritten ? 'Last Word is set to write no code itself, so it cannot show versions.' : versions.list.length ? 'None of the versions fits the code as it is.' : 'No versions were made.';
   Object.assign(edit, { status: 'failed', result: `${versions.stopped ?? none} The code is as it was.` });
 }
 
-/** A round builds, pictures and takes out each version of a note. However it ends, the code is put back first. */
+/**
+ * A round has an agent say the versions of a note, and the person compare them in the code itself. The agent changes
+ * no file. The hub works each version out into whole files (`said.ts`), and `Trial` puts one at a time in the code.
+ */
 export class Rounds {
-  /** How long the picture is waited for when no page is open: one that is loading again is back sooner. */
-  noPageMs = 4_000;
-  /** How many pages are open: with none, nobody takes the picture of a version. */
-  private pages = 0;
-  /** The wait for the picture of each note's version. */
-  private readonly waits = new Map<string, NodeJS.Timeout>();
-
   constructor(
     private readonly edits: Edits,
     private readonly ledger: Ledger,
     private readonly notes: Notes,
     private readonly trial: Trial,
   ) {
-    edits.on('drop', ({ id }) => this.endWait(id));
     for (const edit of edits.all()) {
-      if (!inRound(edit)) continue;
-      if (edit.versions.live) {
-        trial.leftLive(edit);
-        // One that was stuck in the code and is out now leaves the versions ready to compare again.
-        if (edit.status === 'failed' && !holdsVersion(edit)) goOn(edit);
-      } else this.awaitPicture(edit);
+      if (!inRound(edit) || !edit.versions.live) continue;
+      trial.leftLive(edit);
+      // One that was stuck in the code and is out now leaves the versions ready to compare again.
+      if (edit.status === 'failed' && !holdsVersion(edit)) settle(edit);
     }
   }
 
-  /** An agent takes the note, for its next turn. From here until the code is as it was, it may hold part of a version. */
+  /** An agent takes the note: to say its versions, or to put back one that the hub could not take out. */
   begin(edit: InRound): void {
-    edit.versions.turn = nextTurn(edit);
-    if (edit.versions.turn === 'build') edit.versions.dirty = true;
+    const { versions } = edit;
+    versions.turn = versions.live ? 'back' : 'make';
+    if (versions.turn === 'back' || !versions.list.length) return;
+    // A run that was cut off said some of them. This one says them all again.
+    versions.list = [];
+    this.ledger.endVersions(edit.id);
   }
 
-  /** What an agent did with its turn, and what comes next for it: nothing while the page is to take a picture. */
-  report(edit: InRound, result: EditResult, seen: boolean): Reported['version'] {
+  /**
+   * The versions an agent has said so far, in order. Those not heard before are worked out on the code as it is, and
+   * kept. Nothing is written: the page can show each from now on.
+   */
+  said(edit: InRound, all: SaidVersion[]): void {
     const { versions } = edit;
-    const { turn } = versions;
-    versions.turn = undefined;
-    edit.updatedAt = Date.now();
-    this.notes.settled(edit.id);
-    if (!seen) this.ledger.markPartial(edit.id);
-    const said = result.note ?? '';
-    if (turn === 'build') {
+    if (versions.turn !== 'make') return;
+    // The person may look at one already: the others are made from the code without it.
+    const under = versions.live ? this.ledger.version(edit.id, versions.live)?.wrote : undefined;
+    for (const { says, changes } of all.slice(versions.list.length, versions.count)) {
       const number = versions.list.length + 1;
-      if (result.status === 'applied') {
-        const kept = this.ledger.usable(edit.id, number);
-        const says = said.replace(/\s+/g, ' ').trim().slice(0, MAX_SAYS) || `Version ${number}`;
-        versions.list.push({ says, ...('why' in kept ? { notKept: kept.why } : { kept: true }) });
-        this.ledger.built(edit.id, number);
-        versions.waiting = number;
-        this.awaitPicture(edit);
-        return undefined;
-      }
-      versions.stopped ??= `Version ${number} could not be built. ${said}`.trim();
-      // An agent the hub watched, and that replaced nothing, left the code as it was.
-      if (!this.trial.takeOutBuilt(edit, number) && seen && !this.ledger.madeFor(edit.id)) versions.dirty = undefined;
-      this.ledger.setVersion(edit.id, number, null);
-    } else if (result.status === 'failed') {
-      edit.status = 'failed';
-      edit.result = `${versions.live ? `Version ${versions.live} is still in the code: the agent could not put it back.` : 'The code may still hold one of the versions: it could not be put back.'} ${said}`.trim();
-      if (!versions.live) versions.stopped ??= 'No more were made after a version could not be put back.';
-      return undefined;
-    } else {
-      Object.assign(versions, OUT_OF_CODE);
-      this.ledger.versionOut(edit.id);
+      const wrote = this.ledger.direct ? filesOf(this.edits.root, changes, under) : incomplete('writes-nothing');
+      this.ledger.setVersion(edit.id, number, { wrote, changes });
+      versions.list.push({ says: says || `Version ${number}`, ...(wrote.incomplete ? { notKept: wrote.incomplete } : {}) });
+      edit.updatedAt = Date.now();
+      this.edits.log('say', `Version ${number}: ${says}${wrote.incomplete ? ' (does not fit the code)' : ''}`);
     }
-    goOn(edit);
-    return edit.status === 'sent' ? 'next' : edit.status === 'landed' ? 'ready' : undefined;
-  }
-
-  /** The person stops a round. An agent in the middle of a turn is not cut off: it reports, and what it built is put back. */
-  stop(edit: InRound, atWork = false): void {
-    const { versions } = edit;
-    versions.stopped ??= 'Stopped by you.';
-    if (atWork) return;
-    edit.updatedAt = Date.now();
-    // The page is about to take the picture of what the code holds. It is put back after that.
-    if (edit.status === 'working' && versions.waiting) return;
-    if (versions.dirty && !versions.waiting && !versions.live) {
-      const number = versions.list.length + 1;
-      this.trial.takeOutBuilt(edit, number);
-      this.ledger.setVersion(edit.id, number, null);
-    }
-    if (versions.list.length || versions.dirty) {
-      this.notes.settled(edit.id);
-      goOn(edit);
-      return;
-    }
-    // Nothing was made: like any edit taken back, the note waits on the page again, or stands as it was answered.
-    Object.assign(versions, { stopped: undefined, turn: undefined });
-    this.notes.backOff(edit);
-  }
-
-  /** The page looked at the version the code holds: it took its picture, saw no difference, or did not find the element. */
-  see(id: string, number: number, seen: { look?: Look; same?: boolean }): boolean {
-    const edit = this.edits.get(id);
-    if (!edit || !inRound(edit) || edit.status !== 'working' || edit.versions.waiting !== number) return false;
-    if (seen.look && !this.notes.looks.write(id, number, seen.look)) return false;
-    this.pictured(edit, number, seen.look ? 'shown' : seen.same ? 'same' : 'unseen');
-    return true;
-  }
-
-  private pictured(edit: InRound, number: number, seen: NonNullable<Version['seen']>): void {
-    const { versions } = edit;
-    this.endWait(edit.id);
-    Object.assign(versions.list[number - 1], { seen, at: Date.now() });
-    // Without a page there will be no picture of the next one either.
-    if (seen === 'unseen') versions.stopped ??= `No page took a picture of version ${number}, so no more were made. Keep the page open while versions are made.`;
-    this.trial.takeOutBuilt(edit, number);
-    goOn(edit);
     this.edits.changed();
   }
 
-  /** Waits for the page to look at the version the code holds, and goes on without it when none does. */
-  private awaitPicture(edit: InRound): void {
-    this.endWait(edit.id);
-    const number = edit.versions.waiting;
-    if (!number || edit.status !== 'working') return;
-    const wait = setTimeout(() => this.pictured(edit, number, 'unseen'), this.pages ? PICTURE_MS : this.noPageMs);
-    this.waits.set(edit.id, wait.unref());
+  /** What an agent did with its turn: it said the versions, or put one back. Returns how many there are to compare. */
+  report(edit: InRound, result: EditResult): number {
+    const { versions } = edit;
+    this.notes.settled(edit.id);
+    if (versions.turn === 'back') {
+      if (result.status === 'failed') {
+        Object.assign(versions, { turn: undefined });
+        Object.assign(edit, { status: 'failed', updatedAt: Date.now(), result: `Version ${versions.live} is still in the code: the agent could not put it back. ${result.note ?? ''}`.trim() });
+        return 0;
+      }
+      Object.assign(versions, OUT_OF_CODE);
+      this.ledger.versionOut(edit.id);
+    } else {
+      this.said(edit, result.versions ?? []);
+      if (result.status === 'failed' || !versions.list.length) versions.stopped ??= `The agent made no versions. ${result.note ?? ''}`.trim();
+    }
+    settle(edit);
+    return offered(edit).length;
   }
 
-  private endWait(id: string): void {
-    clearTimeout(this.waits.get(id));
-    this.waits.delete(id);
-  }
-
-  /** How the page saw the version of a note that waits for its picture, once it has looked; null when none waits. */
-  seen(id: string): Promise<Version['seen'] | null> {
-    const number = this.edits.get(id)?.versions?.waiting;
-    if (!number) return Promise.resolve(null);
-    return new Promise((done) => {
-      const look = (): void => {
-        const versions = this.edits.get(id)?.versions;
-        if (versions?.waiting === number) return;
-        this.edits.off('change', look);
-        done(versions?.list[number - 1]?.seen ?? 'unseen');
-      };
-      this.edits.on('change', look);
-    });
+  /** The person stops a round. An agent in the middle of its turn is not cut off here: the run is, and then this is called again. */
+  stop(edit: InRound, atWork = false): void {
+    const { versions } = edit;
+    if (atWork) return;
+    const { turn } = versions;
+    this.notes.settled(edit.id);
+    if (turn === 'back' || (versions.live && edit.status === 'failed')) {
+      Object.assign(versions, { turn: undefined });
+      Object.assign(edit, { status: 'failed', updatedAt: Date.now(), result: `Version ${versions.live} is still in the code.` });
+    } else if (versions.list.length) {
+      // What was said before the stop is there to compare.
+      settle(edit);
+    } else {
+      // Nothing was made: like any edit taken back, the note waits on the page again.
+      Object.assign(versions, { turn: undefined, stopped: undefined });
+      this.notes.backOff(edit);
+    }
   }
 
   /** A page opened or closed its stream. `tab` survives a reload. */
   pageLinked(open: boolean, tab: string, page: string): void {
-    const had = this.pages;
-    this.pages += open ? 1 : -1;
     if (tab) this.trial.pageLinked(open, tab, page);
-    if (!had === !this.pages) return;
-    for (const edit of this.edits.all()) if (inRound(edit)) this.awaitPicture(edit);
   }
 
   /**
-   * The person chose a version. The hub leaves it in the code, or puts it in from its record; when it is not certain
-   * it can, an agent builds it again. From then on the note is like any other.
+   * The person chose a version. The hub leaves it in the code, or puts it in. From then on the note is like any
+   * other: answered, to resolve or reject. When the hub cannot put it in, the note says why and nothing changes.
    */
   use(id: string, number: number): Edit | null {
     const edit = this.edits.get(id);
     if (!edit || !inRound(edit) || withAgent(edit)) return null;
     const { versions } = edit;
     const version = versions.list[number - 1];
-    const tried = versions.live === number;
     // One the hub could not take out may be used as well, as the code holds it now.
-    const stuck = tried && edit.status === 'failed';
-    if ((edit.status !== 'landed' && !stuck) || version?.seen !== 'shown') return null;
-    if (versions.live && !tried && !this.trial.takeOutLive(edit)) return edit;
-    if (!versions.live && versions.dirty) return null;
+    const stuck = versions.live === number && edit.status === 'failed';
+    if ((edit.status !== 'landed' && !stuck) || !version || version.notKept) return null;
+    const tried = versions.live === number;
+    if (!tried) this.trial.show(id, number, '', '');
+    if (versions.live !== number) return edit;
 
-    const kept = tried ? this.ledger.usable(id, number) : this.trial.ready(id, number);
-    const put: Restored = tried
-      ? { ok: true, files: 'why' in kept ? [] : kept.wrote.files.map((one) => one.file) }
-      : this.ledger.write('why' in kept ? { ok: false, why: kept.why } : planAgain(kept.wrote), edit, `put version ${number} of a note in, which the person chose to use`);
+    const kept = this.ledger.version(id, number);
+    const files = kept?.wrote.files.map((one) => one.file) ?? [];
     this.trial.endWatch(id);
     this.notes.turnOver(edit);
     Object.assign(edit, { note: `Use version ${number}: ${version.says}`, undo: undefined });
-    if (put.ok) {
-      const files = put.files.length ? `: ${listOf(put.files)}` : '';
-      Object.assign(versions, { ...OUT_OF_CODE, chosen: number, turn: undefined });
-      this.notes.done(
-        edit,
-        stuck
-          ? `Last Word left the code as it is now, with version ${number} in it.`
-          : tried
-            ? `Last Word left version ${number} in the code, as it was tried${files}.`
-            : `Last Word put version ${number} in the code${files}.`,
-      );
-      this.ledger.endVersions(id, 'why' in kept ? undefined : kept);
-      this.edits.save();
-      this.edits.log('done', tried ? `Kept version ${number} in the code.` : `Put version ${number} in the code${files}.`);
-    } else {
-      Object.assign(versions, { chosen: number, turn: 'use', live: undefined, liveIn: undefined, refused: undefined });
-      this.edits.handOver(edit, put.why);
-    }
+    Object.assign(versions, { ...OUT_OF_CODE, chosen: number, turn: undefined });
+    const where = files.length ? `: ${listOf(files)}` : '';
+    this.notes.done(edit, stuck ? `Last Word left the code as it is now, with version ${number} in it.` : `Version ${number} is in the code${where}.`);
+    this.ledger.endVersions(id, kept ?? undefined);
+    this.ledger.tellAgents(edit, files, `put version ${number} of a note in, which the person chose to use`);
+    this.edits.save();
+    this.edits.log('done', `Kept version ${number} in the code${where}.`);
     this.edits.changed();
     return edit;
   }
@@ -252,7 +165,6 @@ export class Rounds {
   }
 
   close(): void {
-    for (const id of [...this.waits.keys()]) this.endWait(id);
     this.trial.close();
   }
 }

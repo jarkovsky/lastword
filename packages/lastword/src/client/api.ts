@@ -56,19 +56,14 @@ export class HubClient {
     );
   }
 
-  /** What the page saw of the version of a note that the code holds: its picture, that it looked as before, or neither. */
-  seeVersion(id: string, version: number, seen: { look?: Look; same?: boolean }): Promise<unknown> {
-    return this.call('PUT', `${editPath(id)}/versions/${version}`, seen);
-  }
-
-  /** Keeps the version the person chose: left in the code, put in, or built for good by the agent. */
+  /** Keeps the version the person chose: it is left in the code, or put in. */
   useVersion(id: string, version: number): Promise<Edit> {
     return this.call('POST', '/api/versions/use', { id, version });
   }
 
-  /** Puts a version of a note in the code for the page in `tab` to try; 0 takes it out. */
-  tryVersion(id: string, version: number, tab: string, page: string): Promise<Edit> {
-    return this.call('POST', '/api/versions/try', { id, version, tab, page });
+  /** Puts a version of a note in the code, in place of the one that is there, for the page in `tab` to show; 0 takes it out. */
+  showVersion(id: string, version: number, tab: string, page: string): Promise<Edit> {
+    return this.call('POST', '/api/versions/show', { id, version, tab, page });
   }
 
   /** Keeps the original: a version in the code comes out, and the versions go with the note. */

@@ -21,8 +21,8 @@ export const inCode = (edit: Edit): boolean => edit.status === 'working' || edit
 /** A note pinned to an element: a conversation the person can answer back, and whose changes they can turn down. */
 export const pinned = (edit: Edit | undefined): edit is Edit & { kind: 'note' } => edit?.kind === 'note' && !aboutPage(edit);
 
-/** Whether the code may hold one of a note's versions. The note stays as it is meanwhile, and no other work goes out. */
-export const holdsVersion = (edit: Edit | undefined): boolean => !!edit?.versions?.dirty;
+/** Whether the code holds one of a note's versions. The note stays as it is meanwhile, and no other work goes out. */
+export const holdsVersion = (edit: Edit | undefined): boolean => !!edit?.versions?.live && !edit.versions.chosen;
 
 /** An edit that is in a round of versions. */
 export type InRound = Edit & { versions: Versions };
@@ -157,9 +157,8 @@ export class Edits extends EventEmitter<{ change: []; drop: [Edit] }> {
       edit.notWritten = savedRefusal(edit.notWritten);
       if (edit.versions) edit.versions.refused = savedRefusal(edit.versions.refused);
       for (const version of edit.versions?.list ?? []) version.notKept = savedRefusal(version.notKept);
-      // The agent that had it is gone with the last hub. A version that waits for its picture is still in the code,
-      // and an open page still takes it.
-      if (edit.status === 'working' && !edit.versions?.waiting) {
+      // The agent that had it is gone with the last hub.
+      if (edit.status === 'working') {
         edit.status = 'sent';
         this.cutOff.push(edit);
       }

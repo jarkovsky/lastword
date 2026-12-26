@@ -10,9 +10,9 @@
 //                   where "changes" is what it replaces in the code for a note, "writes" the files it writes whole, and
 //                   "sneaks" what changes in the code while it works without a tool call that says so, as when the
 //                   person saves a file in their editor meanwhile.
-//                   For a note that asks for versions: "versions": [{ "says", "changes" }], one for each version it
-//                   builds, and "breakAt" or "hangAt": the version it makes its changes for and then fails or hangs on.
-//                   "failBack": true fails to put a version back.
+//                   For a note that asks for versions: "versions": [{ "says", "changes" }], which it says in its answer,
+//                   one after another as a model writes them, and changes no file for. "hangAt" is the version it hangs
+//                   before saying, and "failed" why it says none. "failBack": true fails to put a version back.
 //                   "options": [...] are the versions of a text it answers with, in place of its own.
 //                   "hangAfter": true makes the changes for a note and then hangs, as an agent that is stopped half way.
 //                   "stubborn": true does not end when it is asked to while it hangs, but after 15 seconds.
@@ -71,6 +71,31 @@ if (plan.mode === 'hang') {
   await pause(plan.stubborn ? 15_000 : 600_000);
 }
 
+const asked = data.edits.length === 1 && !data.edits[0].versions?.putBack ? data.edits[0].versions?.count : undefined;
+if (asked) {
+  // The versions of a note, said in the answer piece by piece. No file is changed.
+  const versions = plan.failed ? [] : (plan.versions ?? []).slice(0, asked);
+  const writes = (partial_json) => say({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json } } });
+  say({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'answer', name: 'StructuredOutput', input: {} } } });
+  writes('{"versions":[');
+  for (const [index, version] of versions.entries()) {
+    if (plan.hangAt === index + 1) {
+      process.on('SIGTERM', () => process.exit(143));
+      await pause(600_000);
+    }
+    await pause(delay);
+    const piece = (index ? ',' : '') + JSON.stringify(version);
+    writes(piece.slice(0, piece.length >> 1));
+    writes(piece.slice(piece.length >> 1));
+  }
+  writes(`]${plan.failed ? `,"failed":${JSON.stringify(plan.failed)}` : ''}}`);
+  const answer = { versions, ...(plan.failed ? { failed: plan.failed } : {}) };
+  say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'answer', name: 'StructuredOutput', input: answer }] } });
+  await pause(delay);
+  say({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, structured_output: answer });
+  process.exit(0);
+}
+
 const results = [];
 let step = 0;
 const replace = async (file, from, to) => {
@@ -104,22 +129,6 @@ for (const edit of data.edits) {
       results.push({ id: edit.id, status: 'failed', note: `A picture of the clip is not there: ${missing.file}` });
       continue;
     }
-  }
-  const build = edit.versions?.build ?? edit.versions?.use;
-  if (build) {
-    // One version of a note: its changes, and a line that says what it is.
-    const version = plan.versions?.[build - 1] ?? { says: `Version ${build}`, changes: [] };
-    for (const change of version.changes ?? []) await replace(fileOf(change.file), change.from, change.to);
-    if (edit.versions.build && plan.hangAt === build) {
-      process.on('SIGTERM', () => process.exit(143));
-      await pause(600_000);
-    }
-    if (edit.versions.build && plan.breakAt === build) {
-      results.push({ id: edit.id, status: 'failed', note: 'It did not hold together.' });
-      continue;
-    }
-    results.push({ id: edit.id, status: 'applied', note: edit.versions.use ? `Built version ${build} for good.` : version.says });
-    continue;
   }
   if (edit.versions?.putBack && plan.failBack) {
     say({ type: 'assistant', message: { content: [{ type: 'text', text: 'The file was changed since.' }] } });

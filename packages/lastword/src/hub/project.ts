@@ -6,6 +6,7 @@ import { Ledger } from './ledger.js';
 import { Notes } from './notes.js';
 import { Rounds } from './rounds.js';
 import { Texts } from './texts.js';
+import { DevServers } from './told.js';
 import { Trial } from './trial.js';
 import { Work } from './work.js';
 
@@ -17,7 +18,8 @@ export function openProject(root: string, direct: boolean) {
   const agents = new Agents();
   const index = new ProjectIndex(root);
   const edits = new Edits(root);
-  const ledger = new Ledger(edits, index, direct);
+  const devServers = new DevServers();
+  const ledger = new Ledger(edits, index, direct, devServers);
   const texts = new Texts(edits, index, ledger);
   const notes = new Notes(edits, ledger);
   const trial = new Trial(edits, ledger);
@@ -34,5 +36,5 @@ export function openProject(root: string, direct: boolean) {
     writes: direct,
     activity: edits.activity,
   });
-  return { root, agents, index, edits, ledger, texts, notes, trial, rounds, work, state };
+  return { root, agents, index, edits, ledger, texts, notes, trial, rounds, work, devServers, state };
 }

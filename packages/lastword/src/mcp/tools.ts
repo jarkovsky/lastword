@@ -33,6 +33,29 @@ export const TOOLS = [
               id: { type: 'string', description: 'The id of the edit.' },
               status: { type: 'string', enum: ['applied', 'failed'] },
               note: { type: 'string', description: 'Why it failed, or one sentence the person should know.' },
+              versions: {
+                type: 'array',
+                description: 'Only for a note that asks for versions: the versions, said as changes. No file is changed for them.',
+                items: {
+                  type: 'object',
+                  properties: {
+                    says: { type: 'string', description: 'At most eight words that tell what this version is.' },
+                    changes: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          file: { type: 'string' },
+                          from: { type: 'string', description: 'Text that stands in the file exactly once. Empty for a new file.' },
+                          to: { type: 'string' },
+                        },
+                        required: ['file', 'from', 'to'],
+                      },
+                    },
+                  },
+                  required: ['says', 'changes'],
+                },
+              },
             },
             required: ['id', 'status'],
           },

@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { CLIPS_DIR, type Edit, type EditResult, type Look, type ResolveQuery, type VariationRequest } from '../shared/protocol.js';
+import { CLIPS_DIR, type Edit, type EditResult, type Look, type ResolveQuery, type SaidVersion, type VariationRequest } from '../shared/protocol.js';
 import { OWN_AGENT } from './agents.js';
 import { FILM, MAX_CLIP_BYTES, readClip } from './clips.js';
 import { statOf } from './files.js';
@@ -9,6 +9,7 @@ import { Keys } from './keys.js';
 import { openInEditor } from './open.js';
 import type { Parts } from './project.js';
 import type { Runner } from './runner.js';
+import { saidVersion } from './said.js';
 import { Scripts } from './scripts.js';
 import type { HubOptions } from './server.js';
 
@@ -55,7 +56,7 @@ const said = (value: unknown, most = Infinity): string => (typeof value === 'str
 
 /** All that the hub answers, by method and path. */
 export function routesOf(parts: Parts, runner: Runner | null, options: HubOptions): Record<string, Route | Route['answer']> {
-  const { root, agents, index, edits, texts, notes, trial, rounds, work, state } = parts;
+  const { root, agents, index, edits, texts, notes, trial, rounds, work, devServers, state } = parts;
   const tickets = new Keys<true>(TICKET_MS, TICKETS_KEPT);
   const films = new Keys<{ dir: string; name: string }>(FILM_ADDRESS_MS);
   const scripts = new Scripts();
@@ -85,11 +86,6 @@ export function routesOf(parts: Parts, runner: Runner | null, options: HubOption
     // No picture is an answer, not a failure: a browser writes every failed request into the app's console.
     'GET /api/edits/:id/look': ({ params }) => ({ look: notes.look(params[0]) }),
     'PUT /api/edits/:id/look': ({ params, body }) => (notes.saveLook(params[0], body as Look) ? { ok: true } : refuse(400, 'A picture belongs to a note that exists.')),
-    'GET /api/edits/:id/versions/:number': ({ params }) => ({ look: notes.look(params[0], versionIn(params[1])) }),
-    'PUT /api/edits/:id/versions/:number': ({ params, body }) =>
-      rounds.see(params[0], versionIn(params[1]), { look: body.look as Look | undefined, same: body.same === true })
-        ? { ok: true }
-        : refuse(409, 'That version is not waiting for its picture.'),
     'PUT /api/edits/:id/clip': {
       limit: MAX_CLIP_BODY,
       answer: ({ params, body }) => {
@@ -134,8 +130,8 @@ export function routesOf(parts: Parts, runner: Runner | null, options: HubOption
     },
     'POST /api/reject': ({ body }) => notes.reject(said(body.id)) ?? refuse(409, 'Only what an agent made of a note can be turned down.'),
     'POST /api/versions/use': ({ body }) => rounds.use(said(body.id), Number(body.version)) ?? refuse(409, 'Only a version that is ready to compare can be used.'),
-    'POST /api/versions/try': ({ body }) =>
-      trial.try(said(body.id), Number(body.version) || 0, said(body.tab, MAX_TAB), said(body.page, MAX_PAGE)) ?? refuse(409, 'Only a version that is ready to compare can be tried.'),
+    'POST /api/versions/show': ({ body }) =>
+      trial.show(said(body.id), Number(body.version) || 0, said(body.tab, MAX_TAB), said(body.page, MAX_PAGE)) ?? refuse(409, 'Only a version that is there to compare can be shown.'),
     'POST /api/versions/keep': ({ body }) => ({ gone: rounds.keepOriginal(said(body.id)) }),
     'POST /api/variations': ({ body }) => (body.id && body.text ? work.saveVariation(body as VariationRequest) : refuse(400, 'A variation request needs an id and a text.')),
     'DELETE /api/variations/:id': ({ params }) => ok(work.removeVariation(params[0])),
@@ -147,6 +143,9 @@ export function routesOf(parts: Parts, runner: Runner | null, options: HubOption
       return { ok: true, agent: agents.presence() };
     },
 
+    // ---- The dev server ----
+    'GET /dev/changes': ({ request, response }) => held(devServers.open(request, response)),
+
     // ---- The agent's bridge ----
     'GET /agent/events': (asked) => held(tellAgent(parts, asked)),
     'GET /agent/work': ({ agent }) => {
@@ -157,12 +156,9 @@ export function routesOf(parts: Parts, runner: Runner | null, options: HubOption
       agents.setWaiting(agent, !!body.waiting);
       return { ok: true, work: work.has(body.waiting ? agent : undefined) };
     },
-    'POST /agent/results': async ({ agent, body }) => {
+    'POST /agent/results': ({ agent, body }) => {
       agents.seen(agent);
-      const results = work.report((body.results ?? []) as EditResult[]);
-      // A version that was built is answered for once the page has taken its picture: the note's next step then waits.
-      for (const result of results) result.version = (await rounds.seen(result.id)) ?? result.version;
-      return { results };
+      return { results: work.report(readResults(body.results)) };
     },
     'POST /agent/variations': ({ agent, body }) => {
       agents.seen(agent);
@@ -173,7 +169,16 @@ export function routesOf(parts: Parts, runner: Runner | null, options: HubOption
 }
 
 const ok = (_: unknown): { ok: true } => ({ ok: true });
-const versionIn = (param: string): number => (/^[1-9]$/.test(param) ? Number(param) : refuse(404, 'Not found.'));
+
+/** What an agent reports, with the versions of a note read as such: one that does not read as a version ends the list. */
+function readResults(given: unknown): EditResult[] {
+  return (Array.isArray(given) ? (given as EditResult[]) : []).map((result) => {
+    if (!Array.isArray(result?.versions)) return result;
+    const read = result.versions.map(saidVersion);
+    const whole = read.indexOf(null);
+    return { ...result, versions: (whole === -1 ? read : read.slice(0, whole)) as SaidVersion[] };
+  });
+}
 
 /** Gives each page that opens a stream the whole state, now and once for all that changes in one turn of the loop. */
 function pagesOf({ edits, rounds, state }: Parts): (asked: Asked) => void {

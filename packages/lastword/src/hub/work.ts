@@ -191,7 +191,7 @@ export class Work {
       edit.updatedAt = Date.now();
       this.taken.set(edit.id, agent);
       if (inRound(edit)) this.rounds.begin(edit);
-      if (agent !== OWN_AGENT) this.ledger.unseen(edit.id);
+      else if (agent !== OWN_AGENT) this.ledger.unseen(edit.id);
     }
     if (fresh.length) this.edits.changed();
     return edits;
@@ -210,15 +210,15 @@ export class Work {
   }
 
   /**
-   * The edits that can go out now. A turn of a note's versions goes alone, and nothing else goes while a version may be
+   * The edits that can go out now. A turn of a note's versions goes alone, and nothing else goes while a version is
    * in the code: what another change did there could not be told apart from it.
    */
   private offered(agent?: string): Edit[] {
     const all = this.edits.all();
     const open = (edit: Edit): boolean => edit.status === 'sent' || this.leftBy(agent, edit);
-    const holding = all.find((edit) => holdsVersion(edit) && withAgent(edit));
-    if (holding) return open(holding) ? [holding] : [];
-    if (all.some((edit) => edit.versions?.live && edit.status === 'landed')) return [];
+    const holding = all.find((edit) => holdsVersion(edit));
+    // The one whose version the hub could not take out is put back by an agent, before anything else.
+    if (holding) return withAgent(holding) && open(holding) ? [holding] : [];
     const ready = all.filter(open);
     if (ready[0] && inRound(ready[0])) return [ready[0]];
     return ready.filter((edit) => !inRound(edit));
@@ -306,19 +306,19 @@ export class Work {
     const reported = results.map((result): Reported => {
       const edit = this.edits.get(result.id);
       if (!edit) return { id: result.id, status: 'unknown' };
-      const version = this.reportOne(edit, result, seen);
-      return { id: edit.id, status: edit.status, ...(version ? { version } : {}) };
+      const versions = this.reportOne(edit, result, seen);
+      return { id: edit.id, status: edit.status, ...(versions === undefined ? {} : { versions }) };
     });
     this.edits.changed();
     return reported;
   }
 
-  private reportOne(edit: Edit, result: EditResult, seen: boolean): Reported['version'] {
+  private reportOne(edit: Edit, result: EditResult, seen: boolean): number | undefined {
     const held = this.taken.delete(edit.id);
     const failed = result.status === 'failed';
     // One the person took back meanwhile, or that is finished, stays as it is.
     if (!['working', 'sent', 'landed'].includes(edit.status)) return undefined;
-    if (inRound(edit)) return held && edit.status === 'working' && edit.versions.turn ? this.rounds.report(edit, result, seen) : undefined;
+    if (inRound(edit)) return held && edit.status === 'working' && edit.versions.turn ? this.rounds.report(edit, result) : undefined;
     if (edit.kind === 'note' && edit.status === 'landed') return undefined;
     if (messageOnPage(edit)) {
       // It lives on in the activity, not in the list of changes.
@@ -329,7 +329,6 @@ export class Work {
       return undefined;
     }
     Object.assign(edit, { result: result.note, updatedAt: Date.now() } satisfies Partial<Edit>);
-    if (edit.versions) edit.versions.turn = undefined;
     this.notes.settled(edit.id);
     if (edit.kind === 'note') {
       if (edit.undo && !failed) this.notes.atBefore(edit);

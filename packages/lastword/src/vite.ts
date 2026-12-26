@@ -1,5 +1,6 @@
 import type { Plugin } from 'vite';
 import { pathWithin } from './core/paths.js';
+import { followHub } from './follow.js';
 import { stampSource } from './core/stamp.js';
 import { type HubChoices, type HubInfo, ensureHub } from './hub/ensure.js';
 import { loaderSnippet } from './inject.js';
@@ -21,9 +22,12 @@ export default function lastWord(options: HubChoices = {}): Plugin {
       root = config.root;
     },
 
-    configureServer() {
+    configureServer(server) {
       hub = ensureHub(root, options);
-      hub.catch((error: unknown) => console.error(String(error)));
+      hub.then(
+        (info) => followHub(info, root, server),
+        (error: unknown) => console.error(String(error)),
+      );
     },
 
     transform(code, id) {

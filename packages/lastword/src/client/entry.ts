@@ -5,7 +5,7 @@ import { type Piece, wordDiff } from './diff.js';
 import { normalize, randomId } from './dom.js';
 import type { Editor } from './editor.js';
 import type { Before } from './looks.js';
-import { answered, comparing, inHand, pictured, shorten, statusLine } from './status.js';
+import { answered, comparing, inHand, shorten, statusLine } from './status.js';
 import { versionsPart } from './versions.js';
 
 /**
@@ -105,13 +105,8 @@ export class Entry {
   }
 
   private versions(round: Edit & { versions: Versions }): HTMLElement {
-    const { flip, peek, session, versionsCard } = this.editor;
-    // Made ready now, so that flipping to one shows it at once.
-    for (const number of pictured(round)) {
-      const look = session.looks.ofVersion(round, number);
-      if (look) peek.ready(look);
-    }
-    return versionsPart(round, flip.seen(round.id), {
+    const { flip, versionsCard } = this.editor;
+    return versionsPart(round, flip.of(round.id), {
       show: (number, held) => {
         versionsCard.show(round.id, number);
         if (held) versionsCard.makeWay('mouse');
@@ -145,18 +140,16 @@ export class Entry {
       const line = `Last Word left it in: ${plainBack(refused)}. Put the code back has the agent take it out; Use this one keeps the code as it is now.`;
       remarks.push(h('span', { class: 'why' }, line));
     }
-    if (round.status !== 'landed') return;
-    const missing = list.flatMap(({ seen }, index) =>
-      seen === 'same' ? [`Version ${index + 1} looked as before, so it is not offered.`] : seen === 'unseen' ? [`Version ${index + 1} has no picture.`] : [],
-    );
+    if (round.status !== 'landed' && round.status !== 'working') return;
+    const missing = list.flatMap(({ notKept }, index) => (notKept ? [`Version ${index + 1} is not offered: ${plainBack(notKept)}.`] : []));
     if (stopped || missing.length) remarks.push(h('span', null, [stopped, ...missing].filter(Boolean).join(' ')));
-    const why = onlyLookedAt(round) ?? tryWhy(round);
+    const why = tryWhy(round);
     if (why) remarks.push(h('span', { class: 'why' }, why));
     if (!live) return;
     const says =
       liveIn && liveIn !== this.editor.tab
-        ? `Version ${live} is in your code now: another tab tries it. Try it here puts the one you look at in instead.`
-        : `Version ${live} is in your code now: use the page to try it. Closing this card leaves it in; flipping to another, keeping the original, hiding the editor or leaving the page takes it out.`;
+        ? `Version ${live} is in your code now: another tab put it there. Flipping here puts the one you choose in instead.`
+        : `Closing this card leaves version ${live} in your code. Keeping the original, hiding the editor or leaving the page takes it out.`;
     remarks.push(h('span', { class: 'live' }, says));
   }
 
@@ -267,11 +260,3 @@ function marked(pieces: Piece[], as: 'del' | 'ins'): Child[] {
 /** Whether a clip the person recorded for a note, now or before, caught something moving: the note is about movement. */
 const aboutMovement = (edit: Edit): boolean => [edit.clip, ...(edit.thread ?? []).map((turn) => turn.clip)].some((clip) => !!clip?.motion?.movements.length);
 
-/** Why none of a note's versions can be tried, when that is so: the dev server keeps none of them whole. */
-function onlyLookedAt({ versions }: Edit & { versions: Versions }): string | null {
-  const shown = versions.list.filter((version) => version.seen === 'shown');
-  if (!shown.length || shown.some((version) => version.kept)) return null;
-  const why = shown.find((version) => version.notKept)?.notKept ?? { code: 'unknown' };
-  if (why.code === 'own-agent') return 'These can be looked at, not tried: your own agent built them, and Last Word keeps only what its own Claude Code writes.';
-  return `These can be looked at, not tried: ${plainBack(why)}.`;
-}

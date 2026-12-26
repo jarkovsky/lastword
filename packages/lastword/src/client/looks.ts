@@ -53,7 +53,7 @@ export class Looks {
   take(edit: Edit): void {
     if (edit.kind !== 'note' || edit.page !== this.session.page || aboutPage(edit)) return;
     // A note that was answered has its picture, and one whose version may be in the code does not look as it did.
-    if (edit.thread?.length || edit.versions?.dirty) return;
+    if (edit.thread?.length || edit.versions?.live) return;
     // Found by what it reads now, not by where an earlier picture had it.
     this.kept.delete(keyOf(edit.id));
     const block = this.session.finder.blockOf(edit);
@@ -71,13 +71,6 @@ export class Looks {
   of(edit: Edit): Look | null {
     if (edit.kind !== 'note' || edit.status === 'pending' || edit.page !== this.session.page || aboutPage(edit)) return null;
     return this.ask(edit.id);
-  }
-
-  /** The picture of a version of a note. Null until it is there, and when the page did not take one. */
-  ofVersion(edit: Edit, number: number): Look | null {
-    const version = edit.versions?.list[number - 1];
-    if (version?.seen !== 'shown' || edit.page !== this.session.page) return null;
-    return this.ask(edit.id, number, version.at);
   }
 
   private ask(id: string, number = 0, at?: number): Look | null {
@@ -107,11 +100,6 @@ export class Looks {
   /** How a note's element looked before the note, and the element now. */
   original(edit: Edit): Pictured | null {
     return this.over(edit, this.of(edit));
-  }
-
-  /** How a note's element looks in one of its versions, and the element now. */
-  version(edit: Edit, number: number): Pictured | null {
-    return this.over(edit, this.ofVersion(edit, number));
   }
 
   private over(edit: Edit, look: Look | null): Pictured | null {

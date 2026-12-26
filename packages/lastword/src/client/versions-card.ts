@@ -1,5 +1,4 @@
-import type { Edit, Versions } from '../shared/protocol.js';
-import { tryWhy } from '../shared/why.js';
+import { type Edit, type Versions, offered } from '../shared/protocol.js';
 import { type Child, button, glyph, h, titled } from './build.js';
 import { showsOriginal, stepOf } from './choices.js';
 import type { Editor } from './editor.js';
@@ -15,64 +14,39 @@ export class VersionsCard {
     const { api, session } = this.editor;
     const { id, versions } = edit;
     const grow = h('span', { class: 'grow' });
-    if (edit.status === 'sent' || edit.status === 'working') {
-      return [grow, titled(button('Stop', () => void session.edits.ask(api.recall(id), 'Could not stop it.'), '', [glyph('stop')]), 'No more are built. What was pictured is kept, and the code is put back')];
-    }
-    if (edit.status === 'landed') return this.choice(edit);
-    if (!versions.dirty) return [discard, grow, button('Send again', () => void session.retry(id), 'primary')];
-    // The version the hub could not take out may still be kept: it is what the code holds.
     const { live } = versions;
-    return [
-      !!live && titled(button('Use this one', () => this.use(id, live)), `Keep version ${live} in the code as it is now`),
-      grow,
-      button('Put the code back', () => void session.retry(id), 'primary', [glyph('undo')]),
-    ];
+    if (edit.status === 'failed') {
+      if (!live) return [discard, grow, button('Send again', () => void session.retry(id), 'primary')];
+      // The version the dev server could not take out may still be kept: it is what the code holds.
+      return [
+        titled(button('Use this one', () => this.use(id, live)), `Keep version ${live} in the code as it is now`),
+        grow,
+        button('Put the code back', () => void session.retry(id), 'primary', [glyph('undo')]),
+      ];
+    }
+    const stop = titled(button('Stop', () => void session.edits.ask(api.recall(id), 'Could not stop it.'), '', [glyph('stop')]), 'No more are made. Those that are there stay to compare');
+    if (!offered(edit).length) return [grow, stop];
+    return edit.status === 'landed' ? this.choice(edit) : [...this.choice(edit).slice(0, 2), stop];
   }
 
-  /** Once the versions are ready: use the one on show, try it first, or keep the original. */
-  private choice({ id, versions }: Edit & { versions: Versions }): Child[] {
-    const { api, flip, session, trials } = this.editor;
-    const on = flip.of(id);
-    const version = versions.list[on - 1];
-    const use = titled(
-      button('Use this one', () => this.use(id, flip.of(id)), 'primary'),
-      version?.kept ? 'Keep this version in the code, as it is. You can still reject it then' : 'The agent builds this version again, for good. You can still reject it then',
-    );
-    use.disabled = !on;
-    const original = button('Keep the original', () => {
-      flip.clear();
-      void session.edits.ask(api.keepOriginal(id), 'Could not keep the original.');
-    });
-    const start = (): void => {
-      const now = flip.of(id);
-      if (now) void trials.start(id, now);
-    };
-    const canTry = version?.kept && version.seen === 'shown' && versions.live !== on;
-    return [
-      titled(original, 'The code stays as it was before the note. The note is done and goes'),
-      h('span', { class: 'grow' }),
-      canTry && titled(button('Try it', start, '', [glyph('play')]), 'Put this version in the code for now, to use it on the page'),
-      use,
-    ];
+  /** Use the version on show, or keep the original. */
+  private choice({ id }: Edit & { versions: Versions }): Child[] {
+    const { api, flip, session } = this.editor;
+    const use = titled(button('Use this one', () => this.use(id, flip.of(id)), 'primary'), 'This version stays in the code, as it is on the page now. You can still reject it then');
+    use.disabled = !flip.of(id);
+    const original = button('Keep the original', () => void session.edits.ask(api.keepOriginal(id), 'Could not keep the original.'));
+    return [titled(original, 'The code is put back as it was before the note. The note is done and goes'), h('span', { class: 'grow' }), use];
   }
 
   private use(id: string, number: number): void {
-    const { api, flip, session } = this.editor;
-    flip.clear();
-    if (number) void session.edits.ask(api.useVersion(id, number), 'Could not send.');
+    const { api, session } = this.editor;
+    if (number) void session.edits.ask(api.useVersion(id, number), 'Could not keep it.');
   }
 
-  /** Puts a version of a note on show over its element, 0 the original, and marks it on the card. */
+  /** Puts a version of a note on show, 0 the original, and marks it on the card. */
   show(id: string, number: number): void {
-    const { flip, popover, session, trials } = this.editor;
-    const edit = session.edits.get(id);
-    if (edit) {
-      // Looking at another takes the one that is tried out of the code. So goes the line that says why one could not be tried.
-      const leavesTried = trials.tries(edit) && edit.versions?.live !== number;
-      if (leavesTried || (flip.of(id) !== number && tryWhy(edit))) void trials.stop(id);
-      session.looks.askAgain(id, number);
-      flip.show(edit, number);
-    }
+    const { flip, popover } = this.editor;
+    if (flip.of(id) !== number) flip.show(id, number);
     popover.update();
   }
 
@@ -85,7 +59,7 @@ export class VersionsCard {
       if (!event.repeat) this.look(edit.id, event.key);
       return true;
     }
-    // The key is taken all the same: the page would scroll sideways under the picture.
+    // The key is taken all the same: the page would scroll sideways under the card.
     if (event.repeat || peek.held) return true;
     const next = flip.next(edit, by);
     if (next !== undefined) this.show(edit.id, next);
@@ -93,17 +67,17 @@ export class VersionsCard {
     return true;
   }
 
-  /** Shows the original for as long as `by`, the mouse or a key, is held. `released` hears how long that was. */
+  /** Shows the original for as long as `by`, the mouse or a key, is held: the code is put back, and the version put in again. `released` hears how long that was. */
   look(id: string, by: string, released: (ms: number) => void = () => undefined): void {
     const { flip, peek, popover } = this.editor;
-    if (peek.held || flip.seen(id) === 0) return;
+    const from = flip.of(id);
+    if (peek.held || from === 0) return;
     const since = performance.now();
-    flip.look(true);
-    popover.update();
+    this.show(id, 0);
     const back = (): void => {
-      // A card that closed meanwhile has taken what it showed with it.
+      // A card that closed meanwhile leaves the original in.
       if (!popover.card?.ids?.includes(id)) return;
-      flip.look(false);
+      if (flip.of(id) === 0) this.show(id, from);
       released(performance.now() - since);
       popover.update();
     };

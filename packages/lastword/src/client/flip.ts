@@ -1,76 +1,87 @@
-import { type Edit, inRound } from '../shared/protocol.js';
+import { type Edit, inRound, offered } from '../shared/protocol.js';
 import type { Editor } from './editor.js';
-import { pictured } from './status.js';
 
 /**
- * Which version of a note is on show over its element, as its picture. The original is the element itself, or its
- * picture from before the note while the code may hold a version. The element keeps its place under either.
+ * Which version of a note is on show: the one its code holds, so the page itself shows it, to hover, click and
+ * resize. Flipping asks the dev server to put another in its place. Until it has answered, the one asked for counts
+ * as on show, so that the card follows the keys at once.
  */
 export class Flip {
-  private on: { id: string; number: number } | null = null;
-  /** Whether the original is on show for a moment, in place of that version. */
-  private looking = false;
+  /** The version asked for last, while the dev server has not put it in. */
+  private wanted: { id: string; number: number } | null = null;
+  /** What the dev server last answered, until the state it sends says the same or something newer. */
+  private answered: { id: string; number: number; at: number } | null = null;
+  private asking = false;
+  /** The notes whose first version was put on show by itself, or whose person flipped. */
+  private readonly begun = new Set<string>();
+  /** The most room the element has taken on this card, whichever version was on show. */
+  private most: { id: string; width: number; height: number } | null = null;
 
   constructor(private readonly editor: Editor) {}
 
-  /** The version of a note that is on show: 0 when none is, or the original. */
+  /** The version of a note that is on show: 0 is the original. */
   of(id: string): number {
-    return this.on?.id === id ? this.on.number : 0;
+    if (this.wanted?.id === id) return this.wanted.number;
+    const edit = this.editor.session.edits.get(id);
+    if (!edit?.versions || edit.versions.chosen) return 0;
+    if (this.answered?.id === id && edit.updatedAt < this.answered.at) return this.answered.number;
+    return edit.versions.live ?? 0;
   }
 
-  /** What the page shows of a note now: the version on show, or 0 while the original is looked at for a moment. */
-  seen(id: string): number {
-    return this.looking ? 0 : this.of(id);
+  /** Whether the code is on its way to the version on show. */
+  get busy(): boolean {
+    return this.asking;
   }
 
-  show(edit: Edit, number: number): void {
-    this.on = { id: edit.id, number };
-    this.draw(edit);
+  /** Puts a version of a note in the code, in place of the one that is there. 0 takes it out. */
+  show(id: string, number: number): void {
+    this.begun.add(id);
+    this.wanted = { id, number };
+    void this.ask();
   }
 
-  /** Shows the original in place of the version on show, or that version again. */
-  look(original: boolean): void {
-    this.looking = original && !!this.on;
-    this.update();
+  /** Keys pressed while one version is put in are answered with the last of them only. */
+  private async ask(): Promise<void> {
+    if (this.asking) return;
+    this.asking = true;
+    const { api, session, tab } = this.editor;
+    while (this.wanted) {
+      const { id, number } = this.wanted;
+      const answer = await api.showVersion(id, number, tab, session.page).catch(() => null);
+      if (answer) this.answered = { id, number: answer.versions?.live ?? 0, at: answer.updatedAt };
+      if (this.wanted?.id === id && this.wanted.number === number) this.wanted = null;
+    }
+    this.asking = false;
+    session.hooks.changed();
   }
 
   /** The next or the previous version there is to look at, if there is one that way. */
   next(edit: Edit, by: 1 | -1): number | undefined {
-    const numbers = [0, ...pictured(edit)];
+    const numbers = [0, ...offered(edit)];
     return numbers[numbers.indexOf(this.of(edit.id)) + by];
   }
 
-  /** The room of the element and every picture of it, so that a card kept clear of it stays put whichever is on show. */
+  /** The room the element has taken so far, so that a card kept clear of it moves as little as it can while flipping. */
   room(edit: Edit, box: DOMRect): DOMRect {
-    const { session } = this.editor;
-    const looks = [session.looks.of(edit), ...pictured(edit).map((number) => session.looks.ofVersion(edit, number))].filter((look) => !!look);
-    // Each is laid on the element's top left corner, at its own size.
-    return new DOMRect(box.left, box.top, Math.max(box.width, ...looks.map((look) => look.width)), Math.max(box.height, ...looks.map((look) => look.height)));
+    const before = this.most?.id === edit.id ? this.most : { width: 0, height: 0 };
+    this.most = { id: edit.id, width: Math.max(before.width, box.width), height: Math.max(before.height, box.height) };
+    return new DOMRect(box.left, box.top, this.most.width, this.most.height);
   }
 
-  /** Takes what is on show away: the page shows the element as it is. */
+  /** The card closed. The version on show stays in the code. */
   clear(): void {
-    this.looking = false;
-    if (!this.on) return;
-    this.on = null;
-    this.editor.peek.showBefore(null);
+    this.most = null;
   }
 
-  /** Draws what is on show again once the note has changed: a picture that has come, or one that is no more. */
-  update(): void {
-    if (!this.on) return;
-    const { id, number } = this.on;
-    const edit = this.editor.session.edits.get(id);
-    if (!edit || !inRound(edit) || (number && !pictured(edit).includes(number))) return this.clear();
-    this.draw(edit);
-  }
-
-  private draw(edit: Edit): void {
-    const { peek, session } = this.editor;
-    const number = this.seen(edit.id);
-    const live = edit.versions?.live;
-    // The version in the code is the element itself, to try.
-    if (number) return void peek.showBefore(number === live ? null : session.looks.version(edit, number), true);
-    peek.showBefore(edit.status !== 'landed' || live ? session.looks.original(edit) : null, true);
+  /**
+   * The note on the open card changed. While its versions are still being said, the first one that fits is put on
+   * show by itself: the person asked to see them, and need not wait for the rest.
+   */
+  update(edit: Edit | undefined): void {
+    if (!edit || !inRound(edit) || this.begun.has(edit.id)) return;
+    const [first] = offered(edit);
+    if (edit.status !== 'working' || edit.versions.turn !== 'make' || edit.versions.live || !first) return;
+    if (edit.page !== this.editor.session.page) return;
+    this.show(edit.id, first);
   }
 }

@@ -86,7 +86,7 @@ export class Texts {
     if ('why' in place) return { written: false, why: place.why };
     // A file that holds a version of a note stays as the version left it, or the version could not come out again.
     const held = this.edits.all().some(({ id, versions }) => {
-      const number = versions?.live ?? versions?.waiting;
+      const number = versions?.live;
       return number && this.ledger.version(id, number)?.wrote.files.some((one) => one.file === place.source.file);
     });
     return held ? { written: false, why: 'holds-version' } : writeDirect(this.index.root, edit, place);

@@ -16,14 +16,16 @@ const large = (file) => ({ files: [{ file, before: 'a'.repeat(3.5 * MB), after: 
 test('the files of the notes touched longest ago go first when there are too many', () => {
   const root = folder('ledger');
   const { edits, ledger } = openProject(root, true);
-  edits.put(note('trying', { updatedAt: 1, versions: { count: 2, list: [], live: 1, dirty: true } }));
+  edits.put(note('trying', { updatedAt: 1, versions: { count: 2, list: [{ says: 'One' }], live: 1 } }));
   edits.put(note('newer', { updatedAt: 3 }));
   edits.put(note('older', { updatedAt: 2 }));
   edits.put(note('newest', { updatedAt: 4 }));
   edits.put(note('working', { updatedAt: 0, status: 'working' }));
-  for (const id of ['trying', 'newer', 'older', 'newest', 'working']) ledger.ended([id], large(`src/${id}.txt`));
+  // A version in the code is kept whole whatever its age: it is what takes it out again.
+  ledger.setVersion('trying', 1, { wrote: large('src/trying.txt'), changes: [{ file: 'src/trying.txt', from: 'a', to: 'b' }] });
+  for (const id of ['newer', 'older', 'newest', 'working']) ledger.ended([id], large(`src/${id}.txt`));
 
-  const whole = (id) => ledger.of(id).every((run) => !run.incomplete);
+  const whole = (id) => ledger.of(id).every((run) => !run.incomplete) && !ledger.version(id, 1)?.wrote.incomplete;
   assert.deepEqual(['trying', 'newer', 'older', 'newest', 'working'].filter(whole), ['trying', 'newer', 'newest', 'working']);
   // The one that went says so, and is never written from.
   assert.deepEqual(ledger.of('older'), [{ files: [], incomplete: { code: 'let-go' } }]);

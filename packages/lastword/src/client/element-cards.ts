@@ -94,10 +94,7 @@ class ElementCard {
     // The card this one takes the place of goes first, and what it showed with it.
     popover.close();
     const { round } = this;
-    if (round?.versions?.live && trials.tries(round)) {
-      trials.showOn(round.id);
-      flip.show(round, round.versions.live);
-    }
+    if (round?.versions?.live && trials.tries(round)) trials.showOn(round.id);
     popover.open(
       {
         kind: 'items',
@@ -105,7 +102,7 @@ class ElementCard {
         ids: this.ids,
         rect: this.rect,
         update: () => {
-          flip.update();
+          flip.update(this.round);
           this.draw();
         },
         key: (event) => versionsCard.key(this.round, event) || peek.key(event),

@@ -103,7 +103,13 @@ class Bridge {
         const given = Array.isArray(input.results) ? (input.results as Record<string, unknown>[]) : [];
         const results = given
           .filter((result) => typeof result?.id === 'string')
-          .map((result): EditResult => ({ id: String(result.id), status: result.status === 'failed' ? 'failed' : 'applied', note: noteOf(result.note) }));
+          .map((result): EditResult => ({
+            id: String(result.id),
+            status: result.status === 'failed' ? 'failed' : 'applied',
+            note: noteOf(result.note),
+            // The hub reads them: it trusts no bridge.
+            ...(Array.isArray(result.versions) ? { versions: result.versions as EditResult['versions'] } : {}),
+          }));
         return results.length ? this.reportEdits(results) : text('Pass "results": one {id, status} for each edit.', true);
       }
       case 'submit_variations': {

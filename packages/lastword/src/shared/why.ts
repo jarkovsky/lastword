@@ -46,6 +46,8 @@ const BACK = {
   'changed-between': "{file} was changed between the agent's turns",
   'changed-since': '{file} has changed since the agent wrote it',
   'in-the-way': 'something is already at {file}',
+  'does-not-fit': 'what it replaces in {file} does not stand there exactly once',
+  'no-changes': 'it changes nothing in the code',
   'not-allowed': '{file} is not a file Last Word may write',
   'write-failed': '{file} could not be written',
   'not-read-back': '{file} did not read back as written',
@@ -57,7 +59,7 @@ const BACK = {
 
 /** What is said another way of a version to try: it was built from the code as it was, and is checked against that. */
 const TRY: Partial<Record<BackReason, string>> = {
-  'changed-since': '{file} has changed since this version was built',
+  'changed-since': '{file} has changed since this version was made',
   'cut-short': 'an earlier change of the code was cut short, and a file has changed since: Last Word writes nothing until .lastword/writing.json is deleted',
   unknown: 'Last Word was not sure it could put it in exactly',
 };
@@ -94,7 +96,7 @@ function aboutFile({ file = '', left }: Refusal, line: string): string {
 /** Why the version the person pressed "Try it" on was not put in, for the card. One left in the code has its own line. */
 export function tryWhy(edit: Edit): string | null {
   const versions = edit.versions;
-  if (edit.status !== 'landed' || !versions?.refused || versions.dirty) return null;
+  if (!versions?.refused || versions.live) return null;
   return `Last Word did not put it in the code: ${plainTry(versions.refused)}.`;
 }
 

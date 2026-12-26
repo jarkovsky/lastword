@@ -48,6 +48,26 @@ export function planAgain(turn: Wrote): Plan | Refused {
   return { changes: turn.files.map(({ file, before, after }) => ({ file, from: before, to: after })), make: turn.dirs ?? [], clear: [] };
 }
 
+/**
+ * What takes the files from one version of a note to another, in one write: nothing of the original is on the page
+ * in between. Either may be left out, for the code as it was before the note.
+ */
+export function planSwap(out?: Wrote, into?: Wrote): Plan | Refused {
+  const missing = [out, into].find((turn) => turn?.incomplete);
+  if (missing) return { ok: false, why: missing.incomplete! };
+  const states = new Map<string, FileChange>();
+  for (const { file, before, after } of out?.files ?? []) states.set(file, { file, from: after, to: before });
+  for (const { file, before, after } of into?.files ?? []) {
+    const leaving = states.get(file);
+    // Both were made from the same code, or they do not follow one another.
+    if (leaving && leaving.to !== before) return refused('changed-between', file);
+    states.set(file, { file, from: leaving ? leaving.from : before, to: after });
+  }
+  const make = into?.dirs ?? [];
+  const clear = (out?.dirs ?? []).filter((dir) => !make.includes(dir)).sort((a, b) => b.split('/').length - a.split('/').length);
+  return { changes: [...states.values()], make, clear };
+}
+
 /** Where the files of a run stand now: all as before it, all as after it, or neither, with the first file that says so. */
 export function standing(rootGiven: string, turn: Wrote): { at: 'before' | 'after' } | { at: 'neither'; file: string } {
   const root = realPath(rootGiven);

@@ -89,12 +89,9 @@ function describeMade({ list, partial }: MadeLog, seen: Seen): Described {
   };
 }
 
-/** What to do now for a note's versions, and what was built before. */
-function describeVersions({ turn, count, chosen, list }: Versions): Described {
-  if (turn === 'back') return { putBack: true };
-  const built = list.map((version) => cut(version.says, MAX_TURN));
-  if (turn === 'use') return { use: chosen, built };
-  return { count, build: list.length + 1, ...(built.length ? { built } : {}) };
+/** What to do now for a note's versions: say that many, or put back the one the code holds. */
+function describeVersions({ turn, count }: Versions): Described {
+  return turn === 'back' ? { putBack: true } : { count };
 }
 
 /** The pictures of a clip, as files to read, and what moved while it ran. Its film is for the person and is never named. */
