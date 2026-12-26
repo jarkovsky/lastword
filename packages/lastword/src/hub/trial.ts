@@ -115,6 +115,7 @@ export class Trial {
     const edits = this.edits.placed();
     const places = this.placesWithout(edits);
     if (into && !saveLive(root, { into, ...(held ? { out: held.into } : {}), places })) return this.refuse(edit, { code: 'write-failed', file: LIVE_FILE });
+    if (into) this.ledger.lend(into.wrote.files);
     const done = this.ledger.put(planSwap(out as Wrote | undefined, into?.wrote), edit);
     if (!done.ok) {
       if (!into) return this.stuck(held!.into, done.why);

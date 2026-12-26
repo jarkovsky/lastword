@@ -107,7 +107,7 @@ A note can ask for two to four versions (`Edit.versions`). There is no second ro
 - **What was made on something only the version has gets no other place** (`EditTarget.gone`). Another element stands at that line once the version is out. The page marks none, an agent is told that the element is gone, and Last Word writes no such text. It has its places again when the same version goes in (`Trial.lost`).
 - **What Last Word writes itself does not wait for the version.** To reject another note, or to write a retyped text into a file of the version, `Trial.aside` takes the version out, does the work, and puts the version in again if it still fits. For a rejection it does so whatever files the version changed, because the hub reads all that were touched since the note. The dev server hears of it as one write (`DevServers.asOne`). A version that cannot be taken out stays, and what it changed is then no change to go on from: the rejection waits for the agent, and the hub tries again before that. A text is certain only where it stands without the version too: in the same element, or at the very place the page showed (`Trial.textWithout`). The same words somewhere else are other words. Words that are not certain go to the agent, and wait.
 
-Tests: `test/one-version.test.js`. It kills the hub at each change it makes to the disk.
+Tests: `test/one-version.test.js`, which kills the hub at each change it makes to the disk, and `test/one-note.test.js` for versions among the runs of other notes.
 
 The version comes out when the person:
 

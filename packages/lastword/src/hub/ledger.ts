@@ -83,6 +83,8 @@ export class Ledger {
   private readonly sizes = new Map<string, number>();
   /** The record that stands for each run under way, until it says what it did. */
   private readonly begun = new Map<string, Ran>();
+  /** What files held before a version went into them, and when they were last touched by then. */
+  private readonly lent = new Map<string, { text: string; touched: number }>();
   /** What Last Word changed in the code itself, for agents that read the code before. */
   private selfWrites: (SelfWrite & { number: number })[] = [];
   private written = 0;
@@ -334,10 +336,20 @@ export class Ledger {
   /** The files that are not followed and were touched since, whoever did it. What they held before that is not known. */
   private touchedSince(time: number): Moments[] {
     // A disk may keep times in whole seconds.
-    return this.index.touchedSince(time - 1000, USING).flatMap((file) => {
+    const since = time - 1000;
+    return this.index.touchedSince(since, USING).flatMap((file) => {
       const now = this.histories.has(file) || secretLike(file) ? null : textIn(this.root, file);
-      return now ? { file, before: null, now, then: now } : [];
+      const lent = this.lent.get(file);
+      return now && !(lent?.text === now && lent.touched < since) ? { file, before: null, now, then: now } : [];
     });
+  }
+
+  /** A version is about to go into these files. Once it is out again they hold what they do now, and nobody else touched them. */
+  lend(files: FileTurn[]): void {
+    for (const { file, before } of files) {
+      const touched = this.lent.get(file)?.text === before ? undefined : this.index.touchedAt(file);
+      if (before !== null && touched !== undefined) this.lent.set(file, { text: before, touched });
+    }
   }
 
   /**

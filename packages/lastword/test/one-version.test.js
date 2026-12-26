@@ -6,7 +6,7 @@ import { describeEdit } from '../dist/agent/describe.js';
 import { openProject } from '../dist/hub/project.js';
 import { swapOnce, swapped } from '../dist/hub/replace.js';
 import { filesOf } from '../dist/hub/said.js';
-import { folder, killedAt, stampOf, until, writeFiles } from './support.js';
+import { folder, killedAt, pause, stampOf, until, writeFiles } from './support.js';
 
 /**
  * One version is in the code at a time, of all notes, and whatever happens meanwhile the code can go back to what it
@@ -279,8 +279,8 @@ test('a version that git put back, whole or in part, is in the code once it is u
 });
 
 /** What an agent's run wrote for a note, kept as the hub keeps it. */
-function answered({ hub, root, note }, id, tag, file, from, into) {
-  hub.edits.put(pinned(id, tag, stampOf(APP, 'src/App.tsx', `<${tag}`), { status: 'landed' }));
+function answered({ hub, root, note }, id, tag, file, from, into, more = {}) {
+  hub.edits.put(pinned(id, tag, stampOf(APP, 'src/App.tsx', `<${tag}`), { status: 'landed', ...more }));
   const before = readFileSync(join(root, file), 'utf8');
   const after = before.replace(from, into);
   writeFileSync(join(root, file), after);
@@ -534,6 +534,27 @@ test('a version that is only looked at is no use of what a note brought, and one
     if (used) assert.deepEqual([status, notWritten], ['sent', { code: 'built-on', file: 'src/App.tsx' }]);
     else assert.deepEqual([status, direct, it.note('title').versions.live, it.read('src/styles.css')], ['landed', true, 1, CSS]);
   }
+});
+
+test('a file that only a version was in and out of was touched by nobody since a note was made', async () => {
+  const files = { ...FILES, 'src/foot.css': 'footer { margin: 0; }\n', 'src/Side.tsx': 'export const Side = () => <aside className="plan">Small</aside>;\n' };
+  const it = project(files);
+  // Files are taken for touched since when it was in the same second.
+  await pause(1100);
+  answered(it, 'foot', 'footer', 'src/foot.css', 'footer { margin: 0; }', '.plan footer { margin: 1px; }', { createdAt: Date.now() });
+  ask(it, 'title', 'h1', [HEADINGS[0], { says: 'A larger plan', changes: [to('src/Side.tsx', 'Small', 'Large')] }]);
+  for (const number of [2, 1, 2]) it.show('title', number);
+  // The side uses a class that the note styles as well, and did so before.
+  assert.equal(it.hub.notes.reject('foot').direct, true);
+  assert.equal(it.note('title').versions.live, 2);
+  it.show('title', 0);
+  it.asOriginal();
+
+  // Saved by the person, it may be built on the note.
+  answered(it, 'main', 'main', 'src/foot.css', 'footer { margin: 0; }', '.plan footer { margin: 1px; }', { createdAt: Date.now() });
+  it.write('src/Side.tsx', files['src/Side.tsx'].replace('Small', 'Mine'));
+  for (const number of [2, 1]) it.show('title', number);
+  assert.deepEqual(it.hub.notes.reject('main').notWritten, { code: 'built-on', file: 'src/Side.tsx' });
 });
 
 test('a text typed under a version is never written where the same words stand by chance', () => {
