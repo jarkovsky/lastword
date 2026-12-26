@@ -6,7 +6,7 @@ Last Word lets a person edit the copy of their running app in the browser. A pla
 
 - `pnpm build` compiles `packages/lastword` with `tsc` into `dist/`.
 - `pnpm test` compiles, then runs `node --test` on `packages/lastword/test/*.test.js`. The tests import from `dist/`, so a test run always starts with a build.
-- `pnpm test:browser` compiles, then starts each demo on a free port and drives it in a real browser (`packages/lastword/test/browser`). Each test file runs on a copy of its demo, in the git-ignored `.demos`, so a demo that is running can stay so. It needs a Chromium, from `pnpm --filter lastword exec playwright-core install --no-shell chromium` or an installed Chrome, and skips its tests without one.
+- `pnpm test:browser` compiles, then starts each demo on a free port and drives it in a real browser (`packages/lastword/test/browser`). Each test file runs on a copy of its demo, in the git-ignored `.demos`, so a demo that is running can stay so. It needs a Chromium, from `pnpm --filter lastword exec playwright-core install --no-shell chromium` or an installed Chrome, and skips its tests without one, or fails them when `LASTWORD_REQUIRE_BROWSER` is 1.
 - `pnpm dev` in `examples/vite-demo` or `examples/next-demo` starts a demo app with the editor in it.
 
 ## Rules that are easy to break

@@ -13,7 +13,8 @@ import { switchOn } from './input.js';
  * A demo app in a real browser, for a test file. Everything goes through a real mouse and keyboard: an event made by
  * a script skips what a browser does on its own, such as the `mousedown` that never follows a cancelled `pointerdown`.
  *
- * It needs a Chromium: the one Playwright installs, or an installed Chrome. Without either, the tests are skipped.
+ * It needs a Chromium: the one Playwright installs, or an installed Chrome. Without either, the tests are skipped, or
+ * fail when `LASTWORD_REQUIRE_BROWSER` is 1, as on a machine that is there to run them.
  */
 
 const fixtures = fileURLToPath(new URL('../../fixtures/', import.meta.url));
@@ -41,7 +42,8 @@ async function launch() {
   } catch {
     return null;
   }
-  for (const options of [{}, { channel: 'chrome' }]) {
+  // Named, since without a channel Playwright takes its headless shell where there is one, which cannot record a tab.
+  for (const options of [{ channel: 'chromium' }, { channel: 'chrome' }]) {
     try {
       return await chromium.launch({ ...options, args: [CAPTURE] });
     } catch {
@@ -99,7 +101,8 @@ class Demo {
   #start = async (env) => {
     this.#browser = await launch();
     if (!this.#browser) {
-      this.#skip = 'No Chromium to drive: install Chrome, or the Chromium of Playwright';
+      this.#skip = 'No Chromium to drive: install Chrome, or run `pnpm --filter lastword exec playwright-core install --no-shell chromium`';
+      if (process.env.LASTWORD_REQUIRE_BROWSER === '1') throw new Error(this.#skip);
       return;
     }
     this.root = demoCopy(this.#name);
