@@ -222,7 +222,7 @@ export function textChanges(runs: Atom[][] | null, layout: Layout): Change[] | n
     const retyped = new Map<Atom, Map<number, string>>();
     for (let k = 0; k < typed.length; k++) {
       // The browser types a no-break space where a plain one would collapse; the block's text has plain ones.
-      const text = typed[k].replace(/ /g, ' ');
+      const text = typed[k].replace(/\u00a0/g, ' ');
       const stretch = stretches[k];
       if (normalize(text) === normalize(stretch.map((token) => token.shown).join(''))) continue;
       // Words typed where none were, or across two separate texts, or a text emptied out.

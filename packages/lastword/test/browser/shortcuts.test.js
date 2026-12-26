@@ -118,7 +118,7 @@ describe('the keyboard shortcuts', () => {
   });
 
   test('a note being written is kept when the editor is hidden', { mode: 'note' }, async (page) => {
-    await click(page, page.locator('.features h2'));
+    await click(page, page.locator('.features h2'), 0.05);
     await noteField(page).waitFor();
     await page.keyboard.type('Written, then hidden');
     await page.keyboard.press('Alt+L');

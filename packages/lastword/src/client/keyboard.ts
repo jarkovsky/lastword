@@ -137,13 +137,18 @@ export class Keyboard {
 
   /** A key pressed in the editor's own interface. */
   private onOwnKey(event: KeyboardEvent): void {
-    const { agentCard, open, popover, session, stage } = this.editor;
+    const { agentCard, open, outbox, popover, session, stage } = this.editor;
     const target = event.composedPath()[0];
     if (event.key === 'Tab' && !mod(event) && !event.altKey) {
       // Hidden, the editor is its button alone, which the keyboard passes like any other of the page's.
       const to = open ? wrapsTo(stage.root, target, event.shiftKey) : null;
       if (to) event.preventDefault();
       to?.focus({ preventScroll: true });
+      return;
+    }
+    if (event.key === 'Enter' && mod(event) && !takesTyping(target) && outbox.waiting.length) {
+      event.preventDefault();
+      void outbox.send();
       return;
     }
     if (event.key !== 'Escape') {

@@ -48,6 +48,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter lastword exec playwright-core install --with-deps --no-shell chromium
-      # The layout tests measure words, and the runner has neither Inter nor a system font of its usual width.
+      # Some tests measure words. The runner has neither this font nor another one of about its width.
       - run: sudo apt-get install -y fonts-inter
       - run: pnpm test:browser

@@ -228,4 +228,16 @@ describe('what a person began', () => {
     });
     await until(() => ui(page, '.launcher').isVisible(), 'the button to be back', 3000);
   });
+
+  test('the key of the send button sends right after the card of a marker is closed', async (page) => {
+    await retype(page, heading(page), 'What you get');
+    await recorded();
+    await clickMarker(page, heading(page), 'A text change');
+    await ui(page, '.popover .item').waitFor();
+    // The marker has the keyboard then.
+    await page.keyboard.press('Escape');
+    await ui(page, '.popover').waitFor({ state: 'hidden' });
+    await page.keyboard.press('ControlOrMeta+Enter');
+    await until(async () => (await edits())[0].status !== 'pending', 'the change to be sent');
+  });
 });
