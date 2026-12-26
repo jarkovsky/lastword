@@ -6,6 +6,7 @@ import { Changes, type Following, Loaded, type Passed, followHub } from './follo
 import { type HubChoices, type HubInfo, ensureHub } from './hub/ensure.js';
 import { loaderSnippet } from './inject.js';
 import { CODE_EVENT, type PageCode } from './shared/protocol.js';
+import { sheetsPlugin, takeSheetsAlong } from './sheets.js';
 
 export type { HubChoices as LastWordOptions };
 
@@ -22,8 +23,6 @@ const LOOK = 'lastword:look';
  * one last. React then draws the old code, and nothing would put that right before the file changes again.
  */
 const RAN = '\n;globalThis.__lastWordRan?.(import.meta.url);\n';
-/** Where a module that Vite made of a style sheet puts the sheet in the page. The bridge says when. */
-const PUTS_SHEET = /^__vite__updateStyle\(__vite__id, __vite__css\)/m;
 /** How soon after an update React has drawn what changed: its plugin gathers changes for 16 ms. */
 const REACT_DRAWS_MS = 60;
 /** How long Vite gets to hand on a write. After that it did not take it, and the hub is not told that it did. */
@@ -34,7 +33,7 @@ const HANDS_ON_MS = 5000;
  * hub, does not. It keeps on `window` the last write the page has, and whether the code compiles.
  *
  * Vite puts a style sheet in the page as soon as it is loaded, and React draws a new component some frames later. A sheet
- * that comes with components waits for React, so that no frame shows half of a change.
+ * that comes or goes with components waits for React, so that no frame shows half of a change (`sheets.ts`).
  */
 const bridgeAt = (base: string): string => `
 const hot = import.meta.hot;
@@ -70,12 +69,12 @@ const pathOf = ({ acceptedPath }) => new URL(${JSON.stringify(base)} + acceptedP
 // The style sheets that wait for React, while there is something to wait for.
 let sheets = null;
 let late;
-const putSheets = () => {
+const doSheets = () => {
   const waiting = sheets ?? [];
   sheets = null;
-  for (const put of waiting) put();
+  for (const change of waiting) change();
 };
-window.__lastWordSheet = (put) => (sheets ? sheets.push(put) : put());
+window.__lastWordSheet = (change) => (sheets ? sheets.push(change) : change());
 let joined = false;
 if (hot) {
   hot.on(${JSON.stringify(TOLD)}, (told) => {
@@ -91,7 +90,7 @@ if (hot) {
     // React's plugin for Vite calls this right before it draws what changed.
     const join = window.__registerBeforePerformReactRefresh;
     if (join && !joined) {
-      join(putSheets);
+      join(doSheets);
       joined = true;
     }
     if (!joined || !updates.some((update) => ran.has(pathOf(update)))) return;
@@ -101,7 +100,7 @@ if (hot) {
   hot.on('vite:afterUpdate', (payload) => {
     // React does not draw a component that could not be loaded.
     clearTimeout(late);
-    late = setTimeout(putSheets, ${REACT_DRAWS_MS});
+    late = setTimeout(doSheets, ${REACT_DRAWS_MS});
     for (const update of payload.updates) {
       // A file that the page runs and that did not run now could not be loaded, or failed as it ran.
       const path = pathOf(update);
@@ -181,6 +180,7 @@ export default function lastWord(options: HubChoices = {}): Plugin[] {
       hub = ensureHub(root, options);
       hub.catch((error: unknown) => console.error(String(error)));
       const { watcher, config, environments } = started;
+      takeSheetsAlong(environments.client);
       environments.client.hot.on(LOOK, look);
       environments.client.hot.on(STALE, ({ path }: { path?: unknown }) => {
         if (typeof path !== 'string' || !path.startsWith(base)) return;
@@ -281,15 +281,5 @@ export default function lastWord(options: HubChoices = {}): Plugin[] {
     },
   };
 
-  /** Runs once Vite has made a module of a style sheet, which has the bridge put the sheet in the page. */
-  const sheets: Plugin = {
-    name: 'lastword:sheets',
-    apply,
-    enforce: 'post',
-    transform(code) {
-      if (this.environment.name !== 'client' || !PUTS_SHEET.test(code)) return null;
-      return { code: code.replace(PUTS_SHEET, (put) => `;(globalThis.__lastWordSheet ?? ((put) => put()))(() => ${put})`), map: null };
-    },
-  };
-  return [plugin, sheets];
+  return [plugin, sheetsPlugin(apply)];
 }

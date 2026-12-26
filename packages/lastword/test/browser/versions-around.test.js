@@ -109,6 +109,50 @@ describe('around the element whose versions are flipped', () => {
     assert.deepEqual([element.tag, element.at, element.onlyIn], ['p', undefined, 'a version of a note that is not in the code any more']);
   });
 
+  test('a style sheet that a component brought goes with it, in the same frame, and comes back with it', async (page) => {
+    const parts = 'src/components';
+    const component = (name) => `import './${name.toLowerCase()}.css';\n\nexport const ${name} = () => <p className="${name.toLowerCase()}">All in one place</p>;\n`;
+    const brings = (name) => [
+      to(source, "import { Card } from './components/Card';", `import { Card } from './components/Card';\nimport { ${name} } from './components/${name}';`),
+      to(source, GRID, `<${name} />\n        ${GRID}`),
+    ];
+    // One component is new. The other was in the project, where nothing on this page used it.
+    demo.write(`${parts}/Older.tsx`, component('Older'));
+    demo.write(`${parts}/older.css`, '.features h2 { text-align: right; }\n');
+    const intro = [...brings('Intro'), to(`${parts}/Intro.tsx`, '', component('Intro')), to(`${parts}/intro.css`, '', '.features h2 { text-align: center; }\n')];
+    await compare(page, [{ says: 'An intro', changes: intro }, { says: 'The older one', changes: brings('Older') }, TWO[1]]);
+    const heading = () => page.locator('.features h2').evaluate((element) => getComputedStyle(element).textAlign);
+    const before = await heading();
+    // What each frame shows: the component, and the sheet that came with it.
+    await page.evaluate((before) => {
+      const sheets = { intro: 'center', older: 'right' };
+      window.halves = [];
+      const look = () => {
+        const there = Object.keys(sheets).filter((name) => document.querySelector(`.${name}`)).map((name) => sheets[name]);
+        const align = getComputedStyle(document.querySelector('.features h2')).textAlign;
+        if ((there[0] ?? before) !== align) window.halves.push([...there, align]);
+        requestAnimationFrame(look);
+      };
+      look();
+    }, before);
+    const looks = [before, 'center', 'right', before];
+    for (const [key, number] of [['ArrowRight', 1], ['ArrowLeft', 0], ['ArrowRight', 1], ['ArrowRight', 2], ['ArrowLeft', 1], ['ArrowRight', 2], ['ArrowRight', 3]]) {
+      await flip(page, key, number);
+      await until(async () => (await heading()) === looks[number], `the heading of version ${number}`);
+    }
+    assert.deepEqual(await page.evaluate(() => window.halves), [], 'no frame showed one without the other');
+
+    // Used, and then rejected: the sheet goes with the note's code as well.
+    await flip(page, 'ArrowLeft', 2);
+    await flip(page, 'ArrowLeft', 1);
+    await click(page, cardButton(page, 'Use this one'));
+    const { id } = await until(async () => ((await versioned()).versions.chosen ? versioned() : null), 'the version to be kept');
+    assert.equal(await heading(), 'center');
+    await demo.api('/api/reject', { method: 'POST', body: JSON.stringify({ id }) });
+    await until(async () => (await heading()) === before, 'the sheet to be off the page');
+    assert.equal(read(source), demo.original[source]);
+  });
+
   test('a version of one item of a list says that the others change too', async (page) => {
     const card = 'src/components/Card.tsx';
     await compare(
