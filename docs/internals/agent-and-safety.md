@@ -41,6 +41,18 @@ Claude Code cuts the guidance at a certain length. Test: "what the agent is told
 
 The hub's own agent takes nothing while a connected agent waits for work, or while a bridge with a channel is there to wake one (`Agents.external` in `src/hub/agents.ts`).
 
+## Give the hub's own agent one note at a time
+
+`Work.takeRun` gives the runner what goes in one run: one note, or one message about the page, alone. That is what tells the hub [which note a change belongs to](writing-code.md#put-code-back-only-from-a-complete-record). Texts and retyped elements that wait go together, because they are not rejected. A note that is to be put back goes before all others.
+
+- The runs follow each other in one conversation (`--resume`), up to `MAX_TURNS`. Then a new one starts.
+- The state is saved between two runs. A hub that is killed during the second does not do the first again.
+- A run that fails, fails its own note. The next one starts. A note whose files were changed by then says so (`Notes.leftHalf`), and is rejected like one that was stopped.
+- What waits is said from the state, as it is now (`turnsOf` in `src/client/status.ts`). The line of the activity that says what a run started on stays, so it says nothing of the others.
+- **Stop** (`Runner.stop`) ends the run and gives back all that waits. When the person takes back a note whose version is being built, only that run ends (`Runner.end`).
+
+An agent of the person's own still gets all that waits at once: it works as it likes, and the hub does not see what it changes.
+
 ## Do not count on the channel
 
 Claude Code drops a channel message without a word when it was started without the flag. The bridge cannot tell. So what it tells the agent to do next follows how the agent last asked for work (`timeout_seconds` 0 or not), and never whether `--channel` was given.

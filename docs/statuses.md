@@ -7,7 +7,7 @@ What a change says on its card and in the list, and what you can do about it.
 | It says | It means |
 |---|---|
 | Not sent yet | It waits for you. Send it, change it again, or discard it. |
-| Sent | It is about to be written or picked up. You can still take it back. |
+| Sent | It is about to be written or picked up, or waits for its turn. You can still take it back. |
 | The agent is working on it | The text cannot be retyped until the agent is done. |
 | Written into the code. Checking the page | Last Word wrote it, and waits for the page to show it. |
 | Changed in the code. Checking the page | The agent says it is done, and the page has yet to show it. |
@@ -23,12 +23,15 @@ When a retyped text goes to the agent, its card says why in one line, such as "t
 
 | It says | It means |
 |---|---|
+| Sent. Waits for its turn | The agent does one note at a time, and is on another. You can still take it back. |
 | Done, says the agent | Look at the result, then answer, resolve or reject it. |
 | Done by Last Word | It did what you asked itself, such as keeping the version you picked. |
 | Stopped. The code has its changes | You stopped the agent half way. Resolve to keep what is there, or reject it. |
+| Could not be done | The agent's reason is shown. Send it again, or say it another way. |
+| Could not be done. The code has some changes | The agent broke off or gave up after it had changed the code. The card names the files. Reject the note to take the changes out, resolve it to keep them, or send it again. |
 | Put back by Last Word | You rejected it, and the code is as it was. |
 | Put back, says the agent | The same, done by the agent. |
-| Could not be put back | The agent's reason is shown. |
+| Could not be put back | The reason is shown. Send it again to have the agent put the code back, or resolve it to leave the code as it is. |
 
 ## A note with versions
 

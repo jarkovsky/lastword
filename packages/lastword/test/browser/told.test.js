@@ -8,7 +8,7 @@ import { cardButton, ui } from './support/ui.js';
 // Vite's watcher is off, as on a computer whose system never tells of a saved file: a change reaches the page only
 // because the hub tells Vite of each write it knows of.
 const demo = viteDemo({ LASTWORD_TEST_WATCH: 'off' });
-const { api, edits, open, plan, read, recorded, test, write } = demo;
+const { api, edits, lines, open, plan, read, recorded, test, write } = demo;
 
 const source = 'src/App.tsx';
 const HEADING = 'Unlock the power of seamless invoicing';
@@ -40,6 +40,23 @@ async function retyped(after, { before = HEADING, page = '/' } = {}) {
 async function putBack(edit) {
   await post('/api/revert', { id: edit.id, newId: `r${edit.id}` });
   await until(async () => read(source).includes(HEADING) && (({ written, taken }) => written === taken)((await api('/api/state')).code), 'the heading to be put back');
+}
+
+/** Presses Reject on the card that is open, and gives how long it took until the element had its old look, in milliseconds. */
+async function rejected(page, selector, property, value) {
+  await page.evaluate(
+    ([selector, property, value]) => {
+      window.__pressed = 0;
+      window.addEventListener('pointerdown', () => (window.__pressed ||= performance.now()), { capture: true, once: true });
+      window.__back = new Promise((resolve) => {
+        const check = () => (getComputedStyle(document.querySelector(selector))[property] === value ? resolve(performance.now()) : requestAnimationFrame(check));
+        check();
+      });
+    },
+    [selector, property, value],
+  );
+  await click(page, cardButton(page, 'Reject'));
+  return page.evaluate(async () => Math.round((await window.__back) - window.__pressed));
 }
 
 /** What the page says it has of the code. */
@@ -133,22 +150,77 @@ describe('with the watcher off', () => {
     await clickMarker(page, heading, 'A note. Done');
     await cardButton(page, 'Reject').waitFor();
     assert.equal(await ui(page, '.popover :text("may not have")').count(), 0);
-    // From the press of Reject to the old look.
-    await page.evaluate(() => {
-      window.__pressed = 0;
-      window.addEventListener('pointerdown', () => (window.__pressed ||= performance.now()), { capture: true, once: true });
-      window.__back = new Promise((resolve) => {
-        const check = () => (getComputedStyle(document.querySelector('h1')).fontSize === '48px' ? resolve(performance.now()) : requestAnimationFrame(check));
-        check();
-      });
-    });
-    await click(page, cardButton(page, 'Reject'));
-    const took = await page.evaluate(async () => Math.round((await window.__back) - window.__pressed));
+    const took = await rejected(page, 'h1', 'fontSize', '48px');
     assert.ok(!read('src/styles.css').includes('font-size: 31px'));
     await until(async () => (await edits())[0].undo && (await edits())[0].status === 'landed', 'the note to be put back');
     assert.equal((await edits())[0].direct, true, 'the hub put the code back itself');
     console.log(`      the old look was back ${took} ms after the press of Reject (the note was ${working.status} when its change showed)`);
     assert.ok(took < 1000, `it took ${took} ms`);
+  });
+
+  test('of two notes sent together the first can be rejected while the second stays, and no agent is asked', async (page) => {
+    const css = (from, to) => ({ file: 'src/styles.css', from, to });
+    const app = (from, to) => ({ file: source, from, to });
+    const was = [read(source), read('src/styles.css')];
+    plan({
+      mode: 'apply',
+      lingers: 1200,
+      notes: {
+        'Make this smaller': { changes: [css('h1 { font-size: 48px;', 'h1 { font-size: 31px;'), app('<h1>', '<h1 className="small">')] },
+        'Make this darker': { changes: [css('.lead { font-size: 19px; color: var(--muted);', '.lead { font-size: 19px; color: var(--ink);'), app('className="lead"', 'className="lead dark"')] },
+      },
+    });
+    const heading = page.locator('h1');
+    const lead = page.locator('p.lead');
+    const look = async () => [
+      await heading.evaluate((element) => getComputedStyle(element).fontSize),
+      await lead.evaluate((element) => getComputedStyle(element).color),
+      await heading.getAttribute('class'),
+      await lead.getAttribute('class'),
+    ];
+    const [GRAY, INK] = ['rgb(102, 112, 133)', 'rgb(22, 24, 29)'];
+    assert.deepEqual(await look(), ['48px', GRAY, null, 'lead']);
+    const loads = [];
+    page.on('load', () => loads.push(1));
+    const runs = lines('claude.jsonl').length;
+    await pinNote(page, heading, 'Make this smaller');
+    await pinNote(page, lead, 'Make this darker');
+    await recorded(2);
+    await click(page, ui(page, '.dock .send'));
+
+    // The agent is at the first one. The page says so, and that the other waits.
+    await ui(page, '.marker[title="A note. The agent is working on it"]').waitFor();
+    await ui(page, '.marker[title="A note. Sent. Waits for its turn"]').waitFor();
+    assert.equal(await ui(page, '.dock .count').textContent(), '1 waiting · 1 with the agent');
+    assert.match(await ui(page, '.dock .agent').getAttribute('title'), /“Make this smaller”\. “Make this darker” waits for its turn\. Open the conversation$/);
+    // The first is done while the agent is at the second.
+    await ui(page, '.marker[title^="A note. Done, says the agent"]').waitFor();
+    await ui(page, '.marker[title="A note. The agent is working on it"]').waitFor();
+    assert.equal(await ui(page, '.dock .count').textContent(), '1 with the agent · 1 to decide');
+    await until(async () => (await edits()).every((edit) => edit.status === 'landed'), 'both notes to be done');
+    await until(async () => JSON.stringify(await look()) === JSON.stringify(['31px', INK, 'small', 'lead dark']), 'the page to show both changes');
+    assert.deepEqual((await api('/api/state')).activity.filter((line) => line.kind === 'start').slice(-2).map((line) => line.text), ['Started on “Make this smaller”.', 'Started on “Make this darker”.']);
+    assert.equal(lines('claude.jsonl').length, runs + 2);
+
+    await click(page, ui(page, '.marker[title^="A note. Done"]').first());
+    await ui(page, '.popover').getByText('Make this smaller').first().waitFor();
+    await cardButton(page, 'Reject').waitFor();
+    const first = await rejected(page, 'h1', 'fontSize', '48px');
+    await until(async () => JSON.stringify(await look()) === JSON.stringify(['48px', INK, null, 'lead dark']), 'the first to be gone and the second to stay');
+    const [one, other] = await edits();
+    assert.deepEqual([one.undo, one.direct, one.status, other.undo, other.status], [true, true, 'landed', undefined, 'landed']);
+
+    // The next one that waits is open now. What is known of it still holds.
+    await ui(page, '.popover').getByText('Make this darker').first().waitFor();
+    const second = await rejected(page, 'p.lead', 'color', GRAY);
+    await until(async () => JSON.stringify(await look()) === JSON.stringify(['48px', GRAY, null, 'lead']), 'the page to look as it did at first');
+    await until(async () => (await edits()).every((edit) => edit.undo && edit.direct && edit.status === 'landed'), 'both to be put back');
+    assert.deepEqual([read(source), read('src/styles.css')], was);
+    // Nobody asked an agent for either, and the page was never loaded again.
+    assert.equal(lines('claude.jsonl').length, runs + 2);
+    assert.equal(loads.length, 0);
+    console.log(`      of two notes, the first was gone ${first} ms after the press of Reject, and then the second after ${second} ms`);
+    assert.ok(first < 1000 && second < 1000, `they took ${first} and ${second} ms`);
   });
 
   test('a page that missed an update is brought up to date by itself', async (page) => {

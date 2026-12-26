@@ -166,6 +166,7 @@ describe('the layout of the editor', () => {
         return { id: `staged-${made}`, kind: 'text', page: '/elsewhere', target: { tag: 'p', callers: [] }, before: 'Old', after: 'New', reach: 0, status, createdAt: made, updatedAt: made, ...extra };
       });
     const decided = { kind: 'note', note: 'Make it shorter', confirmedBy: 'agent' };
+    const note = (words, status) => changes(1, status, { kind: 'note', note: words })[0];
     const ready = { connected: false, waiting: false, own: { enabled: true, available: true, running: false, model: '', effort: '' } };
     const working = { ...ready, own: { ...ready.own, running: true } };
     const reading = [{ id: 1, at: 1, kind: 'step', text: 'Reading src/components/Dashboard.tsx' }];
@@ -177,6 +178,12 @@ describe('the layout of the editor', () => {
       'waiting for an agent of the person': { summary: '2 waiting', edits: changes(2, 'sent'), agent: { connected: true, waiting: false } },
       'working with one change': { summary: '1 with the agent', edits: changes(1, 'working'), agent: working, activity: reading },
       'working with nine changes': { summary: '9 with the agent', edits: changes(9, 'working'), agent: working, activity: searching },
+      'at one note of three': {
+        summary: '2 waiting · 1 with the agent',
+        edits: [note('Larger title', 'working'), note('Warmer lead', 'sent'), note('Cards side by side', 'sent')],
+        agent: working,
+        activity: reading,
+      },
       'an agent of the person working': { summary: '3 with the agent', edits: changes(3, 'working'), agent: { connected: true, waiting: false } },
       // The agent is done with these, and the page has yet to show them.
       'being checked': { summary: '1 with the agent · 2 being checked', edits: [...changes(1, 'working'), ...changes(2, 'applied')], agent: working, activity: reading },
@@ -233,7 +240,7 @@ describe('the layout of the editor', () => {
     assert.equal(await says('.changes .count'), '1 with the agent');
     // The agent's own words go first. Its spinner says it works, and its words are in the title and in the conversation.
     assert.equal(await ui(page, '.dock > .head .agent .text').isVisible(), false);
-    assert.match(await ui(page, '.dock > .head .agent').getAttribute('title'), /^Reading src\/components\/Dashboard\.tsx\./);
+    assert.match(await ui(page, '.dock > .head .agent').getAttribute('title'), /^Reading src\/components\/Dashboard\.tsx, for “New”\./);
     assert.equal(await says('.btn:has-text("Stop")'), 'Stop');
     // A file's name alone, where there is room for that.
     await show({ ...states['working with one change'], activity: [{ id: 1, at: 1, kind: 'step', text: 'Reading src/App.tsx' }] });
@@ -247,6 +254,20 @@ describe('the layout of the editor', () => {
     await show(states['everything at once']);
     assert.equal(await says('.changes .count'), '1 could not be done · 6 more', 'the later parts are counted together');
     assert.match(await ui(page, '.dock .changes').getAttribute('title'), /^1 could not be done · 2 to send · 3 with the agent · 1 to decide\./);
+    // What the agent is at and what waits are named in the title, and in the conversation, as they are now.
+    const three = states['at one note of three'];
+    await show(three);
+    assert.match(await ui(page, '.dock > .head .agent').getAttribute('title'), /^Reading src\/components\/Dashboard\.tsx, for “Larger title”\. “Warmer lead” and “Cards side by side” wait for their turn\. Open/);
+    await click(page, ui(page, '.dock > .head .agent'));
+    await ui(page, '.pane .turns:text-is("The agent is at “Larger title”. “Warmer lead” and “Cards side by side” wait for their turn.")').waitFor();
+    // One of them is taken back while the agent works.
+    const [first, second, third] = three.edits;
+    await show({ ...three, summary: '1 to send · 1 waiting · 1 with the agent', edits: [first, { ...second, status: 'pending' }, third] });
+    await ui(page, '.pane .turns:text-is("The agent is at “Larger title”. “Cards side by side” waits for its turn.")').waitFor();
+    await show(states['waiting, with nothing to do']);
+    assert.equal(await ui(page, '.pane .turns').isVisible(), false);
+    await click(page, ui(page, '.dock > .head .agent'));
+    await show(states['everything at once']);
     // As narrow as a phone, the first part alone.
     await page.setViewportSize({ width: 375, height: 800 });
     await until(async () => (await says('.changes .count')) === '1 could not be done', 'the first part alone');

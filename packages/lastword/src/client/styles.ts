@@ -356,7 +356,7 @@ button.field:hover { border-color: var(--edge-on); }
 .row.decided .what div { color: var(--muted); }
 div.row.decided:hover { background: none; }
 .empty { padding: 26px 18px; color: var(--muted); text-align: center; font-size: 12.5px; line-height: 1.55; }
-.help { padding: 10px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.5; }
+.help, .turns { padding: 10px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.5; }
 .help code, .empty code { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: var(--fill); padding: 1px 5px; border-radius: 4px; }
 
 .feed { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 6px; }

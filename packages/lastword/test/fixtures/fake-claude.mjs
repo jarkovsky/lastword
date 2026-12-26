@@ -13,10 +13,14 @@
 //                   For a note that asks for versions: "versions": [{ "says", "changes" }], one for each version it
 //                   builds, and "breakAt" or "hangAt": the version it makes its changes for and then fails or hangs on.
 //                   "failBack": true fails to put a version back.
+//                   "notes": { "<the words of a note>": { ... } } is what differs from all of this in the run for that note.
 //                   "options": [...] are the versions of a text it answers with, in place of its own.
 //                   "hangAfter": true makes the changes for a note and then hangs, as an agent that is stopped half way.
+//                   "breaksOff": true makes them and then ends with an error, and "gaveUp": "..." makes them and says that
+//                   it could not do it, and why.
 //                   "stubborn": true does not end when it is asked to while it hangs, but after 15 seconds.
 //                   "split": true prints its answer in two pieces that part a character, as a pipe may.
+//                   "holds": ms is how long after it read a file it writes it again.
 //                   "lingers": ms is how long it goes on after its last change before it answers, as the real one does.
 // A note that comes with a clip has the pictures of the clip read first, each with a Read call, as the agent is
 // told to, whatever the turn is for; a picture that is not there fails the note.
@@ -43,8 +47,9 @@ try {
 } catch {
   // No plan: do the work.
 }
-const delay = plan.delay ?? 0;
 const data = JSON.parse(prompt.slice(prompt.lastIndexOf('\n{\n') + 1));
+Object.assign(plan, plan.notes?.[data.edits?.[0]?.note]);
+const delay = plan.delay ?? 0;
 
 if (plan.mode === 'fail') {
   process.stderr.write('Invalid API key · Please run /login\n');
@@ -83,6 +88,7 @@ const replace = async (file, from, to) => {
     say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `e${step}`, content: 'String to replace not found in file.', is_error: true }] } });
     return;
   }
+  if (plan.holds) await pause(plan.holds);
   writeFileSync(file, code.replace(from, () => to));
   say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `e${step}`, content: 'changed' }] } });
 };
@@ -147,7 +153,12 @@ for (const edit of data.edits) {
       process.on('SIGTERM', () => process.exit(143));
       await pause(600_000);
     }
-    results.push({ id: edit.id, status: 'applied', note: edit.kind === 'note' ? `Looked at: ${edit.note}` : undefined });
+    if (plan.breaksOff) {
+      process.stderr.write('API Error: 529 Overloaded\n');
+      process.exit(1);
+    }
+    if (plan.gaveUp) results.push({ id: edit.id, status: 'failed', note: plan.gaveUp });
+    else results.push({ id: edit.id, status: 'applied', note: edit.kind === 'note' ? `Looked at: ${edit.note}` : undefined });
     continue;
   }
   const place = edit.source ?? edit.candidates?.[0] ?? edit.element?.at;

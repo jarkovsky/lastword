@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Turn } from '../dist/hub/record.js';
 import { startHub } from '../dist/hub/server.js';
 
 /** What the unit tests share: small projects on disk, the stamps a page would send for them, and a way to talk to a hub. */
@@ -127,6 +128,13 @@ export async function agentHub(root, options = {}) {
   };
   await agent.start();
   return agent;
+}
+
+/** What is kept of a run of the agent: `calls` are all it made since `census`, and `after` is one more for a run that was cut off. */
+export function recordTurn(census, calls, root, after) {
+  const turn = new Turn(census, root);
+  turn.calls.push(...calls);
+  return turn.end(after);
 }
 
 /** The work a run was handed: the JSON at the end of its prompt. */

@@ -4,10 +4,10 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { after, beforeEach, describe, test } from 'node:test';
 import { Census } from '../dist/hub/census.js';
-import { incomplete, noSecrets, recordTurn } from '../dist/hub/record.js';
+import { Turn, incomplete, noSecrets } from '../dist/hub/record.js';
 import { planAgain, planBack, recover, standing, writePlan } from '../dist/hub/restore.js';
 import { agentWhy, plainBack } from '../dist/shared/why.js';
-import { agentHub, folder, pause, until, workOf, writeFiles } from './support.js';
+import { agentHub, folder, pause, recordTurn, until, workOf, writeFiles } from './support.js';
 
 /**
  * The second thing Last Word writes into source files by itself: what its own agent wrote for a note, put back
@@ -155,7 +155,7 @@ test('a call the run never said the end of may or may not have been carried out'
     return [first, { tool: 'Edit', input: { file_path: join(at, 'a.ts'), old_string: 'two', new_string: '2' } }];
   });
   assert.equal(turn.incomplete, undefined);
-  assert.deepEqual(turn.files, [{ file: 'a.ts', before: 'one two\n', after: '1 two\n' }]);
+  assert.deepEqual(turn.files, [{ file: 'a.ts', before: 'one two\n', after: '1 two\n', calls: [{ tool: 'Edit', input: { old_string: 'one', new_string: '1' } }] }]);
   // One that failed changed nothing.
   const failed = await turnOn({ 'a.ts': 'one\n' }, (at) => [{ tool: 'Edit', input: { file_path: join(at, 'a.ts'), old_string: 'none', new_string: 'x' }, done: false }]);
   assert.deepEqual(failed.turn, { files: [] });
@@ -171,7 +171,7 @@ test('put back when every file is as the record says, and put in again from ther
     write(at, 'src/parts/deep/Badge.tsx', 'export const Badge = () => <b />;\n'),
   ]);
   const built = { card: text(root, 'src/Card.tsx'), css: text(root, 'src/styles.css') };
-  const back = writePlan(root, planBack([turn]));
+  const back = writePlan(root, planBack(turn));
   assert.deepEqual(back, { ok: true, files: ['src/Card.tsx', 'src/styles.css', 'src/parts/deep/Badge.tsx'] });
   assert.equal(text(root, 'src/Card.tsx'), original['src/Card.tsx']);
   assert.equal(text(root, 'src/styles.css'), original['src/styles.css']);
@@ -193,7 +193,7 @@ test('one byte changed in one file since the agent wrote it, and nothing is writ
     edit(at, 'b.css', 'red', 'blue'),
   ]);
   writeFileSync(join(root, 'b.css'), '.b { color: blue;}\n');
-  const result = writePlan(root, planBack([turn]));
+  const result = writePlan(root, planBack(turn));
   assert.deepEqual(result, { ok: false, why: { code: 'changed-since', file: 'b.css' } });
   assert.equal(plainBack(result.why), 'b.css has changed since the agent wrote it');
   // The file before it in the plan, which was as recorded, was not touched either.
@@ -201,38 +201,54 @@ test('one byte changed in one file since the agent wrote it, and nothing is writ
   assert.deepEqual(readdirSync(root).sort(), ['a.tsx', 'b.css']);
 });
 
-test('a record that is not complete is never written from', async () => {
-  const { root, turn } = await turnOn({ 'a.tsx': 'const a = "warm";\n' }, (at) => [edit(at, 'a.tsx', 'warm', 'light')]);
+test('a record that is not complete is never written from', () => {
   const missing = incomplete('own-agent');
-  assert.deepEqual(planBack([turn, missing]), { ok: false, why: { code: 'own-agent' } });
-  assert.deepEqual(planBack([missing, turn]).why, { code: 'own-agent' });
-  assert.deepEqual(planBack([]), { ok: false, why: { code: 'no-record' } });
-  assert.deepEqual(planAgain(missing).why, { code: 'own-agent' });
-  assert.equal(text(root, 'a.tsx'), 'const a = "light";\n');
+  assert.deepEqual(planBack(missing), { ok: false, why: { code: 'own-agent' } });
+  assert.deepEqual(planAgain(missing), { ok: false, why: { code: 'own-agent' } });
 });
 
-test('turns are put back as one, and a file changed between them refuses', async () => {
-  const root = writeFiles(folder('restore-turns'), { 'a.tsx': 'const a = "warm";\n' });
-  let census = await Census.gather(root);
-  const first = recordTurn(census, [edit(root, 'a.tsx', 'warm', 'light')]);
-  census = await Census.gather(root);
-  const second = recordTurn(census, [edit(root, 'a.tsx', 'light', 'lighter')]);
-  assert.deepEqual(planBack([first, second]).changes, [{ file: 'a.tsx', from: 'const a = "lighter";\n', to: 'const a = "warm";\n' }]);
+test('what Last Word writes in the middle of a run is not taken for the run', async () => {
+  const root = writeFiles(folder('restore-middle'), { 'a.css': '.a { color: red; }\n.b { color: red; }\n', 'b.css': '.c {}\n' });
+  const turn = new Turn(await Census.gather(root));
+  assert.equal(turn.settle('a.css'), null);
+  turn.calls.push(edit(root, 'a.css', '.a { color: red; }', '.a { color: pink; }'));
+  // What the run made of the file so far, before Last Word writes it.
+  assert.deepEqual(turn.settle('a.css'), {
+    file: 'a.css',
+    before: '.a { color: red; }\n.b { color: red; }\n',
+    after: '.a { color: pink; }\n.b { color: red; }\n',
+    calls: [{ tool: 'Edit', input: { old_string: '.a { color: red; }', new_string: '.a { color: pink; }' } }],
+  });
+  const own = '.a { color: pink; }\n.b { color: teal; }\n';
+  writeFileSync(join(root, 'a.css'), own);
+  turn.wrote('a.css', own);
+  // The run goes on in the same file: only what it does from there is still to be told.
+  turn.calls.push(edit(root, 'a.css', 'pink', 'hotpink'), write(root, 'made/c.css', '.d {}\n'));
+  assert.equal(turn.settle('made/c.css').before, null);
+  assert.equal(turn.settle('made/c.css'), null);
+  // Cut off: the files that changed are the run's or Last Word's own, so all of it is known.
+  writeFileSync(join(root, 'b.css'), '.c { margin: 0; }\n');
+  turn.wrote('b.css', '.c { margin: 0; }\n');
+  const rest = turn.end(await Census.gather(root));
+  assert.deepEqual(rest.files.map(({ file, before }) => [file, before]), [['a.css', own]]);
+  assert.deepEqual(rest.dirs, ['made']);
 
-  // Someone changed the file after the first turn: going back to the start would take that away too.
-  writeFileSync(join(root, 'a.tsx'), 'const a = "light"; // mine\n');
-  census = await Census.gather(root);
-  const third = recordTurn(census, [edit(root, 'a.tsx', 'light"', 'pale"')]);
-  assert.deepEqual(planBack([first, third]), { ok: false, why: { code: 'changed-between', file: 'a.tsx' } });
+  // A file that holds something no call explains is not told apart.
+  writeFileSync(join(root, 'a.css'), text(root, 'a.css').replace('teal', 'navy'));
+  turn.calls.push(edit(root, 'a.css', 'hotpink', 'red'));
+  assert.equal(turn.settle('a.css'), undefined);
+  // And one that Last Word wrote, and that changed again, may be the run's.
+  writeFileSync(join(root, 'b.css'), '.c { margin: 1px; }\n');
+  assert.deepEqual(turn.end(await Census.gather(root)).incomplete, { code: 'cut-off' });
 });
 
 test('a file the agent made is taken away only while it is what it made', async () => {
   const { root, turn } = await turnOn({ 'a.tsx': 'x\n' }, (at) => [write(at, 'new.tsx', 'export const New = 1;\n')]);
   writeFileSync(join(root, 'new.tsx'), 'export const New = 2;\n');
-  assert.deepEqual(writePlan(root, planBack([turn])), { ok: false, why: { code: 'changed-since', file: 'new.tsx' } });
+  assert.deepEqual(writePlan(root, planBack(turn)), { ok: false, why: { code: 'changed-since', file: 'new.tsx' } });
   assert.equal(text(root, 'new.tsx'), 'export const New = 2;\n');
   writeFileSync(join(root, 'new.tsx'), 'export const New = 1;\n');
-  assert.equal(writePlan(root, planBack([turn])).ok, true);
+  assert.equal(writePlan(root, planBack(turn)).ok, true);
   assert.equal(existsSync(join(root, 'new.tsx')), false);
 
   // Put in again where something has come to be: refused.
@@ -243,10 +259,10 @@ test('a file the agent made is taken away only while it is what it made', async 
   // A file that went away in a turn comes back only where nothing is.
   const gone = { files: [{ file: 'old.tsx', before: 'export const Old = 1;\n', after: null }] };
   writeFileSync(join(root, 'old.tsx'), 'someone else\n');
-  assert.deepEqual(writePlan(root, planBack([gone])), { ok: false, why: { code: 'in-the-way', file: 'old.tsx' } });
+  assert.deepEqual(writePlan(root, planBack(gone)), { ok: false, why: { code: 'in-the-way', file: 'old.tsx' } });
   assert.equal(text(root, 'old.tsx'), 'someone else\n');
   rmSync(join(root, 'old.tsx'));
-  assert.equal(writePlan(root, planBack([gone])).ok, true);
+  assert.equal(writePlan(root, planBack(gone)).ok, true);
   assert.equal(text(root, 'old.tsx'), 'export const Old = 1;\n');
 });
 
@@ -255,7 +271,7 @@ test('a path outside the project, or in a folder never written, is refused', () 
   const outsider = writeFiles(folder('restore-paths-out'), { 'a.ts': 'x\n' });
   symlinkSync(outsider, join(root, 'linked'));
   symlinkSync(join(outsider, 'a.ts'), join(root, 'src/link.ts'));
-  const back = (file) => writePlan(root, planBack([{ files: [{ file, before: 'y\n', after: 'x\n' }] }]));
+  const back = (file) => writePlan(root, planBack({ files: [{ file, before: 'y\n', after: 'x\n' }] }));
   for (const file of ['../outside.ts', '/etc/hosts', 'src/../../outside.ts', '.lastword/state.json', '.git/config', 'node_modules/a/index.js']) {
     assert.deepEqual(back(file), { ok: false, why: { code: 'not-allowed', file } }, file);
   }
@@ -278,7 +294,7 @@ test('a folder swapped for a link, or a file with a second name, is refused', as
   const away = folder('restore-away');
   renameSync(join(root, 'src'), join(away, 'src'));
   symlinkSync(join(away, 'src'), join(root, 'src'));
-  assert.deepEqual(writePlan(root, planBack([turn])), { ok: false, why: { code: 'not-allowed', file: 'src/a.tsx' } });
+  assert.deepEqual(writePlan(root, planBack(turn)), { ok: false, why: { code: 'not-allowed', file: 'src/a.tsx' } });
   assert.equal(readFileSync(join(away, 'src/a.tsx'), 'utf8'), 'const a = "light";\n');
 
   // The project itself may be reached through a link: what counts is the path inside it.
@@ -288,7 +304,7 @@ test('a folder swapped for a link, or a file with a second name, is refused', as
   const census = await Census.gather(linked);
   const via = recordTurn(census, [edit(linked, 'a.tsx', 'warm', 'light')], linked);
   assert.equal(via.incomplete, undefined);
-  assert.equal(writePlan(linked, planBack([via])).ok, true);
+  assert.equal(writePlan(linked, planBack(via)).ok, true);
   assert.equal(text(real, 'a.tsx'), 'const a = "warm";\n');
 
   // A file that has a second name would keep its old bytes under it: it is not written.
@@ -308,7 +324,7 @@ test('when the second of several files cannot be written, the first is left as i
   let { root, turn } = await made();
   chmodSync(join(root, 'b'), 0o555);
   try {
-    const result = writePlan(root, planBack([turn]));
+    const result = writePlan(root, planBack(turn));
     assert.equal(result.ok, false);
     assert.deepEqual(result.why, { code: 'write-failed', file: 'b/two.tsx' });
     assert.equal(text(root, 'a/one.tsx'), 'const a = "light";\n');
@@ -319,7 +335,7 @@ test('when the second of several files cannot be written, the first is left as i
 
   // It is saved by someone just before it is replaced, after the first was: the first goes back.
   ({ root, turn } = await made());
-  const result = writePlan(root, planBack([turn]), {
+  const result = writePlan(root, planBack(turn), {
     replacing: (file) => {
       if (file === 'b/two.tsx') writeFileSync(join(root, 'b/two.tsx'), 'const b = "mine";\n');
     },
@@ -335,7 +351,7 @@ test('a file saved just after it was written keeps what was saved', async () => 
     edit(at, 'one.tsx', 'warm', 'light'),
     edit(at, 'two.tsx', 'warm', 'light'),
   ]);
-  const result = writePlan(root, planBack([turn]), { readingBack: () => writeFileSync(join(root, 'two.tsx'), 'const b = "mine";\n') });
+  const result = writePlan(root, planBack(turn), { readingBack: () => writeFileSync(join(root, 'two.tsx'), 'const b = "mine";\n') });
   assert.deepEqual(result, { ok: false, why: { code: 'not-read-back', file: 'two.tsx' } });
   assert.equal(text(root, 'one.tsx'), 'const a = "light";\n');
   assert.equal(text(root, 'two.tsx'), 'const b = "mine";\n');
@@ -347,7 +363,7 @@ test('nothing is written when what is about to be written cannot be noted first'
   const { root, turn } = await turnOn({ 'one.tsx': 'const a = "warm";\n' }, (at) => [edit(at, 'one.tsx', 'warm', 'light')]);
   // Where Last Word keeps its notes is taken by a file: a hub killed in the middle could not undo the write.
   writeFileSync(join(root, '.lastword'), 'not a folder');
-  const result = writePlan(root, planBack([turn]));
+  const result = writePlan(root, planBack(turn));
   assert.equal(result.ok, false);
   assert.deepEqual(result.why, { code: 'write-failed', file: '.lastword/writing.json' });
   assert.equal(text(root, 'one.tsx'), 'const a = "light";\n');
@@ -364,7 +380,7 @@ test('a write cut short by a hub that was killed is undone when it starts again'
   // The process dies just before the second file is replaced: the first is written, the rest lies beside the files.
   assert.throws(
     () =>
-      writePlan(root, planBack([turn]), {
+      writePlan(root, planBack(turn), {
         replacing: (file) => {
           if (file === 'two.tsx') throw killed;
         },
@@ -383,7 +399,7 @@ test('a write cut short by a hub that was killed is undone when it starts again'
   assert.deepEqual(readdirSync(join(root, '.lastword')), []);
   // Nothing left to undo: a second look changes nothing, and the write can be made whole now.
   assert.deepEqual(recover(root), []);
-  assert.equal(writePlan(root, planBack([turn])).ok, true);
+  assert.equal(writePlan(root, planBack(turn)).ok, true);
   assert.equal(text(root, 'two.tsx'), 'const b = "warm";\n');
 
   // Killed after a file it created was put in: that file goes again, and its folder.
@@ -398,7 +414,7 @@ test('a write cut short by a hub that was killed is undone when it starts again'
   assert.deepEqual(recover(root), []);
   assert.equal(text(root, 'one.tsx'), 'mine\n');
   // And until that is sorted out by hand, nothing more is written.
-  assert.deepEqual(writePlan(root, planBack([turn])).why, { code: 'cut-short' });
+  assert.deepEqual(writePlan(root, planBack(turn)).why, { code: 'cut-short' });
 });
 
 /**
@@ -435,7 +451,7 @@ for (const links of [true, false]) {
     for (let nth = 1; !whole; nth++) {
       const { root, turn } = await turnOn(files, (at) => [...Object.keys(files).map((file) => edit(at, file, 'warm', 'light')), write(at, 'parts/new.tsx', 'const d = 1;\n')]);
       const written = reading(root);
-      assert.equal(writePlan(root, planBack([turn])).ok, true);
+      assert.equal(writePlan(root, planBack(turn)).ok, true);
       const asBefore = reading(root);
       whole = !killedAt(nth, () => writePlan(root, planAgain(turn)), { links });
       recover(root);
@@ -459,7 +475,7 @@ test('line ends and a byte-order mark come back exactly', async () => {
   ]);
   assert.equal(turn.incomplete, undefined);
   const after = Object.fromEntries(Object.keys(files).map((file) => [file, bytes(root, file)]));
-  assert.equal(writePlan(root, planBack([turn])).ok, true);
+  assert.equal(writePlan(root, planBack(turn)).ok, true);
   for (const [file, content] of Object.entries(files)) assert.ok(bytes(root, file).equals(Buffer.from(content, 'utf8')), file);
   assert.equal(writePlan(root, planAgain(turn)).ok, true);
   for (const file of Object.keys(files)) assert.ok(bytes(root, file).equals(after[file]), file);
@@ -474,7 +490,7 @@ test('line ends and a byte-order mark come back exactly', async () => {
     ];
   });
   assert.equal(shown.turn.incomplete, undefined);
-  assert.equal(writePlan(shown.root, planBack([shown.turn])).ok, true);
+  assert.equal(writePlan(shown.root, planBack(shown.turn)).ok, true);
   assert.ok(bytes(shown.root, 'crlf.tsx').equals(Buffer.from(crlf, 'utf8')));
   assert.ok(bytes(shown.root, 'bom.ts').equals(Buffer.from(bom, 'utf8')));
 });
@@ -486,7 +502,7 @@ test('files are told to be as before a record, as after it, or neither', async (
   ]);
   // As the agent left them: a hub that stopped while a version was tried finds it in.
   assert.deepEqual(standing(root, turn), { at: 'after' });
-  assert.ok(writePlan(root, planBack([turn])).ok);
+  assert.ok(writePlan(root, planBack(turn)).ok);
   // As before: the version was out already, or never went in.
   assert.deepEqual(standing(root, turn), { at: 'before' });
   // One file in and one out is neither: nothing is to be written from it.
@@ -544,7 +560,14 @@ describe('a note that is rejected', () => {
     assert.doesNotMatch(JSON.stringify(await state()), /card warm/);
 
     const before = runs().length;
+    // Only what was written is read again, not the whole project: the person waits.
+    const { index } = agent.hub;
+    const refresh = index.refresh;
+    let looks = 0;
+    index.refresh = (force) => (looks++, refresh.call(index, force));
     const rejected = await call('POST', '/api/reject', { id: 'p1' });
+    index.refresh = refresh;
+    assert.equal(looks, 0);
     assert.equal(rejected.status, 'landed');
     assert.equal(rejected.undo, true);
     assert.equal(rejected.direct, true);
@@ -736,22 +759,7 @@ describe('a note that is rejected', () => {
     await call('POST', '/api/dismiss', { ids: ['p4'] });
   });
 
-  test('a turn with other edits, or other changes meanwhile, is left to the agent', async () => {
-    writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
-    // Sent with another note in the same run: which file was for which note is not known.
-    plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
-    await call('POST', '/api/edits', note('p5', 'Make the card lighter'));
-    await call('POST', '/api/edits', { ...note('p5b', 'And the other one'), target: { parent: 'src/Card.tsx:1:27', callers: [], tag: 'section' } });
-    await call('POST', '/api/send', { ids: ['p5', 'p5b'] });
-    await settled('p5');
-    plan({ mode: 'hang' });
-    const shared = await call('POST', '/api/reject', { id: 'p5' });
-    assert.deepEqual(shared.notWritten, { code: 'other-changes' });
-    await until(async () => (await editOf('p5')).status === 'working', 'the agent to take it');
-    await call('POST', '/api/agent/stop');
-    await until(async () => !(await state()).agent.own.running, 'the run to stop');
-    await call('POST', '/api/dismiss', { ids: ['p5', 'p5b'] });
-
+  test('a turn with other changes meanwhile is left to the agent', async () => {
     // The person saves the stylesheet while the agent changes it.
     writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
     await answered('p6', [{ file: 'src/styles.css', from: 'red', to: 'pink' }], { sneaks: [{ file: 'src/styles.css', from: '.card', to: '.box' }] });
@@ -761,8 +769,7 @@ describe('a note that is rejected', () => {
     assert.equal(plainBack(sneaked.notWritten), 'src/styles.css was also changed by something besides the agent while it worked');
     assert.equal(text(root, 'src/styles.css'), '.box { color: pink; }\n');
     await until(async () => (await editOf('p6')).status === 'working', 'the agent to take it');
-    await call('POST', '/api/agent/stop');
-    await until(async () => !(await state()).agent.own.running, 'the run to stop');
+    await agent.stop();
     await call('POST', '/api/dismiss', { ids: ['p6'] });
   });
 
@@ -823,7 +830,7 @@ test('a run that changed a file that may hold secrets is not kept', async () => 
   // The nearest case that is kept and written: an .env.example changed in the same run.
   const example = await turnOn(files, (at) => [edit(at, 'src/Card.tsx', 'card warm', 'card light'), edit(at, '.env.example', 'PORT=3000', 'PORT=4000')]);
   assert.equal(example.turn.incomplete, undefined);
-  assert.deepEqual(writePlan(example.root, planBack([example.turn])), { ok: true, files: ['src/Card.tsx', '.env.example'] });
+  assert.deepEqual(writePlan(example.root, planBack(example.turn)), { ok: true, files: ['src/Card.tsx', '.env.example'] });
   assert.equal(text(example.root, '.env.example'), EXAMPLE);
   assert.equal(text(example.root, 'src/Card.tsx'), files['src/Card.tsx']);
 });

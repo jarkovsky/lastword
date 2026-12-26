@@ -126,9 +126,9 @@ export class Looks {
     return look && block?.isConnected ? { look, block } : null;
   }
 
-  /** The original of a note the agent has finished, or of one that failed after an earlier answer: the code may hold what was made before. */
+  /** The original of a note the agent has finished, or of one that failed and may have left something of it in the code. */
   finished(edit: Edit): Pictured | null {
-    return edit.status === 'landed' || (edit.status === 'failed' && edit.thread?.length) ? this.original(edit) : null;
+    return edit.status === 'landed' || (edit.status === 'failed' && (edit.thread?.length || edit.stopped)) ? this.original(edit) : null;
   }
 
   /** The same, with whether the element looks different now. A page takes a change of the code without a word, so it is looked at again. */

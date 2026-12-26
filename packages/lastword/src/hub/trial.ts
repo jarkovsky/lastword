@@ -80,7 +80,7 @@ export class Trial {
   takeOutBuilt(edit: InRound, number: number): boolean {
     const kept = this.ledger.usable(edit.id, number);
     if ('why' in kept) return false;
-    const done = this.ledger.write(planBack([kept.wrote]), edit, `took version ${number} of a note out again, once the page had its picture`);
+    const done = this.ledger.write(planBack(kept.wrote), edit, `took version ${number} of a note out again, once the page had its picture`);
     if (!done.ok) {
       edit.versions.refused = done.why;
       this.edits.log('failed', `Version ${number} goes back through the agent: Last Word was not certain it could take it out of the code itself.`);
@@ -98,7 +98,7 @@ export class Trial {
     if (!number) return true;
     this.endWatch(edit.id);
     const kept = this.ledger.usable(edit.id, number);
-    const plan = 'why' in kept ? ({ ok: false, why: kept.why } as const) : planBack([kept.wrote]);
+    const plan = 'why' in kept ? ({ ok: false, why: kept.why } as const) : planBack(kept.wrote);
     const done = this.ledger.write(plan, edit, `took version ${number} of a note out again, after the person tried it`);
     if (done.ok) {
       Object.assign(edit.versions, OUT_OF_CODE);
