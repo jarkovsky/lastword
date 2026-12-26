@@ -283,3 +283,19 @@ test('the button of a hidden editor is back at once when the page takes it out, 
     await tidy(page);
   }
 });
+
+test('the key of the send button sends after the card of a marker is closed, and the marker still has the keyboard', { skip, timeout: TIMEOUT }, async () => {
+  const page = await open();
+  try {
+    await retype(page, heading(page), 'What you get');
+    await recorded();
+    await clickMarker(page, heading(page), 'A text change');
+    await ui(page, '.popover .item').waitFor();
+    await page.keyboard.press('Escape');
+    await ui(page, '.popover').waitFor({ state: 'hidden' });
+    await page.keyboard.press('ControlOrMeta+Enter');
+    await until(async () => (await edits())[0].status !== 'pending', 'the change to be sent');
+  } finally {
+    await tidy(page);
+  }
+});

@@ -135,7 +135,7 @@ test('a command that is not understood changes nothing', () => {
   const run = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd: app, encoding: 'utf8' });
   // `--mcp` is no folder: it was meant as an option.
   for (const args of [['setup', '--root', '--mcp'], ['setup', '--other'], ['other']]) assert.equal(run(...args).status, 1, args.join(' '));
-  assert.match(run('setup', '--help').stdout, /^lastword: edit the copy/);
+  assert.match(run('setup', '--help').stdout, /^lastword: .*\n\nUsage/);
   assert.equal(readFileSync(join(app, 'vite.config.js'), 'utf8'), 'export default { plugins: [] };\n');
 });
 

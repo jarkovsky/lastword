@@ -15,7 +15,7 @@ import { findHub } from '../../dist/hub/ensure.js';
  * back when it leaves a dialog. So everything here goes through a real mouse
  * and keyboard.
  *
- * It needs a Chromium: the one `npx playwright-core install chromium` fetches,
+ * It needs a Chromium: the one `pnpm --filter lastword exec playwright-core install --no-shell chromium` fetches,
  * or an installed Chrome. Without either, the tests are skipped.
  *
  * The dev server a test file starts is given stand-ins for Claude Code and for
@@ -44,7 +44,8 @@ async function launch() {
   } catch {
     return null;
   }
-  for (const options of [{}, { channel: 'chrome' }]) {
+  // Playwright's `chromium` in full, not the headless shell it takes by default: that one cannot record a tab.
+  for (const options of [{ channel: 'chromium' }, { channel: 'chrome' }]) {
     try {
       return await chromium.launch({ ...options, args: [CAPTURE] });
     } catch {
@@ -555,7 +556,7 @@ export class Demo {
       return demo;
     }
     demo.#browser = await launch();
-    if (!demo.#browser) demo.skip = 'No Chromium to drive: run `npx playwright-core install chromium`, or install Chrome';
+    if (!demo.#browser) demo.skip = 'No Chromium to drive: run `pnpm --filter lastword exec playwright-core install --no-shell chromium`, or install Chrome';
     return demo;
   }
 

@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { packageVersion } from './version.js';
 
-const HELP = `lastword: edit the copy on your running page and hand the changes to your coding agent.
+const HELP = `lastword: edit the text of your running app in the browser.
 
 Usage
   lastword setup            Add Last Word to this project's Vite or Next.js config.
