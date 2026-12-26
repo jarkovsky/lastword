@@ -29,6 +29,8 @@ interface Seen {
   plain: boolean;
   stamp: Stamp | null;
   bytes: Buffer | null;
+  /** It changed while the census was taken. */
+  moved?: boolean;
 }
 
 /** For tests: called where another program may change the files while a census is taken. */
@@ -76,7 +78,8 @@ export class Census {
     });
     // Looked at once more when all is read, so that what is known is what the files hold at the end.
     await fewAtATime(read, async (file) => {
-      if (file.bytes?.length !== file.stamp?.size || !same(file.stamp, await stampAt(at(file.path)))) file.bytes = null;
+      file.moved = !same(file.stamp, await stampAt(at(file.path)));
+      if (file.moved || file.bytes?.length !== file.stamp?.size) file.bytes = null;
     });
     const unsettled = new Set<string>();
     await fewAtATime([...dirs], async ([dir, stamp]) => {
@@ -94,8 +97,17 @@ export class Census {
   /** What a file held: its bytes, null when there was no file, undefined when that is not known. */
   before(file: string): Buffer | null | undefined {
     const seen = this.files.get(file);
-    if (seen) return seen.bytes ?? undefined;
-    if (!this.whole) return undefined;
+    return seen ? (seen.bytes ?? undefined) : this.missing(file) === 'none' ? null : undefined;
+  }
+
+  /** Whether what a file held is not known because it changed, or came, while the census was taken. */
+  moved(file: string): boolean {
+    return this.files.get(file)?.moved ?? this.missing(file) === 'moved';
+  }
+
+  /** What it means that a file was not seen. */
+  private missing(file: string): 'none' | 'moved' | 'unknown' {
+    if (!this.whole || this.files.has(file)) return 'unknown';
     // Not seen: there was none, unless it is behind a link or in a folder not looked in, or came meanwhile.
     const parts = file.split('/');
     let listedIn = '';
@@ -105,10 +117,10 @@ export class Census {
         listedIn = dir;
         continue;
       }
-      if (NOT_LOOKED_IN.has(parts[i - 1]) || this.files.has(dir)) return undefined;
+      if (NOT_LOOKED_IN.has(parts[i - 1]) || this.files.has(dir)) return 'unknown';
       break;
     }
-    return this.unsettled.has(listedIn) ? undefined : null;
+    return this.unsettled.has(listedIn) ? 'moved' : 'none';
   }
 
   /** Whether a folder was there. */

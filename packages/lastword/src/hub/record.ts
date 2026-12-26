@@ -112,7 +112,7 @@ export class Turn {
     const dirs = new Set<string>();
     for (const [file, its] of named) {
       const made = this.made(file, its);
-      if (made === undefined) return incomplete('not-kept', file);
+      if (made === undefined) return incomplete(this.census.moved(file) ? 'changed-meanwhile' : 'not-kept', file);
       if (!made) return incomplete('changed-meanwhile', file);
       if (made.before !== made.after) files.push(asTurn(file, made));
       if (made.after === null || this.census.before(file) !== null) continue;

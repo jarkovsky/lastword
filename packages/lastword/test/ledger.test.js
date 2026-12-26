@@ -87,6 +87,23 @@ test('a note is put back only when all that was kept of its changes is still the
   assert.deepEqual(back(a, b), [['a.css', 'b.css'], 'one\n', 'one\n']);
 });
 
+test('a change that the agent has not told of yet is not put on record as somebody else\'s', () => {
+  const [before, first, second] = ['h1 { top: 0; }\np { top: 0; }\n', 'h1 { top: 1px; }\np { top: 0; }\n', 'h1 { top: 1px; }\np { top: 2px; }\n'];
+  const root = writeFiles(folder('ledger-early'), { 'a.css': second });
+  const { edits, ledger } = openProject(root, true);
+  for (const id of ['a', 'b']) edits.put(note(id));
+  const call = (from, to) => [{ tool: 'Edit', input: { old_string: from, new_string: to } }];
+  ran(ledger, edits.get('a'), { files: [{ file: 'a.css', before, after: first, calls: call('h1 { top: 0; }', 'h1 { top: 1px; }') }] });
+  // The next run has written the file, and the hub has not read yet that it did. The change lies right beside the first.
+  const files = [{ file: 'a.css', before: first, after: second, calls: call('p { top: 0; }', 'p { top: 2px; }') }];
+  ledger.began([edits.get('b')], { settle: () => null, wrote: () => {}, end: () => ({ files }) });
+  assert.deepEqual(ledger.putBack(edits.get('a'), 'a test').why, { code: 'changed-since', file: 'a.css' });
+  ledger.ended([]);
+  // Now it has. The two are told apart.
+  assert.equal(ledger.putBack(edits.get('a'), 'a test').ok, true);
+  assert.equal(readFileSync(join(root, 'a.css'), 'utf8'), 'h1 { top: 0; }\np { top: 2px; }\n');
+});
+
 test('nothing is kept of a note that is not there any more', () => {
   const root = writeFiles(folder('ledger-stateless'), { 'a.css': 'two\n' });
   const { edits, ledger } = openProject(root, true);

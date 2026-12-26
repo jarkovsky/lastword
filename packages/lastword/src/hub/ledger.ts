@@ -76,6 +76,8 @@ export class Ledger {
   private readonly dir: string;
   private readonly histories: Histories;
   private underWay: UnderWay | null = null;
+  /** What Last Word wrote itself while the census for the next run is taken, which may have read a file before that. */
+  private meanwhile = new Map<string, string | null>();
   private readonly notes = new Map<string, Kept>();
   /** How large the record of each note is. */
   private readonly sizes = new Map<string, number>();
@@ -108,8 +110,9 @@ export class Ledger {
 
   // ---- What the agent wrote ----
 
-  /** Whether what a run writes has to be known: it is on a note that can be turned down, or another such note is there. */
+  /** A run is to begin. Whether what it writes has to be known: it is on a note that can be turned down, or another such note is there. */
   follows(edits: Edit[]): boolean {
+    this.meanwhile.clear();
     return edits.some(pinned) || this.histories.open;
   }
 
@@ -119,6 +122,7 @@ export class Ledger {
    */
   began(edits: Edit[], turn: Turn): void {
     const note = edits.find(pinned);
+    for (const [file, text] of this.meanwhile) turn.wrote(file, text);
     this.underWay = { note: note?.id ?? '', builds: note?.versions?.turn === 'build', turn, files: [] };
     // What the build of a version wrote is not on record until it ends: nothing says it is known.
     if (!note || (inRound(note) && note.versions.turn)) return;
@@ -272,13 +276,14 @@ export class Ledger {
     for (const file of this.histories.of(id)) if (!this.settle(file)) return refused('being-changed', file);
     const lost = notIn(turns.flatMap((turn) => turn.changed ?? []), this.histories.changesOf(id));
     if (lost !== undefined) return refused('record-gone', lost);
+    const held = new Map<string, string | null>();
     for (const file of this.histories.of(id)) {
       const now = textIn(this.root, file);
       // A version that is in the code is no change to go on from: it comes out again.
       if (now === undefined || (now !== this.histories.held(file) && this.edits.all().some(holdsVersion))) return refused('changed-since', file);
-      this.histories.see(file, now);
+      held.set(file, now);
     }
-    const rest = this.histories.without(id);
+    const rest = this.histories.without(id, held);
     if ('why' in rest) return { ok: false, why: rest.why };
     const then = new Map(rest.map(({ file, history }) => [file, heldBy(history)]));
     // As they are on disk, which someone may have changed this moment: the agent, on the next note, or the person.
@@ -336,7 +341,13 @@ export class Ledger {
   retyped({ file, from, to }: FileChange, words: Swap): void {
     if (from === null || to === null) return;
     if (this.histories.has(file)) this.histories.add('', { file, before: from, after: to, calls: [asCall(from, words)] });
-    this.underWay?.turn.wrote(file, to);
+    this.wrote(file, to);
+  }
+
+  /** Last Word wrote a file itself, which is no work of the run that is under way or about to begin. */
+  private wrote(file: string, text: string | null): void {
+    if (this.underWay) this.underWay.turn.wrote(file, text);
+    else this.meanwhile.set(file, text);
   }
 
   /** Writes a plan into the code for a note. `did` says what the write is, for agents that read the code before it. */
@@ -347,7 +358,7 @@ export class Ledger {
     const written = plan.changes.filter(({ from, to }) => from !== to);
     edit.code = this.devServers.wrote(written.map(({ file, from, to }) => ({ file, ...(from === null ? { event: 'add' as const } : to === null ? { event: 'unlink' as const } : {}) })));
     this.index.reread(done.files);
-    for (const { file, to } of written) this.underWay?.turn.wrote(file, to);
+    for (const { file, to } of written) this.wrote(file, to);
     this.edits.carry(plan.changes);
     const note = lastAsked(edit).slice(0, MAX_SELF_NOTE);
     this.selfWrites.push(...done.files.map((file) => ({ number: ++this.written, file, did, note })));

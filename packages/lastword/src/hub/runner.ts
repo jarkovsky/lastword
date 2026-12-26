@@ -185,8 +185,6 @@ export class Runner {
 
   private async runEdits(taken: Edit[]): Promise<void> {
     const { agents, ledger, work, root } = this.hub;
-    const lastWord = [...this.unsaid, ...ledger.since(OWN_AGENT)];
-    this.unsaid = [];
     this.editing = true;
     agents.setOwn({ running: true });
     this.say('start', startLine(taken, this.hub.edits.all().filter((edit) => edit.status === 'sent').length));
@@ -196,6 +194,8 @@ export class Runner {
     const census = ledger.follows(taken) ? await Census.gather(root, {}, this.census) : undefined;
     this.census = census;
     if (this.closed) return;
+    const lastWord = [...this.unsaid, ...ledger.since(OWN_AGENT)];
+    this.unsaid = [];
     // The person may have stopped the agent meanwhile, or taken an edit back.
     const edits = taken.filter((edit) => work.holds(OWN_AGENT, edit.id));
     if (this.stopping || !edits.length) {

@@ -84,22 +84,31 @@ export class Histories {
     const more = last && calls && isRetyped(last) && isRetyped({ note, calls }) && last.nth > this.newest();
     this.keep(file, {
       before: first,
-      steps: more ? [...steps.slice(0, -1), { ...last, after, calls: [...last.calls!, ...calls] }] : [...steps, { nth: ++this.count, note, after, ...(calls ? { calls } : {}) }],
+      steps: more ? [...steps.slice(0, -1), { ...last, after, calls: [...last.calls!, ...calls] }] : [...steps, { nth: this.count + 1, note, after, ...(calls ? { calls } : {}) }],
     });
   }
 
   /** What a file holds now. When that is not what its history says, someone else changed it. */
   see(file: string, now: string | null): void {
     const history = this.files.get(file);
-    if (!history || heldBy(history) === now) return;
-    this.keep(file, { before: history.before, steps: [...history.steps, { nth: ++this.count, note: '', after: now }] });
+    if (history && heldBy(history) !== now) this.keep(file, this.found(history, now));
   }
 
-  /** The files that were changed for a note as they are without that, or why there is no telling. */
-  without(note: string): Rest[] | { why: Refusal<BackReason> } {
+  private found({ before, steps }: History, now: string | null): History {
+    return { before, steps: [...steps, { nth: this.count + 1, note: '', after: now }] };
+  }
+
+  /**
+   * The files that were changed for a note as they are without that, or why there is no telling. `held` says what they
+   * hold now. That is not put on record here: what looks like a change by someone else may be the agent's, which has
+   * not said so yet.
+   */
+  without(note: string, held = new Map<string, string | null>()): Rest[] | { why: Refusal<BackReason> } {
     const rest: Rest[] = [];
     for (const file of this.of(note)) {
-      const history = this.files.get(file)!;
+      const known = this.files.get(file)!;
+      const now = held.get(file);
+      const history = now === undefined || now === heldBy(known) ? known : this.found(known, now);
       const left = without(history, note);
       if ('why' in left) return { why: { code: left.why, file } };
       const others = left.steps.length > history.steps.findIndex((step) => step.note === note);
@@ -176,6 +185,7 @@ export class Histories {
   // ---- On disk ----
 
   private keep(file: string, history: History): void {
+    this.count = Math.max(this.count, ...history.steps.map((step) => step.nth));
     const path = join(this.dir, `${createHash('sha256').update(file).digest('hex').slice(0, 32)}.json`);
     const text = JSON.stringify({ file, ...history });
     if (history.steps.length) {
