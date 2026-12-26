@@ -175,7 +175,8 @@ async function keepsHiddenWords(page) {
     typed(page).evaluate((clone) => {
       const range = document.createRange();
       range.selectNodeContents([...clone.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.data.trim()));
-      return range.getBoundingClientRect().toJSON();
+      // Its first line: where a link takes two, the middle of both lies between them, outside the link.
+      return range.getClientRects()[0].toJSON();
     });
   const begin = async (of, fx) => {
     await click(page, of, fx);

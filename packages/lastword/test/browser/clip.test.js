@@ -580,14 +580,15 @@ test('the note box holds every one of its buttons, with a clip and without, with
   const page = await open();
   /** The buttons of the note box that are shown, and whether each lies inside the box. */
   const outside = async () => {
-    const box = await ui(page, '.sheet.note').boundingBox();
-    const buttons = await ui(page, '.sheet.note button:visible').all();
-    const out = [];
-    for (const button of buttons) {
-      const at = await button.boundingBox();
-      if (at.x < box.x || at.y < box.y || at.x + at.width > box.x + box.width || at.y + at.height > box.y + box.height) out.push(await button.innerText());
-    }
-    return { count: buttons.length, out };
+    const sheet = ui(page, '.sheet.note');
+    await sheet.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).filter((one) => one.effect.getTiming().iterations !== Infinity).map((one) => one.finished.catch(() => {}))));
+    // Measured in one go: the box may move between two questions to the page.
+    return sheet.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const buttons = [...element.querySelectorAll('button')].filter((button) => button.checkVisibility() && button.getClientRects().length);
+      const lies = (at) => at.left >= box.left && at.top >= box.top && at.right <= box.right && at.bottom <= box.bottom;
+      return { count: buttons.length, out: buttons.filter((button) => !lies(button.getBoundingClientRect())).map((button) => button.innerText) };
+    });
   };
   const control = ui(page, '.sheet.note .rec');
   try {

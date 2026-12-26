@@ -15,7 +15,7 @@ Run these in the root of the repository.
 | `pnpm test:browser` | Compile, then drive both demos in a real browser |
 | `pnpm dev`, in `examples/vite-demo` or `examples/next-demo` | Start a demo with the editor in it |
 
-The browser tests need a Chromium: an installed Chrome, or `pnpm --filter lastword exec playwright-core install chromium`. Without one they are skipped, and so is a demo whose dev server is already running.
+The browser tests need a Chromium: an installed Chrome, or `pnpm --filter lastword exec playwright-core install --no-shell chromium`. Without one they are skipped, and so is a demo whose dev server is already running.
 
 ## Where things are
 

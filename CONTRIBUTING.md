@@ -36,7 +36,7 @@ pnpm test:browser    # both demos in a real browser
 The browser tests need a Chromium. An installed Chrome will do, or fetch the one they are pinned to:
 
 ```sh
-pnpm --filter lastword exec playwright-core install chromium
+pnpm --filter lastword exec playwright-core install --no-shell chromium
 ```
 
 Without a browser they are skipped. With `LASTWORD_REQUIRE_BROWSER=1` they fail instead.

@@ -1055,7 +1055,8 @@ test('every keyboard shortcut does what it says', { skip, timeout: TIMEOUT }, as
   // (The caret is in a field of the editor's, where Alt+N types: the tool is clicked instead.)
   await click(page, ui(page, '.rail .tool[data-mode="note"]'));
   await mode('note');
-  await click(page, page.locator('.features h2'));
+  // Near its start: the marker of the note before sits where the words end.
+  await click(page, page.locator('.features h2'), 0.05);
   await noteField(page).waitFor();
   await page.keyboard.type('Written, then hidden');
   await page.keyboard.press('Alt+L');
