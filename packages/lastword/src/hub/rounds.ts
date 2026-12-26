@@ -5,9 +5,8 @@ import type { Notes } from './notes.js';
 import { type Restored, planAgain } from './restore.js';
 import { OUT_OF_CODE, type Trial } from './trial.js';
 
-/** How long a page has to take the picture of a version, and how long when none is open: one that is loading again is back sooner. */
+/** How long a page has to take the picture of a version. */
 const PICTURE_MS = 20_000;
-const NO_PAGE_MS = 4_000;
 const MAX_SAYS = 160;
 
 /** The versions a page asks for with a note: how many, and nothing else. */
@@ -47,6 +46,8 @@ function goOn(edit: InRound): void {
 
 /** A round builds, pictures and takes out each version of a note. However it ends, the code is put back first. */
 export class Rounds {
+  /** How long the picture is waited for when no page is open: one that is loading again is back sooner. */
+  noPageMs = 4_000;
   /** How many pages are open: with none, nobody takes the picture of a version. */
   private pages = 0;
   /** The wait for the picture of each note's version. */
@@ -160,7 +161,7 @@ export class Rounds {
     this.endWait(edit.id);
     const number = edit.versions.waiting;
     if (!number || edit.status !== 'working') return;
-    const wait = setTimeout(() => this.pictured(edit, number, 'unseen'), this.pages ? PICTURE_MS : NO_PAGE_MS);
+    const wait = setTimeout(() => this.pictured(edit, number, 'unseen'), this.pages ? PICTURE_MS : this.noPageMs);
     this.waits.set(edit.id, wait.unref());
   }
 

@@ -1,12 +1,22 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startHub } from '../dist/hub/server.js';
 
 /** What the unit tests share: small projects on disk, the stamps a page would send for them, and a way to talk to a hub. */
 
-/** A new empty folder, by its real path: on macOS the temporary folder is reached through a link. */
-export const folder = (prefix) => realpathSync(mkdtempSync(join(tmpdir(), `lw-${prefix}-`)));
+const folders = [];
+// Each test file is a process of its own, so this is when the file ends.
+process.on('exit', () => folders.forEach((path) => rmSync(path, { recursive: true, force: true })));
+
+/** A new empty folder that is gone when the test file ends, by its real path: macOS reaches the temporary one through a link. */
+export function folder(prefix) {
+  const path = realpathSync(mkdtempSync(join(tmpdir(), `lw-${prefix}-`)));
+  folders.push(path);
+  return path;
+}
 
 /** Writes files by their path in `root`, making the folders they need. A value that is not a string is written as JSON. */
 export function writeFiles(root, files) {
@@ -45,7 +55,7 @@ export function talkTo(hub) {
 export const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Asks `check` again and again until it gives something, and gives that; fails the test when `ms` go by first. */
-export async function until(check, what, ms = 8000) {
+export async function until(check, what, ms = 10_000) {
   for (const end = Date.now() + ms; Date.now() < end; await pause(40)) {
     const found = await check();
     if (found) return found;
@@ -53,8 +63,54 @@ export async function until(check, what, ms = 8000) {
   assert.fail(`timed out waiting for ${what}`);
 }
 
-/** The runs of the stand-in for Claude Code (`fixtures/fake-claude.mjs`), as it logs them in `log`, oldest first. */
-export const runsIn = (log) => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+/** The script that stands in for Claude Code. It logs each run, and does what the plan it is given says. */
+export const CLAUDE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
+
+/**
+ * A hub that runs the stand-in for Claude Code on the project in `root`, and what a test asks of both. It can be
+ * closed and started again, on the same project. One at a time in a test file: the stand-in reads one plan.
+ */
+export async function agentHub(root, options = {}) {
+  const log = join(root, '.lastword', 'runs.jsonl');
+  const planFile = join(root, '.lastword', 'plan.json');
+  mkdirSync(dirname(log), { recursive: true });
+
+  const agent = {
+    hub: null,
+    start: async (others = {}) => {
+      Object.assign(process.env, { FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_PLAN: planFile });
+      agent.hub = await startHub(root, { agent: { command: CLAUDE }, ...options, ...others });
+      if (agent.hub.runner) await until(async () => (await agent.state()).agent.own?.available, 'the stand-in to be found');
+    },
+    close: () => agent.hub.close(),
+    restart: async (others) => {
+      await agent.close();
+      await agent.start(others);
+    },
+    call: (method, path, body) => talkTo(agent.hub)(method, path, body),
+    state: () => agent.call('GET', '/api/state'),
+    editOf: async (id) => (await agent.state()).edits.find((edit) => edit.id === id),
+    /** What the page's activity says, a line each. */
+    activity: async () => (await agent.state()).activity.map((line) => `${line.kind}: ${line.text}`),
+    /** Says what the stand-in does from its next run on: see the head of `fixtures/fake-claude.mjs`. */
+    plan: (value) => writeFileSync(planFile, JSON.stringify(value)),
+    /** The runs of the stand-in, oldest first. */
+    runs: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []),
+    /** Waits until no run is going and an edit is done, or is as `check` says, and gives the edit. */
+    settled: (id, check = ({ status }) => ['landed', 'failed'].includes(status)) =>
+      until(async () => {
+        const edit = await agent.editOf(id);
+        return edit && check(edit) && !(await agent.state()).agent.own.running && edit;
+      }, `${id} to be done`),
+    /** Has the run that is going stopped, and waits until it is. */
+    stop: async () => {
+      await agent.call('POST', '/api/agent/stop', {});
+      await until(async () => !(await agent.state()).agent.own.running, 'the run to stop');
+    },
+  };
+  await agent.start();
+  return agent;
+}
 
 /** The work a run was handed: the JSON at the end of its prompt. */
 export const workOf = (run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1));

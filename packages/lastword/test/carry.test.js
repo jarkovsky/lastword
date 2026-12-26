@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
 import { carryStamps } from '../dist/hub/carry.js';
 import { stampSource } from '../dist/core/stamp.js';
 import { startHub } from '../dist/hub/server.js';
-import { folder, runsIn, stampOf, talkTo, until, workOf, writeFiles } from './support.js';
+import { agentHub, folder, stampOf, talkTo, workOf, writeFiles } from './support.js';
 
 /**
  * The places a note holds of its element, carried across a change of the file that the hub knows whole. Each case
@@ -92,33 +91,14 @@ test('lines that are the same as their neighbours are carried by where they stan
 });
 
 // The hub with its own agent, which the stand-in plays: the note's places follow what the agent wrote, and what the hub put back.
-const claude = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
-let root;
-let planFile;
-let log;
-
-before(() => {
-  root = folder('carry');
-  writeFiles(root, { 'src/App.tsx': APP });
-  mkdirSync(join(root, '.lastword'), { recursive: true });
-  planFile = join(root, '.lastword', 'plan.json');
-  log = join(root, '.lastword', 'runs.jsonl');
-  process.env.FAKE_CLAUDE_PLAN = planFile;
-  process.env.FAKE_CLAUDE_LOG = log;
-});
-
-after(() => {
-  delete process.env.FAKE_CLAUDE_PLAN;
-  delete process.env.FAKE_CLAUDE_LOG;
-});
+const root = writeFiles(folder('carry'), { 'src/App.tsx': APP });
 
 test("a note's places follow what the hub's own agent wrote, and what the hub put back, and the agent is pointed at where its element is now", async () => {
-  const hub = await startHub(root, { agent: { command: claude }, direct: true });
-  const call = talkTo(hub);
-  const note = async (id) => (await call('GET', '/api/state')).edits.find((edit) => edit.id === id);
-  const done = (id) => until(async () => (await note(id))?.status === 'landed' && !(await call('GET', '/api/state')).agent.own.running, `${id} to be done`);
+  const agent = await agentHub(root, { direct: true });
+  const { call, plan } = agent;
+  const note = agent.editOf;
+  const done = agent.settled;
   try {
-    await until(async () => (await call('GET', '/api/state')).agent.own?.available, 'the stand-in to be found');
     const chain = [stampAt(APP, 'h2'), stampAt(APP, 'section'), stampAt(APP, 'main')];
     // A second note, on the other heading, which the agent does not touch: its places move with the lines all the same.
     const other = [stampAt(APP, 'h2', 1), stampAt(APP, 'section', 1), stampAt(APP, 'main')];
@@ -137,13 +117,13 @@ test("a note's places follow what the hub's own agent wrote, and what the hub pu
     });
     await call('POST', '/api/edits', pinned('c1', chain, 'Add a badge that says New'));
     await call('POST', '/api/edits', pinned('c2', other, 'Bolder'));
-    writeFileSync(planFile, JSON.stringify({
+    plan({
       mode: 'apply',
       changes: [
         { file: 'src/App.tsx', from: "import { Card } from './Card';", to: "import { Badge } from './Badge';\nimport { Card } from './Card';" },
         { file: 'src/App.tsx', from: '        <h2>Everything you need to succeed</h2>', to: '        <h2>\n          Everything you need to succeed <Badge>New</Badge>\n        </h2>' },
       ],
-    }));
+    });
     await call('POST', '/api/send', { ids: ['c1'] });
     await done('c1');
     assert.equal(readFileSync(join(root, 'src/App.tsx'), 'utf8'), BADGED);
@@ -151,10 +131,10 @@ test("a note's places follow what the hub's own agent wrote, and what the hub pu
     assert.deepEqual([moved.target.parent, ...moved.target.callers], [stampAt(BADGED, 'h2'), stampAt(BADGED, 'section'), stampAt(BADGED, 'main')]);
     assert.deepEqual([(await note('c2')).target.parent, ...(await note('c2')).target.callers], [stampAt(BADGED, 'h2', 1), stampAt(BADGED, 'section', 1), stampAt(BADGED, 'main')]);
     // The agent that takes the other note is pointed at where its heading is now.
-    writeFileSync(planFile, JSON.stringify({ mode: 'apply' }));
+    plan({ mode: 'apply' });
     await call('POST', '/api/send', { ids: ['c2'] });
     await done('c2');
-    const handed = workOf(runsIn(log).at(-1)).edits[0];
+    const handed = workOf(agent.runs().at(-1)).edits[0];
     assert.equal(handed.element.at, stampAt(BADGED, 'h2', 1));
 
     // Rejected, the hub puts the code back itself, and the places go back with it.
@@ -165,7 +145,7 @@ test("a note's places follow what the hub's own agent wrote, and what the hub pu
     assert.deepEqual([back.target.parent, ...back.target.callers], chain);
     assert.deepEqual([(await note('c2')).target.parent, ...(await note('c2')).target.callers], other);
   } finally {
-    await hub.close();
+    await agent.close();
   }
 });
 

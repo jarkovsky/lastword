@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, realpathSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { findHub, hubFile } from '../dist/hub/ensure.js';
 import { withLastWord } from '../dist/next.js';
+import { folder } from './support.js';
 
 const started = [];
 const storybook = process.env.STORYBOOK;
@@ -21,12 +21,11 @@ after(() => {
   }
 });
 
-const project = () => realpathSync(mkdtempSync(join(tmpdir(), 'lw-next-')));
 const theirs = { reactStrictMode: true, turbopack: { rules: { '*.svg': { loaders: ['their-loader'] } } } };
 
 test('next dev gets the loader beside the rules the app has, and a hub is started', async () => {
   delete process.env.STORYBOOK;
-  const root = project();
+  const root = folder('next');
   const config = await withLastWord(theirs, { root, agent: false, direct: false })('phase-development-server', {});
   const hub = await findHub(root);
   started.push(hub.pid);
@@ -41,7 +40,7 @@ test('next dev gets the loader beside the rules the app has, and a hub is starte
 
 test('a rule the app has for the same files still runs, after the loader has seen the code as it was written', async () => {
   delete process.env.STORYBOOK;
-  const root = project();
+  const root = folder('next');
   const one = { loaders: ['one-loader'], condition: 'browser' };
   const rules = { '*.svg': { loaders: ['svg-loader'] }, '*.tsx': one, '*.jsx': ['short-loader', one] };
   const config = await withLastWord({ turbopack: { rules } }, { root, agent: false, direct: false })('phase-development-server', {});
@@ -57,7 +56,7 @@ test('a rule the app has for the same files still runs, after the loader has see
 
 test('a build gets the config as it was written, and nothing is started', async () => {
   delete process.env.STORYBOOK;
-  const root = project();
+  const root = folder('next');
   for (const phase of ['phase-production-build', 'phase-production-server', 'phase-test', 'phase-export']) {
     assert.equal(await withLastWord(theirs, { root })(phase, {}), theirs);
   }
@@ -68,7 +67,7 @@ test('a build gets the config as it was written, and nothing is started', async 
 
 test('Storybook, which reads the config as next dev does, gets it as it was written too', async () => {
   process.env.STORYBOOK = 'true';
-  const root = project();
+  const root = folder('next');
   assert.equal(await withLastWord(theirs, { root })('phase-development-server', {}), theirs);
   assert.equal(existsSync(hubFile(root)), false);
 });

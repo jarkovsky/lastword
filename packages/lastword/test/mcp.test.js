@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -15,7 +14,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { ErrorCode, ListResourcesResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { projectId } from '../dist/hub/id.js';
 import { startHub } from '../dist/hub/server.js';
-import { FILM, clipOf, writeFiles } from './support.js';
+import { FILM, clipOf, folder, writeFiles } from './support.js';
 import { CHANNEL_INSTRUCTIONS, CHANNEL_MESSAGE, DATA_NOTICE, INSTRUCTIONS } from '../dist/agent/guide.js';
 import { describeSelfWrites } from '../dist/agent/describe.js';
 import { stepsFor } from '../dist/agent/steps.js';
@@ -71,7 +70,7 @@ async function connect(...more) {
 
 before(async () => {
   // A monorepo: the agent works at the top, the dev server runs in apps/web.
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'lw-mcp-')));
+  root = folder('mcp');
   app = join(root, 'apps', 'web');
   mkdirSync(join(app, 'src'), { recursive: true });
   writeFileSync(join(app, 'package.json'), '{"name":"web"}');
@@ -431,7 +430,7 @@ test('a wait the agent cancels stops at once, and the bridge goes on answering',
 });
 
 test('what a cancelled wait had already taken is handed to the next one, with what the dev server changed itself', async () => {
-  const project = realpathSync(mkdtempSync(join(tmpdir(), 'lw-mcp-cancel-')));
+  const project = folder('mcp-cancel');
   const taking = Promise.withResolvers();
   const cancelled = Promise.withResolvers();
   let left = { lastWord: [{ file: 'src/App.tsx', did: 'put back as it was', note: 'Quieter' }], edits: [edit('taken', 'Old words', 'New words')], variations: [], again: [] };

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { analyzeMarkdown } from '../dist/core/markdown.js';
 import { ProjectIndex } from '../dist/core/project.js';
+import { folder } from './support.js';
 
 const texts = (code, file = 'post.md') => analyzeMarkdown(code, file).literals.map((literal) => literal.value);
 
@@ -104,7 +104,7 @@ test('says where each piece is written', () => {
 });
 
 test('the project index finds rendered text in Markdown, also after a renderer curled its quotes', () => {
-  const root = mkdtempSync(join(tmpdir(), 'lw-md-'));
+  const root = folder('md');
   mkdirSync(join(root, 'content'));
   writeFileSync(join(root, 'content/about.mdx'), '# About us\n\nWe\'re a "small" team -- and proud of it...\n');
   const index = new ProjectIndex(root);
