@@ -43,7 +43,7 @@ test('a hub that was not asked to runs no agent of its own', async () => {
   }
 });
 
-test('what the person sends is made in the code by the agent the hub runs, and the page can follow it', async () => {
+test('what the person sends is made in the code, and the page can follow it', async () => {
   plan({ mode: 'apply', delay: 300, reply: 'The heading is changed.' });
   await call('POST', '/api/edits', edit('r1', 'Old words', 'New words'));
   await call('POST', '/api/send', {});
@@ -72,7 +72,7 @@ test('what the person sends is made in the code by the agent the hub runs, and t
   assert.ok(run.prompt.indexOf('"to": "New words"') > run.prompt.indexOf(DATA_NOTICE));
 });
 
-test('the next batch goes on in the same conversation, with the model and the effort the person chose', async () => {
+test('the next batch goes on in the same conversation, with the model chosen', async () => {
   plan({ mode: 'apply' });
   assert.equal((await call('POST', '/api/agent/settings', { model: 'haiku' })).agent.own.model, 'haiku');
   // A name that could not be a model is not passed on to a command line.
@@ -95,7 +95,7 @@ test('the next batch goes on in the same conversation, with the model and the ef
   assert.match(run.prompt, /^The person sent more from Last Word\./);
 });
 
-test('a message about the page is answered in the conversation and is not kept as a change', async () => {
+test('a message about the page is answered, and is not kept as a change', async () => {
   plan({ mode: 'apply' });
   const note = { ...edit('r3', '', ''), kind: 'note', note: 'Make the tone warmer', target: { callers: [], tag: 'page' }, resolution: undefined };
   await call('POST', '/api/edits', note);
@@ -109,7 +109,7 @@ test('a message about the page is answered in the conversation and is not kept a
   assert.match(runs().at(-1).prompt, /"about": "the whole page"/);
 });
 
-test('a run that prints its answer and nothing before it is not taken for a conversation that could not be picked up', async () => {
+test('a run that prints only its answer is still a conversation picked up', async () => {
   // Claude Code's stream begins with a line about the session; an agent with nothing to change may answer straight after it.
   plan({ mode: 'apply' });
   const from = runs().length;
@@ -167,7 +167,7 @@ test('the person can stop a run, and what it had in hand waits on the page again
   assert.deepEqual((({ kind, text }) => [kind, text])((await state()).activity.at(-1)), ['stopped', 'Stopped.']);
 });
 
-test('other wordings are written without tools and shown to the person, by one run for each request', async () => {
+test('other wordings are written without tools, by one run for each request', async () => {
   // Slow enough that the hub looks for work again while the runs are still going.
   plan({ mode: 'apply', delay: 700 });
   const before = runs().length;
@@ -231,7 +231,7 @@ const handed = (id) => {
   return { prompt: run.prompt, edit: workOf(run).edits.find((item) => item.id === id) };
 };
 
-test('a note is a conversation: an answer goes on from what was said, and a note that is turned down is put back by the agent', async () => {
+test('an answer to a note goes on from what was said, and a rejection puts it back', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
   plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
   await call('POST', '/api/edits', cardNote('t1', 'Make the card lighter'));
@@ -310,7 +310,7 @@ test('a note is a conversation: an answer goes on from what was said, and a note
   assert.equal(existsSync(kept), false);
 });
 
-test('a note whose run is stopped after the agent changed the code stands answered, says so, and is rejected or resolved; one stopped before any change waits unsent', async () => {
+test('a note stopped after the code changed can be rejected or resolved', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
   const stop = async (id) => {
     await agent.stop();
@@ -373,7 +373,7 @@ test('a note whose run is stopped after the agent changed the code stands answer
   plan({ mode: 'apply' });
 });
 
-test('only a note the agent has answered is answered back, and an answer that is taken back leaves the note as it stood', async () => {
+test('only a note the agent has answered is answered back', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
   plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
   await call('POST', '/api/edits', cardNote('t2', 'Make the card lighter'));
@@ -418,7 +418,7 @@ test('only a note the agent has answered is answered back, and an answer that is
   await call('POST', '/api/dismiss', { ids: ['t2'] });
 });
 
-test('what a run replaced while it had several edits is handed back as possibly another edit\'s', async () => {
+test("what a run with several edits replaced may be another edit's", async () => {
   writeFileSync(join(root, 'src/Card.tsx'), 'export const Card = () => <div className="card warm">Hi</div>;\n');
   plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
   const words = edit('t3-text', 'Hi', 'Hello', {
@@ -447,7 +447,7 @@ test('what a run replaced while it had several edits is handed back as possibly 
   await call('POST', '/api/dismiss', { ids: ['t3', 't3-text'] });
 });
 
-test('the agent is handed the pictures of a clip as files it reads in the project, and told what they are', async () => {
+test('the agent is handed the pictures of a clip as files, and told what they are', async () => {
   plan({ mode: 'apply' });
   const note = { ...edit('k1', 'Old words', ''), kind: 'note', note: 'The heading jumps when the page loads', resolution: undefined };
   await call('POST', '/api/edits', note);
@@ -475,7 +475,7 @@ test('the agent is handed the pictures of a clip as files it reads in the projec
   assert.equal(existsSync(join(root, '.lastword/clips/k1')), false);
 });
 
-test('a clip on an element hands the agent what moved there as numbers, and its film to no agent', async () => {
+test('the agent gets what moved in a clip as numbers, and no agent its film', async () => {
   plan({ mode: 'apply' });
   const note = { ...edit('k2', 'Old words', ''), kind: 'note', note: 'The heading should settle more softly', resolution: undefined };
   await call('POST', '/api/edits', note);
@@ -553,7 +553,7 @@ test('without Claude Code the page is told why, and what was sent waits', async 
   }
 });
 
-test('the agent is a session of its own: what made the dev server part of a Claude Code session is left out, and what sets Claude Code up stays', async () => {
+test('the agent starts as a session of its own, set up as the person has it', async () => {
   // What a Claude Code session sets for what it runs, as for a dev server started from its terminal.
   const session = {
     CLAUDECODE: '1',
@@ -586,7 +586,7 @@ test('the agent is a session of its own: what made the dev server part of a Clau
   }
 });
 
-test('an answer that comes in two pieces which part a character reads as it was written', async () => {
+test('an answer cut in the middle of a character reads as it was written', async () => {
   plan({ mode: 'apply', reply: 'Déjà fait, café ☕', split: true });
   const message = { ...edit('m1', '', ''), kind: 'note', note: 'Is it done?', target: { callers: [], tag: 'page' }, resolution: undefined };
   await call('POST', '/api/edits', message);
@@ -595,7 +595,7 @@ test('an answer that comes in two pieces which part a character reads as it was 
   assert.ok((await state()).activity.some((line) => line.text === 'Déjà fait, café ☕'));
 });
 
-test('a run that does not end when it is asked to is ended, and the next one goes ahead', async () => {
+test('a run that does not end when asked to is ended, and the next goes ahead', async () => {
   plan({ mode: 'hang', stubborn: true });
   const from = runs().length;
   await call('POST', '/api/edits', edit('s1', 'Some words', 'Other words'));

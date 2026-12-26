@@ -110,7 +110,7 @@ test('setup --channel connects an agent that an edit wakes, and says how to star
   assert.deepEqual(connected(), { command: 'node', args: bridge });
 });
 
-test('setup connects an agent in an .mcp.json that lists no server yet, and leaves one it cannot read alone', () => {
+test('setup --mcp adds to an .mcp.json, and leaves one it cannot read alone', () => {
   const app = folder('setup-mcp');
   mkdirSync(join(app, 'node_modules/lastword/dist'), { recursive: true });
   writeFileSync(join(app, 'node_modules/lastword/dist/cli.js'), '');
@@ -155,7 +155,7 @@ test('a command that is not understood changes nothing', () => {
   assert.equal(readFileSync(join(app, 'vite.config.js'), 'utf8'), 'export default { plugins: [] };\n');
 });
 
-test('setup installs nothing by itself, and connects no agent to a package that is not there', () => {
+test('setup installs nothing, and connects no agent to a package that is missing', () => {
   // Stand-ins for the package managers, first on the PATH: each would write down how it was called.
   const bin = folder('setup-bin');
   const calls = join(bin, 'calls.txt');

@@ -38,7 +38,7 @@ test('next dev gets the loader beside the rules the app has, and a hub is starte
   assert.deepEqual(taken, ['app/layout.js', 'app/page.jsx', 'app/page.tsx']);
 });
 
-test('a rule the app has for the same files still runs, after the loader has seen the code as it was written', async () => {
+test('a rule the app has for the same files still runs, after the loader', async () => {
   delete process.env.STORYBOOK;
   const root = folder('next');
   const one = { loaders: ['one-loader'], condition: 'browser' };
@@ -65,7 +65,7 @@ test('a build gets the config as it was written, and nothing is started', async 
   assert.equal(existsSync(hubFile(root)), false);
 });
 
-test('Storybook, which reads the config as next dev does, gets it as it was written too', async () => {
+test('Storybook gets the config as it was written', async () => {
   process.env.STORYBOOK = 'true';
   const root = folder('next');
   assert.equal(await withLastWord(theirs, { root })('phase-development-server', {}), theirs);

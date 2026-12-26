@@ -4,13 +4,13 @@ import { agentWhy, handedLine, plainBack, plainTry, plainWhy, savedRefusal, tryW
 
 const GENERAL = 'Last Word was not sure where these words are written';
 
-test('a reason for not writing a text is told in plain words, and one that is not known in general ones', () => {
+test('every reason for not writing a text is told in plain words', () => {
   assert.equal(plainWhy({ code: 'ambiguous' }), 'these words are written in more than one place');
   assert.equal(plainWhy({ code: 'in-package' }), 'these words are also written in a package the app uses');
   assert.equal(plainWhy({ code: 'some-code-added-later' }), GENERAL);
 });
 
-test('a reason kept as a sentence by an earlier version of Last Word gets the general line, wherever it is shown', () => {
+test('a reason kept by an earlier version of Last Word gets the general line', () => {
   const saved = savedRefusal('the text is not written in one known place (ambiguous)');
   assert.equal(plainWhy(saved), GENERAL);
   assert.equal(plainBack(saved), 'Last Word was not sure it could put it back exactly');
@@ -20,7 +20,7 @@ test('a reason kept as a sentence by an earlier version of Last Word gets the ge
   assert.equal(savedRefusal(undefined), undefined);
 });
 
-test('the card of a text says whether the agent is about to do it, is doing it or did it, and a note or a waiting text says nothing', () => {
+test('the card of a text says where the agent is with it', () => {
   const text = { kind: 'text', before: 'Same words', after: 'Other words', notWritten: { code: 'ambiguous' } };
   const line = (status, more = {}) => agentWhy({ ...text, status, ...more });
   assert.equal(line('sent'), 'This one goes to the agent: these words are written in more than one place.');
@@ -41,7 +41,7 @@ test('the line in the activity names the text by its first words', () => {
   );
 });
 
-test('a reason for not putting back a note names the file it is about, and the files that could not go back', () => {
+test('a reason for not putting back a note names the file it is about', () => {
   assert.equal(plainBack({ code: 'changed-since', file: 'src/a.tsx' }), 'src/a.tsx has changed since the agent wrote it');
   assert.equal(plainBack({ code: 'secret', file: '.env.local' }), '.env.local may hold secrets, so Last Word keeps no copy of it');
   assert.equal(
@@ -53,7 +53,7 @@ test('a reason for not putting back a note names the file it is about, and the f
   assert.equal(plainBack({ code: 'some-code-added-later' }), 'Last Word was not sure it could put it back exactly');
 });
 
-test('the card of a note that was turned down says why the agent puts it back and not Last Word', () => {
+test('the card of a rejected note says why the agent puts it back', () => {
   const note = { kind: 'note', undo: true, before: 'Hi', after: '', note: 'Lighter', notWritten: { code: 'changed-since', file: 'src/Card.tsx' } };
   assert.equal(agentWhy({ ...note, status: 'sent' }), 'The agent is putting this back. Last Word did not do it itself: src/Card.tsx has changed since the agent wrote it.');
   assert.equal(agentWhy({ ...note, status: 'landed' }), 'The agent was asked to put this back. Last Word did not do it itself: src/Card.tsx has changed since the agent wrote it.');
@@ -66,7 +66,7 @@ test('the card of a note that was turned down says why the agent puts it back an
   );
 });
 
-test('a version is checked against the code it was built from, and what is said of it says so', () => {
+test('what is said of a version compares the code with what it was built from', () => {
   assert.equal(plainTry({ code: 'changed-since', file: 'src/App.tsx' }), 'src/App.tsx has changed since this version was built');
   assert.equal(
     plainTry({ code: 'cut-short' }),
@@ -78,7 +78,7 @@ test('a version is checked against the code it was built from, and what is said 
   assert.equal(plainTry({ code: 'some-code-added-later' }), 'Last Word was not sure it could put it in exactly');
 });
 
-test('the card of a note whose version was not put in to try says why, and says nothing once one is in the code', () => {
+test('the card says why a version was not put in, until one is', () => {
   const note = { kind: 'note', before: '', after: '', note: 'Other layouts', status: 'landed', versions: { count: 2, list: [], refused: { code: 'changed-since', file: 'src/App.tsx' } } };
   assert.equal(tryWhy(note), 'Last Word did not put it in the code: src/App.tsx has changed since this version was built.');
   // Tried, or not refused: nothing to say. A version left in the code says why in a line of its own.

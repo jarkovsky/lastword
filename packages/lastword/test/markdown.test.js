@@ -103,7 +103,7 @@ test('says where each piece is written', () => {
   assert.equal('A \\* star\n'.slice(escaped.range.start, escaped.range.end), 'A \\* star');
 });
 
-test('the project index finds rendered text in Markdown, also after a renderer curled its quotes', () => {
+test('the project index finds Markdown text, also after its quotes were curled', () => {
   const root = folder('md');
   mkdirSync(join(root, 'content'));
   writeFileSync(join(root, 'content/about.mdx'), '# About us\n\nWe\'re a "small" team -- and proud of it...\n');

@@ -37,7 +37,7 @@ test('text between tags is replaced, and nothing around it', () => {
   assert.equal(changed(code, 'a.tsx', 'Old words', 'New words'), 'export const A = () => <h1 className="big">New words</h1>;\n');
 });
 
-test('text over several lines keeps its lines and its indentation when there are words enough', () => {
+test('text over several lines keeps its lines when there are words enough', () => {
   const code = ['<p>', '  One two three', '  four five six', '</p>', ''].join('\n');
   const next = changed(code, 'a.jsx', 'One two three four five six', 'Seven eight nine ten eleven twelve');
   assert.equal(next.split('\n').length, code.split('\n').length);
@@ -116,7 +116,7 @@ test('a string found by its words alone is changed only where copy is kept', () 
   assert.equal(changed("label(cond ? 'Yes' : 'No');", 'a.ts', 'Yes', 'Sure'), "label(cond ? 'Sure' : 'No');");
 });
 
-test('a string in a list of objects, where the element that shows it was followed to, keeps everything around it', () => {
+test('a string in a list of objects keeps everything around it', () => {
   const code = [
     'const pains = [',
     "  { before: 'Manual exports.', after: 'Data that updates automatically.' },",

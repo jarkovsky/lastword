@@ -54,7 +54,7 @@ test('the root layout the loader compiles holds nothing of the run it was compil
   assert.ok(code.includes(loaderExpression(hubFile(root))), 'the layout reads the hub file when it renders');
 });
 
-test('every root layout gets the editor, wherever Next.js lets an app keep one, and nothing else does', async () => {
+test('every root layout gets the editor, and nothing else does', async () => {
   const root = folder('layouts');
   const layout = 'export default function Layout({ children }) {\n  return <html><body>{children}</body></html>;\n}\n';
   const editor = loaderExpression(hubFile(root));

@@ -36,6 +36,6 @@ test('a colour a browser keeps in another space is read in that space', () => {
   assert.deepEqual(shade('lch(100 0 0)'), { luminance: 1, alpha: 1 });
 });
 
-test('what it cannot read is said to be nothing, so the tone is read from somewhere else', () => {
+test('a colour it cannot read is said to be nothing', () => {
   for (const value of ['', 'transparent', 'currentcolor', 'hsl(0 0% 50%)', 'rgb(a b c)', 'not a colour']) assert.equal(shadeOf(value), null, value);
 });

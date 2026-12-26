@@ -35,7 +35,7 @@ async function turnOn(files, agent) {
 
 // ---- What is kept ----
 
-test('what a turn keeps is what the files held before the run and hold after it, byte for byte', async () => {
+test('a turn keeps what the files held before and after it, byte for byte', async () => {
   const { root, turn } = await turnOn(
     { 'src/Card.tsx': 'export const Card = () => <div className="card warm">Hi</div>;\n', 'src/App.tsx': 'export const App = () => null;\n' },
     (at) => [
@@ -60,7 +60,7 @@ test('what a turn keeps is what the files held before the run and hold after it,
   assert.equal(turn.files.some((one) => one.file === 'src/App.tsx'), false);
 });
 
-test('a file the calls do not explain was changed by something besides the agent, and the turn is not kept', async () => {
+test('a turn is not kept when something besides the agent changed a file', async () => {
   const { turn } = await turnOn({ 'src/Card.tsx': 'export const Card = () => <div className="card warm">Hi</div>;\n' }, (at) => {
     const call = edit(at, 'src/Card.tsx', 'card warm', 'card light');
     // The person saves the same file in their editor while the agent works.
@@ -74,7 +74,7 @@ test('a file the calls do not explain was changed by something besides the agent
   assert.equal(alone.turn.incomplete, undefined);
 });
 
-test('a file outside the project, behind a link, in a folder not looked in, too large or not text is not kept', async () => {
+test('a file outside the project, behind a link or too large is not kept', async () => {
   const outsider = writeFiles(folder('restore-outside'), { 'shared.ts': 'export const a = 1;\n' });
   const cases = [
     ['outside', (at) => [edit(outsider, 'shared.ts', 'a = 1', 'a = 2')], { code: 'outside-project', file: join(outsider, 'shared.ts') }],
@@ -131,7 +131,7 @@ test('a file outside the project, behind a link, in a folder not looked in, too 
   assert.deepEqual(turn.incomplete, { code: 'not-kept', file: 'data.ts' });
 });
 
-test('a run that was cut off may have changed a file it never named: then no other file may have changed', async () => {
+test('a run that was cut off is kept only when no other file changed', async () => {
   const files = { 'a.ts': 'one\n', 'b.ts': 'two\n' };
   const root = writeFiles(folder('restore-cut'), files);
   const census = await Census.gather(root);
@@ -226,7 +226,7 @@ test('turns are put back as one, and a file changed between them refuses', async
   assert.deepEqual(planBack([first, third]), { ok: false, why: { code: 'changed-between', file: 'a.tsx' } });
 });
 
-test('a file the agent made is taken away only while it is what it made, and one that went comes back only where nothing is', async () => {
+test('a file the agent made is taken away only while it is what it made', async () => {
   const { root, turn } = await turnOn({ 'a.tsx': 'x\n' }, (at) => [write(at, 'new.tsx', 'export const New = 1;\n')]);
   writeFileSync(join(root, 'new.tsx'), 'export const New = 2;\n');
   assert.deepEqual(writePlan(root, planBack([turn])), { ok: false, why: { code: 'changed-since', file: 'new.tsx' } });
@@ -250,7 +250,7 @@ test('a file the agent made is taken away only while it is what it made, and one
   assert.equal(text(root, 'old.tsx'), 'export const Old = 1;\n');
 });
 
-test('a path outside the project, through a link, or in a folder that is never written is refused', () => {
+test('a path outside the project, or in a folder never written, is refused', () => {
   const root = writeFiles(folder('restore-paths'), { 'src/Card.tsx': 'x\n', '.lastword/state.json': '{}', '.git/config': 'x\n', 'node_modules/a/index.js': 'x\n' });
   const outsider = writeFiles(folder('restore-paths-out'), { 'a.ts': 'x\n' });
   symlinkSync(outsider, join(root, 'linked'));
@@ -272,7 +272,7 @@ test('a path outside the project, through a link, or in a folder that is never w
   assert.equal(text(root, 'src/Card.tsx'), 'y\n');
 });
 
-test('a folder swapped for a link since the turn, a project reached through a link, and a file with a second name', async () => {
+test('a folder swapped for a link, or a file with a second name, is refused', async () => {
   const { root, turn } = await turnOn({ 'src/a.tsx': 'const a = "warm";\n' }, (at) => [edit(at, 'src/a.tsx', 'warm', 'light')]);
   // The folder is moved away and a link to it put in its place: the same bytes, reached through a link.
   const away = folder('restore-away');
@@ -330,7 +330,7 @@ test('when the second of several files cannot be written, the first is left as i
   assert.deepEqual([...readdirSync(join(root, 'a')), ...readdirSync(join(root, 'b'))].sort(), ['one.tsx', 'two.tsx']);
 });
 
-test('a file saved by someone just after it was written keeps what they saved, and the others go back', async () => {
+test('a file saved just after it was written keeps what was saved', async () => {
   const { root, turn } = await turnOn({ 'one.tsx': 'const a = "warm";\n', 'two.tsx': 'const b = "warm";\n' }, (at) => [
     edit(at, 'one.tsx', 'warm', 'light'),
     edit(at, 'two.tsx', 'warm', 'light'),
@@ -428,7 +428,7 @@ function killedAt(nth, work, { links = true } = {}) {
 }
 
 for (const links of [true, false]) {
-  test(`wherever a hub is killed in a write, every file is as before it or every file is as written${links ? '' : ', on a disk without links as well'}`, async () => {
+  test(`a hub killed at any moment leaves every file as before, or as written${links ? '' : ', on a disk without links as well'}`, async () => {
     const files = { 'one.tsx': 'const a = "warm";\n', 'two.tsx': 'const b = "warm";\n', 'three.tsx': 'const c = "warm";\n' };
     const reading = (root) => [...Object.keys(files), 'parts/new.tsx'].map((file) => (existsSync(join(root, file)) ? text(root, file) : null));
     let whole = false;
@@ -447,7 +447,7 @@ for (const links of [true, false]) {
   });
 }
 
-test('line ends, a file with no line end at its end and a byte-order mark all come back exactly', async () => {
+test('line ends and a byte-order mark come back exactly', async () => {
   const crlf = 'export const A = () => {\r\n  return <p>warm</p>;\r\n};\r\n';
   const bare = 'export const B = "warm";';
   const bom = '﻿export const C = "warm";\n';
@@ -479,7 +479,7 @@ test('line ends, a file with no line end at its end and a byte-order mark all co
   assert.ok(bytes(shown.root, 'bom.ts').equals(Buffer.from(bom, 'utf8')));
 });
 
-test('where the files stand against a record: as before it, as after it, or neither, naming the file that is neither', async () => {
+test('files are told to be as before a record, as after it, or neither', async () => {
   const { root, turn } = await turnOn({ 'src/Card.tsx': 'export const Card = () => <div className="card">Hi</div>;\n', 'src/a.css': '.a { color: red; }\n' }, (at) => [
     edit(at, 'src/Card.tsx', '"card"', '"card warm"'),
     edit(at, 'src/a.css', 'red', 'blue'),
@@ -532,7 +532,7 @@ describe('a note that is rejected', () => {
   // Each test has a hub that has only just started.
   beforeEach(() => agent.restart());
 
-  test('Reject puts back at once what the agent wrote, when Last Word is certain: no agent is asked, and the thread says who did it', async () => {
+  test('what the agent wrote is put back at once, with no agent', async () => {
     writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
     await answered('p1', [
       { file: 'src/Card.tsx', from: 'card warm', to: 'card light' },
@@ -575,7 +575,7 @@ describe('a note that is rejected', () => {
     assert.equal(existsSync(join(root, '.lastword/wrote/p1.json')), false);
   });
 
-  test('when a file changed since the agent wrote it, the agent puts it back, and the card says why', async () => {
+  test('a file changed since is put back by the agent, and the card says why', async () => {
     writeFiles(root, { 'src/Card.tsx': CARD });
     await answered('p2', [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }]);
     // The person changes the same file afterwards, in their editor.
@@ -594,7 +594,7 @@ describe('a note that is rejected', () => {
     await call('POST', '/api/dismiss', { ids: ['p2'] });
   });
 
-  test('two pages that reject the same note at once: it is put back once, and the second is told there is nothing to turn down', async () => {
+  test('two pages that reject the same note at once put it back once', async () => {
     writeFiles(root, { 'src/Card.tsx': CARD });
     await answered('p8', [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }]);
     const answers = await Promise.all([call('POST', '/api/reject', { id: 'p8' }), call('POST', '/api/reject', { id: 'p8' })]);
@@ -604,7 +604,7 @@ describe('a note that is rejected', () => {
     await call('POST', '/api/dismiss', { ids: ['p8'] });
   });
 
-  test('what a run that was stopped had written for a note is put back by the hub, when it is certain', async () => {
+  test('what a stopped run had written is put back by the hub', async () => {
     writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
     plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }, { file: 'src/styles.css', from: 'red', to: 'pink' }], hangAfter: true });
     await call('POST', '/api/edits', note('p9', 'Make the card lighter'));
@@ -627,7 +627,7 @@ describe('a note that is rejected', () => {
     plan({ mode: 'apply' });
   });
 
-  test('what a run had written when the dev server was killed is not known: once the note is done again, a rejection goes to the agent', async () => {
+  test('what a run wrote before the dev server was killed is left to the agent', async () => {
     writeFiles(root, { 'src/Card.tsx': CARD });
     plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }], hangAfter: true });
     await call('POST', '/api/edits', note('p10', 'Make the card lighter'));
@@ -657,7 +657,7 @@ describe('a note that is rejected', () => {
     }
   });
 
-  test('the next turn of each agent is told, as data, what Last Word put back in the code by itself since its last one, file by file', async () => {
+  test('the next turn of each agent is told what Last Word put back, once', async () => {
     writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
     const mine = (path, body) => call(path.startsWith('work') ? 'GET' : 'POST', `/agent/${path}${path.includes('?') ? '&' : '?'}agent=mine`, body);
     try {
@@ -736,7 +736,7 @@ describe('a note that is rejected', () => {
     await call('POST', '/api/dismiss', { ids: ['p4'] });
   });
 
-  test('a turn that also had other edits, or a file changed by something else meanwhile, is not put back by the hub', async () => {
+  test('a turn with other edits, or other changes meanwhile, is left to the agent', async () => {
     writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
     // Sent with another note in the same run: which file was for which note is not known.
     plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
@@ -796,7 +796,7 @@ function holding(dir, needle) {
   });
 }
 
-test('a run that changed a file that may hold secrets is not kept, such a file is never read for a census or written, and an .env.example is', async () => {
+test('a run that changed a file that may hold secrets is not kept', async () => {
   const files = { 'src/Card.tsx': 'export const Card = () => <div className="card warm">Hi</div>;\n', '.env': ENV, '.env.example': EXAMPLE };
   const { root, turn } = await turnOn(files, (at) => [edit(at, 'src/Card.tsx', 'card warm', 'card light'), edit(at, '.env', 'PORT=3000', 'PORT=4000')]);
   assert.deepEqual(turn, { files: [], incomplete: { code: 'secret', file: '.env' } });
@@ -828,7 +828,7 @@ test('a run that changed a file that may hold secrets is not kept, such a file i
   assert.equal(text(example.root, 'src/Card.tsx'), files['src/Card.tsx']);
 });
 
-test('Reject of a run that changed an .env goes to the agent and says why, and nothing in .lastword holds what the file holds; an .env.example the hub puts back itself', async () => {
+test('a rejected change of an .env goes to the agent, and no copy of it is kept', async () => {
   await agent.restart();
   try {
     writeFiles(root, { 'src/Card.tsx': CARD, '.env': ENV, '.env.example': EXAMPLE });

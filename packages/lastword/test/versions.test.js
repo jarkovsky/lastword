@@ -54,7 +54,7 @@ after(async () => {
   await agent.close();
 });
 
-test('versions are built, pictured and put back one at a time, and when they are ready the code is as it was', async () => {
+test('versions are built, pictured and put back one at a time', async () => {
   plan({ versions: VERSIONS });
   const from = runs().length;
   await call('POST', '/api/edits', note('n1', 3));
@@ -107,7 +107,7 @@ test('versions are built, pictured and put back one at a time, and when they are
   assert.ok((await call('POST', '/api/reject', { id: 'n1' })).error);
 });
 
-test('the version the person uses is built again for good, and then goes on like any note', async () => {
+test('the version the person uses is built again for good', async () => {
   // The one that looked as before is not offered.
   assert.ok((await call('POST', '/api/versions/use', { id: 'n1', version: 2 })).error);
   const from = runs().length;
@@ -129,7 +129,7 @@ test('the version the person uses is built again for good, and then goes on like
   await call('POST', '/api/dismiss', { ids: ['n1'] });
 });
 
-test('keeping the original ends the note with nothing changed, and its pictures go with it', async () => {
+test('keeping the original ends the note, and its pictures go with it', async () => {
   plan({ versions: VERSIONS });
   await call('POST', '/api/edits', note('n2', 2));
   await call('POST', '/api/send', {});
@@ -143,7 +143,7 @@ test('keeping the original ends the note with nothing changed, and its pictures 
   assert.equal(source(), ORIGINAL);
 });
 
-test('a version that cannot be built is put back before anything else, and what was pictured is kept', async () => {
+test('a version that cannot be built is put back, and the others are kept', async () => {
   plan({ versions: VERSIONS, breakAt: 2 });
   const from = runs().length;
   await call('POST', '/api/edits', note('n3', 3));
@@ -160,7 +160,7 @@ test('a version that cannot be built is put back before anything else, and what 
   await call('POST', '/api/dismiss', { ids: ['n3'] });
 });
 
-test('a version that cannot be put back leaves the note failed and in the way of nothing else, until it is put back on request', async () => {
+test('a version that cannot be put back fails the note, and holds up nothing else', async () => {
   plan({ versions: VERSIONS, failBack: true });
   const from = runs().length;
   await call('POST', '/api/edits', note('n8', 3));
@@ -186,7 +186,7 @@ test('a version that cannot be put back leaves the note failed and in the way of
   assert.equal(await editOf('n8'), undefined);
 });
 
-test('stopping the agent while it builds a version has the code put back, and nothing is offered', async () => {
+test('stopping the agent has the code put back, and nothing is offered', async () => {
   plan({ versions: VERSIONS, hangAt: 1 });
   const from = runs().length;
   await call('POST', '/api/edits', note('n4', 2));
@@ -214,7 +214,7 @@ test('stopping the agent while it builds a version has the code put back, and no
   await call('POST', '/api/dismiss', { ids: ['n4'] });
 });
 
-test('with no page open there are no pictures: the person is told so, and the code is as it was', async () => {
+test('with no page open there are no pictures, and the person is told so', async () => {
   tab.abort();
   agent.hub.rounds.noPageMs = 500;
   try {
@@ -232,7 +232,7 @@ test('with no page open there are no pictures: the person is told so, and the co
   }
 });
 
-test('a dev server that starts again while a version is in the code has an agent put it back first', async () => {
+test('a dev server that starts again has a version in the code put back first', async () => {
   plan({ versions: VERSIONS, hangAt: 1 });
   await call('POST', '/api/edits', note('n6', 2));
   await call('POST', '/api/send', {});
@@ -260,7 +260,7 @@ test('a dev server that starts again while a version is in the code has an agent
   assert.equal(done.status, 'landed');
 });
 
-test('while a version is in the code, nothing else is handed out, and versions are not answered with a second round', async () => {
+test('while a version is in the code, nothing else is handed out', async () => {
   plan({ versions: VERSIONS });
   await call('POST', '/api/edits', note('n7', 2));
   await call('POST', '/api/send', {});

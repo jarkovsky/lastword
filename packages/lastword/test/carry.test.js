@@ -45,7 +45,7 @@ function stampsOf(code, file = 'src/App.tsx') {
 const stampAt = (code, tag, index = 0) => stampsOf(code).filter((one) => one.startsWith(`${tag} `))[index].slice(tag.length + 1);
 const changes = (...list) => new Map(list.map((change) => [change.file, change]));
 
-test('an element that got a line above it and other words is followed to where it is, and so is all that rendered it', () => {
+test('an element is followed when a line lands above it and its words change', () => {
   const chain = [stampAt(APP, 'h2'), stampAt(APP, 'section'), stampAt(APP, 'main'), 'src/main.tsx:8:5'];
   const carried = carryStamps(chain, changes({ file: 'src/App.tsx', from: APP, to: BADGED }));
   // What the stamps of the changed file say.
@@ -57,7 +57,7 @@ test('an element that got a line above it and other words is followed to where i
   assert.deepEqual(carryStamps(carried, changes({ file: 'src/App.tsx', from: BADGED, to: APP })), chain);
 });
 
-test('an element that got a twin beside it, which could be either of them, is not followed, and nor is the rest of its chain', () => {
+test('an element that could be either of two is not followed', () => {
   const chain = [stampAt(APP, 'h2'), stampAt(APP, 'section')];
   const twin = APP.replace('        <h2>Everything you need to succeed</h2>', '        <h2>Everything you need</h2>\n        <h2>To succeed</h2>');
   assert.equal(carryStamps(chain, changes({ file: 'src/App.tsx', from: APP, to: twin })), null);
@@ -66,7 +66,7 @@ test('an element that got a twin beside it, which could be either of them, is no
   assert.equal(carryStamps(chain, changes({ file: 'src/App.tsx', from: APP, to: above })), null);
 });
 
-test('a place that names no element in the file as it was, or one in a file that is gone, is not carried', () => {
+test('a place that names no element, or a file that is gone, is not carried', () => {
   const change = changes({ file: 'src/App.tsx', from: APP, to: BADGED });
   // The heading's line, but not where it opens: the file had other code there than the page showed.
   assert.equal(carryStamps(['src/App.tsx:7:10'], change), null);
@@ -76,7 +76,7 @@ test('a place that names no element in the file as it was, or one in a file that
   assert.deepEqual(carryStamps(['src/Card.tsx:3:5'], change), ['src/Card.tsx:3:5']);
 });
 
-test('lines that are the same as their neighbours are carried by where they stand, and a file with other line ends as well', () => {
+test('lines that are the same as their neighbours are carried by where they stand', () => {
   const list = ['export const List = () => (', '  <ul>', '    <li>One</li>', '    <li>One</li>', '    <li>One</li>', '  </ul>', ');', ''].join('\n');
   const moved = `// Three of the same\n${list}`;
   const file = 'src/List.tsx';
@@ -93,7 +93,7 @@ test('lines that are the same as their neighbours are carried by where they stan
 // The hub with its own agent, which the stand-in plays: the note's places follow what the agent wrote, and what the hub put back.
 const root = writeFiles(folder('carry'), { 'src/App.tsx': APP });
 
-test("a note's places follow what the hub's own agent wrote, and what the hub put back, and the agent is pointed at where its element is now", async () => {
+test("a note's places follow what the agent writes and what the hub puts back", async () => {
   const agent = await agentHub(root, { direct: true });
   const { call, plan } = agent;
   const note = agent.editOf;
@@ -149,7 +149,7 @@ test("a note's places follow what the hub's own agent wrote, and what the hub pu
   }
 });
 
-test("a note's places also follow a retyped text above its element that Last Word wrote itself", async () => {
+test("a note's places follow a text above it that Last Word wrote itself", async () => {
   const before = 'export const Long = () => (\n  <div>\n    <p>\n      A paragraph that runs\n      over two lines.\n    </p>\n    <h3>Below</h3>\n  </div>\n);\n';
   writeFiles(root, { 'src/Long.tsx': before });
   const hub = await startHub(root, { direct: true });

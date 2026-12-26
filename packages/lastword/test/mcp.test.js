@@ -210,7 +210,7 @@ test('an agent that only came for what was waiting is not told to keep watching'
   assert.match(watching, /Call wait_for_edits again to keep watching\./);
 });
 
-test('what the dev server changed in the code itself since the last turn is handed to an agent of the person\'s own as data, file by file, from the folder it works in', () => {
+test('the agent is told, file by file, what the dev server changed since its turn', () => {
   const changed = describeSelfWrites(
     [{ file: 'src/Card.tsx', did: 'took version 2 of a note out again, after the person tried it', note: 'Show the cards in another way' }],
     root,
@@ -308,7 +308,7 @@ test('with a channel, an agent that is not watching is told once when edits are 
   }
 });
 
-test('a note reaches the agent with the words it is about, and a message about the page with no element', async () => {
+test('a note arrives with its words, and a message about the page with no element', async () => {
   const note = (id, extra) => ({ ...edit(id, 'Old words', ''), kind: 'note', note: 'Make this friendlier', ...extra });
   await page('POST', '/api/edits', note('m7', { quote: 'Old' }));
   await page('POST', '/api/edits', note('m8', { before: '', target: { callers: [], tag: 'page' } }));
@@ -332,7 +332,7 @@ test('a note reaches the agent with the words it is about, and a message about t
   assert.deepEqual(state.activity.map((line) => `${line.kind}: ${line.text}`).slice(-2), ['person: Make this friendlier', 'say: Done across the page.']);
 });
 
-test('an answer to a note reaches the agent with what was said before, and a note that is turned down asks for the code as it was', async () => {
+test('an answer to a note arrives with what was said before', async () => {
   const take = async () => {
     const message = await waitForEdits(5);
     return { message, note: JSON.parse(message.match(/\{[\s\S]*\}/)[0]).edits.find((item) => item.id === 'm7') };
@@ -368,7 +368,7 @@ test('an answer to a note reaches the agent with what was said before, and a not
   assert.equal(kept.thread.length, 4);
 });
 
-test("a clip reaches the person's own agent as pictures it can open from where it works, earlier ones with what was asked then", async () => {
+test("a clip reaches the person's own agent as pictures it can open", async () => {
   const note = { ...edit('m9', 'Old words', ''), kind: 'note', note: 'The heading jumps when the page loads' };
   await page('POST', '/api/edits', note);
   const recorded = (await page('PUT', '/api/edits/m9/clip', { ...clipOf(2), film: FILM })).clip;
@@ -429,7 +429,7 @@ test('a wait the agent cancels stops at once, and the bridge goes on answering',
   assert.match(await waitForEdits(0), /Nothing is waiting/);
 });
 
-test('what a cancelled wait had already taken is handed to the next one, with what the dev server changed itself', async () => {
+test('what a cancelled wait had taken is handed to the next one', async () => {
   const project = folder('mcp-cancel');
   const taking = Promise.withResolvers();
   const cancelled = Promise.withResolvers();
@@ -467,7 +467,7 @@ test('what a cancelled wait had already taken is handed to the next one, with wh
   }
 });
 
-test('versions of a note are built one at a time: a report is answered once the page has the picture, and each is put back', async () => {
+test('versions of a note are built one at a time, once each is pictured', async () => {
   await page('POST', '/api/edits', { ...edit('m10', 'Old words', ''), kind: 'note', note: 'Try other layouts', versions: { count: 2 } });
   await page('POST', '/api/send', { ids: ['m10'] });
   const take = async () => {
@@ -512,7 +512,7 @@ test('versions of a note are built one at a time: a report is answered once the 
   assert.match(await waitForEdits(0), /Nothing is waiting/);
 });
 
-test('the bridge answers a ping, and says so when it is asked for something it does not do', async () => {
+test('the bridge answers a ping, and says what it does not do', async () => {
   await client.ping();
   await assert.rejects(client.request({ method: 'resources/list' }, ListResourcesResultSchema), (error) => error.code === ErrorCode.MethodNotFound);
   const unknown = await client.callTool({ name: 'no_such_tool', arguments: {} });

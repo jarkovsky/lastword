@@ -28,7 +28,7 @@ async function gathered(root) {
   return census;
 }
 
-test('a census tells files it keeps from files seen and not read, not there, and not looked at, and lets other work run', async () => {
+test('a census tells kept, unread, missing and ignored files apart', async () => {
   const root = writeFiles(folder('census-same'), {
     'src/App.tsx': 'export const App = () => <div className="card">Hi</div>;\n',
     'src/parts/Badge.tsx': 'export const Badge = () => <b />;\n',
@@ -85,7 +85,7 @@ test('a census keeps to its limits: 32 MB read, and 20,000 files seen', async ()
   rmSync(many, { recursive: true, force: true });
 });
 
-test('a file that changes while the census is taken is not taken for what it held before, and what the agent writes over it is not kept', async () => {
+test('a file that changes while the census is taken is not known to it', async () => {
   const files = { 'src/a.tsx': 'const a = "warm";\n', 'src/b.tsx': 'const b = "warm";\n' };
   const write = (root, file, content) => {
     writeFileSync(join(root, file), content);
@@ -179,7 +179,7 @@ function holdCensus() {
   return held;
 }
 
-test('while the census is taken the hub answers, Claude Code waits for it, and a note sent meanwhile waits for the run', async () => {
+test('the hub answers while the census is taken, and Claude Code waits for it', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), CARD);
   const from = runs().length;
   const held = holdCensus();
@@ -212,7 +212,7 @@ test('while the census is taken the hub answers, Claude Code waits for it, and a
   }
 });
 
-test('a run stopped while its census is taken never starts Claude Code, and what it had waits on the page again', async () => {
+test('a run stopped while its census is taken never starts Claude Code', async () => {
   const from = runs().length;
   const held = holdCensus();
   try {
@@ -231,7 +231,7 @@ test('a run stopped while its census is taken never starts Claude Code, and what
   }
 });
 
-test('what Last Word put back itself, handed to a run that was stopped while its census was taken, is told to the next run', async () => {
+test('what Last Word put back is told to the next run when this one never starts', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), CARD);
   try {
     plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
@@ -263,7 +263,7 @@ test('what Last Word put back itself, handed to a run that was stopped while its
   }
 });
 
-test('an edit taken back while the census is taken is left out of the run, and the run goes on with the rest', async () => {
+test('an edit taken back while the census is taken is left out of the run', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), CARD);
   const from = runs().length;
   const held = holdCensus();
@@ -297,7 +297,7 @@ test('an edit taken back while the census is taken is left out of the run, and t
   }
 });
 
-test('a dev server stopped while the census is taken starts nothing, and the note is run when it starts again', async () => {
+test('a dev server stopped during the census runs the note when it starts again', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), CARD);
   const from = runs().length;
   const held = holdCensus();
@@ -323,7 +323,7 @@ test('a dev server stopped while the census is taken starts nothing, and the not
   await call('POST', '/api/dismiss', { ids: ['c6'] });
 });
 
-test('a run that breaks off in the hub gives back what it had, says so, and does not keep the next one from starting', async () => {
+test('a run that breaks off in the hub says so, and the next one still starts', async () => {
   writeFileSync(join(root, 'src/Card.tsx'), CARD);
   const gather = Census.gather;
   Census.gather = () => Promise.reject(new Error('the disk went away'));

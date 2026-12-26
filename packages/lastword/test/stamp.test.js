@@ -12,7 +12,7 @@ test('stamps host elements with file, line and column', () => {
   assert.match(result.code, /<h1 data-lw="src\/Hero\.tsx:4:7" className="big">Hello<\/h1>/);
 });
 
-test('stamps components and member expressions at their call site, and leaves fragments alone', () => {
+test('stamps components at their call site, and leaves fragments alone', () => {
   const code = 'const a = <><Card title="x" /><ui.Button>Go</ui.Button><Fragment><p>Text</p></Fragment></>;';
   const result = stampSource(code, { file });
   assert.equal(result.code.match(/ data-lw=/g).length, 3);
@@ -21,7 +21,7 @@ test('stamps components and member expressions at their call site, and leaves fr
   assert.match(result.code, /<Fragment><p data-lw="[^"]+">Text<\/p><\/Fragment>/);
 });
 
-test('leaves a component alone that is told to render a fragment: it would hand the stamp on to it', () => {
+test('leaves a component alone that is told to render a fragment', () => {
   const code = [
     "import { Fragment } from 'react';",
     'const OPTIONS = { forceBlock: true, wrapper: Fragment };',
