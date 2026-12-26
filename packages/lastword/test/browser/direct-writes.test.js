@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe } from 'node:test';
-import { until } from '../support.js';
+import { pause, until } from '../support.js';
 import { viteDemo } from './support/demo.js';
 import { click, clickMarker, pinNote, point, retype } from './support/input.js';
 import { cardButton, markers, shown, status, tool, typed, ui } from './support/ui.js';
@@ -72,6 +72,32 @@ describe('a change that Last Word writes itself', () => {
     await click(page, ui(page, '.dock .head .btn.clear'));
     await until(async () => (await edits()).length === 0, 'the list to be cleared');
     await until(async () => (await status(page)) === 'No changes yet', 'the card to say so');
+  });
+
+  test('a text typed back before the page has the first change is a change of its own', async (page) => {
+    const heading = page.locator('h1');
+    const says = async () => (await heading.innerText()).replace(/\s+/g, ' ');
+    let hold = true;
+    await page.route(/\/src\/App\.tsx\?.*t=/, async (route) => {
+      await until(() => !hold, 'the page to be given the change', 20_000);
+      await route.continue();
+    });
+    await retype(page, heading, 'Paid without the chase');
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits())[0]?.status === 'landed', 'the first to be in the code');
+    await retype(page, heading, HEADING);
+    const [first, back] = await until(async () => (await edits()).length === 2 && edits(), 'the second to be kept');
+    assert.deepEqual([back.status, back.before, back.after], ['pending', 'Paid without the chase', HEADING]);
+    // The change arrives under it, and what was typed stays on show.
+    hold = false;
+    await until(() => page.evaluate((write) => window.__lastWordCode.has >= write, first.code), 'the page to have the first');
+    await pause(300);
+    assert.equal(await says(), HEADING);
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits()).every((edit) => edit.status === 'landed'), 'both to be in the code');
+    assert.equal(read('src/App.tsx'), demo.original['src/App.tsx']);
+    await pause(1500);
+    assert.deepEqual((await edits()).map((edit) => [edit.status, edit.direct]), [['landed', true], ['landed', true]]);
   });
 
   test('a rejected note is put back at once, with no agent', async (page) => {

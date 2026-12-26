@@ -15,8 +15,8 @@ export interface Moments {
  * is used by what was changed since, and that only the note brought. Such a change is made on top of the note, though
  * neither was written in the lines of the other. Undefined when there is none.
  *
- * `touched` gives the other files that were changed since, by someone who told nobody. What they held before is not
- * known, so any use in them counts. They are asked for only when a name goes with the note.
+ * `touched` gives the other files that were changed since, by someone who told nobody. Where it is not known what one
+ * held before, any use in it counts. They are asked for only when a name goes with the note.
  */
 export function leftWanting(files: Moments[], touched: () => Moments[] = () => []): string | undefined {
   const gone = new Set<string>();

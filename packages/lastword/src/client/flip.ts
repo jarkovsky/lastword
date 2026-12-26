@@ -18,6 +18,8 @@ export class Flip {
   /** Whether a version is on its way into the code. */
   asking = false;
   private asked = Promise.resolve();
+  /** A version that could not go in because the agent was at work, and whether this page has seen it at work since. */
+  private waits: { id: string; number: number; seen: boolean } | null = null;
   /** The person decided about the versions: none is asked for any more. */
   private decided = false;
   /** The write that put the last version in, or took it out, and how many such writes this page asked for. */
@@ -71,6 +73,7 @@ export class Flip {
     this.begun.add(id);
     this.askedAt = performance.now();
     this.wanted = { id, number };
+    this.waits = null;
     if (!this.asking) this.asked = this.ask();
   }
 
@@ -105,6 +108,7 @@ export class Flip {
         this.answered = { id, number: answer.versions?.live ?? 0, at: answer.updatedAt };
         if (answer.code !== this.write) this.writes++;
         this.write = answer.code;
+        if (number && answer.versions?.refused?.code === 'agent-at-work') this.waits = { id, number, seen: false };
       }
       if (this.wanted?.id === id && this.wanted.number === number) this.wanted = null;
     }
@@ -128,6 +132,20 @@ export class Flip {
   /** The card closed. The version on show stays in the code. */
   clear(): void {
     this.most = null;
+    this.waits = null;
+  }
+
+  /** The version the person asked for while the agent was at work, once it is done: it goes in then, if the card is still open. */
+  after(edit: Edit | undefined): number | undefined {
+    const { waits } = this;
+    if (!edit || !waits || waits.id !== edit.id || this.asking) return undefined;
+    const { agent, edits } = this.editor.session.state;
+    if (agent.own?.running || edits.some((one) => one.status === 'working')) waits.seen = true;
+    else if (waits.seen) {
+      this.waits = null;
+      return waits.number;
+    }
+    return undefined;
   }
 
   /**

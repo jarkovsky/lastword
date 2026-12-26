@@ -75,7 +75,7 @@ test('what is said of a version compares the code with what it was made from', (
   );
   // Anything else reads as it does for a note that is put back.
   assert.equal(plainTry({ code: 'not-read-back', file: 'src/a.tsx' }), 'src/a.tsx did not read back as written');
-  assert.equal(plainTry({ code: 'agent-at-work' }), 'the agent is at work in the code; try it once it has finished');
+  assert.equal(plainTry({ code: 'agent-at-work' }), 'the agent is at work in the code; it goes in once the agent has finished');
   assert.equal(plainTry({ code: 'some-code-added-later' }), 'Last Word was not sure it could put it in exactly');
 });
 

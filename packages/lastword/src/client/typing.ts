@@ -184,8 +184,12 @@ export class Typing {
     const { edits, finder, overlay, page, sources } = this.session;
     const parent = node.parentElement;
     if (!parent) return;
+    const shown = edits.get(overlay.editOn(node) ?? '');
+    // One that is in the code already is not to be changed or taken back: its words are the code's, though the framework may not have drawn them yet.
+    const landed = shown?.status === 'landed';
+    if (landed) overlay.release(shown.id, false);
+    const previous = landed ? undefined : shown;
     const truth = overlay.truthOf(node);
-    const previous = edits.get(overlay.editOn(node) ?? '');
     if (normalize(typed) === normalize(truth)) {
       // Typed back to what the code says: there is nothing left to change.
       if (previous) this.session.discard(previous.id);
