@@ -7,6 +7,8 @@ import { secretLike } from './secrets.js';
 /** How many files a census looks at, and how much of them it reads, before it says it did not see everything. */
 const MAX_SEEN = 20_000;
 const MAX_READ = 32 * 1024 * 1024;
+/** How long before a census a file must have been left alone to be known by its times: a disk may give two writes the same one. */
+const SETTLED_MS = 2_000;
 /** How many files the disk is asked about at a time. */
 const AT_ONCE = 16;
 
@@ -49,19 +51,26 @@ export class Census {
     private readonly unsettled: Set<string>,
     /** Whether every file in the folders looked in was seen. */
     private readonly whole: boolean,
+    /** When it was begun. */
+    private readonly at: number,
   ) {}
 
-  /** Takes a census a few files at a time, so that the hub answers meanwhile. */
-  static async gather(given: string, meanwhile: Gathering = {}): Promise<Census> {
+  /**
+   * Takes a census a few files at a time, so that the hub answers meanwhile. `last` is one taken before: a file that
+   * was not touched since is not read again.
+   */
+  static async gather(given: string, meanwhile: Gathering = {}, last?: Census): Promise<Census> {
+    const began = Date.now();
     const root = await realpath(given).catch(() => null);
-    if (root === null) return new Census(given, new Map(), new Set(['']), new Set(), false);
+    if (root === null) return new Census(given, new Map(), new Set(['']), new Set(), false, began);
     const at = placeIn(root);
     const { files, dirs, whole } = await walk(at, meanwhile);
     await fewAtATime(files, async (file) => {
       file.stamp = await stampAt(at(file.path));
     });
     const read = toRead(files);
-    await fewAtATime(read, async (file) => {
+    for (const file of read) file.bytes = last?.stillHeld(file) ?? null;
+    await fewAtATime(read.filter((file) => !file.bytes), async (file) => {
       file.bytes = await readFile(at(file.path)).catch(() => null);
       meanwhile.read?.(file.path);
     });
@@ -73,7 +82,13 @@ export class Census {
     await fewAtATime([...dirs], async ([dir, stamp]) => {
       if (!same(stamp, await stampAt(at(dir)))) unsettled.add(dir);
     });
-    return new Census(root, new Map(files.map((file) => [file.path, file])), new Set(dirs.keys()), unsettled, whole);
+    return new Census(root, new Map(files.map((file) => [file.path, file])), new Set(dirs.keys()), unsettled, whole, began);
+  }
+
+  /** What a file held, when it was not touched since. */
+  private stillHeld({ path, stamp }: Seen): Buffer | null {
+    const seen = this.files.get(path);
+    return seen?.bytes && same(seen.stamp, stamp) && seen.stamp!.ctimeMs < this.at - SETTLED_MS ? seen.bytes : null;
   }
 
   /** What a file held: its bytes, null when there was no file, undefined when that is not known. */

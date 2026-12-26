@@ -47,7 +47,7 @@ An edit written directly is `landed` as soon as the file is saved, with `confirm
 The hub's own agent changes files. To undo that, the hub needs to know every file as it was before and after, and which note each change was for.
 
 1. **One note, one run** (`Work.takeRun`), so all that a run changes is for that note. [One note at a time](agent-and-safety.md#give-the-hubs-own-agent-one-note-at-a-time) says what else goes together.
-2. Before the run, the hub reads the project's files (`Census.gather` in `src/hub/census.ts`), a few at a time so that it goes on answering the page. A file that changes meanwhile is not known to the census. The agent starts once it is done. A run on texts gets a census only while there is a note that can be turned down (`Ledger.follows`).
+2. Before the run, the hub reads the project's files (`Census.gather` in `src/hub/census.ts`), a few at a time so that it goes on answering the page. A file that changes meanwhile is not known to the census. The agent starts once it is done. When runs follow each other, a file that was not touched since the last census is not read again. A run on texts gets a census only while there is a note that can be turned down (`Ledger.follows`).
 3. After the run, `Turn.end` in `src/hub/record.ts` plays the agent's tool calls on each file it named. The change of a file is kept, with its calls, only if that gives exactly what the file holds now.
 
 Last Word may write a file that the run has changed already: the person rejects another note, or retypes a text. What the run made of the file so far goes on record first (`Ledger.settle`).

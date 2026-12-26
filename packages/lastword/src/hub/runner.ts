@@ -68,6 +68,8 @@ export class Runner {
   private stopping = false;
   /** How many edits that had not begun wait on the page again since the person stopped the agent. */
   private unsent = 0;
+  /** What the files held before the last run, while the next follows at once. */
+  private census: Census | undefined;
   private session: { id: string; turns: number } | null = null;
   /** What Last Word changed in the code itself that was to be told with a run which never began. */
   private unsaid: SelfWrite[] = [];
@@ -191,7 +193,8 @@ export class Runner {
     const started = Date.now();
 
     // What the files hold before the agent touches them, so that the hub can put a note back itself.
-    const census = ledger.follows(taken) ? await Census.gather(root) : undefined;
+    const census = ledger.follows(taken) ? await Census.gather(root, {}, this.census) : undefined;
+    this.census = census;
     if (this.closed) return;
     // The person may have stopped the agent meanwhile, or taken an edit back.
     const edits = taken.filter((edit) => work.holds(OWN_AGENT, edit.id));
@@ -206,7 +209,7 @@ export class Runner {
     if (turn) ledger.began(edits, turn);
     const { told, ended } = await this.tell(edits, lastWord, turn?.calls ?? []);
     // A run that was cut off may not have said all it did: the files are looked at once more.
-    const changed = turn && ledger.ended(madeBy(told.calls, this.shown), told.result ? undefined : await Census.gather(root));
+    const changed = turn && ledger.ended(madeBy(told.calls, this.shown), told.result ? undefined : await Census.gather(root, {}, census));
     // Stopped by the hub closing: what it had is offered again when the hub starts again.
     if (this.closed) return;
     if (ended.notStarted) {
@@ -309,6 +312,7 @@ export class Runner {
     this.hub.edits.save();
     this.take();
     if (this.editing) return;
+    this.census = undefined;
     this.hub.agents.setOwn({ running: false });
     this.schedule();
   }

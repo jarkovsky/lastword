@@ -84,6 +84,26 @@ test('a census keeps to its limits: 32 MB read, and 20,000 files seen', async ()
   rmSync(many, { recursive: true, force: true });
 });
 
+test('a census does not read again what was not touched since the last one', async () => {
+  const root = writeFiles(folder('census-again'), { 'src/a.tsx': 'a\n', 'src/b.tsx': 'b\n', 'src/c.tsx': 'c\n' });
+  const taken = async (last) => {
+    const read = [];
+    const census = await Census.gather(root, { read: (file) => read.push(file) }, last);
+    return { census, read: read.sort() };
+  };
+  const first = await taken();
+  assert.deepEqual(first.read, ['src/a.tsx', 'src/b.tsx', 'src/c.tsx']);
+  // Written a moment before that census: another write in the same moment might not show in the file's times.
+  assert.deepEqual((await taken(first.census)).read, first.read);
+  await pause(2100);
+  const settled = await taken(first.census);
+  assert.deepEqual(settled.read, first.read);
+  writeFiles(root, { 'src/b.tsx': 'B\n', 'src/d.tsx': 'd\n' });
+  const next = await taken(settled.census);
+  assert.deepEqual(next.read, ['src/b.tsx', 'src/d.tsx']);
+  assert.deepEqual(['a', 'b', 'c', 'd'].map((name) => next.census.before(`src/${name}.tsx`).toString()), ['a\n', 'B\n', 'c\n', 'd\n']);
+});
+
 test('a file that changes while the census is taken is not known to it', async () => {
   const files = { 'src/a.tsx': 'const a = "warm";\n', 'src/b.tsx': 'const b = "warm";\n' };
   const write = (root, file, content) => {
