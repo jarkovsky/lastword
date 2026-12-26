@@ -27,7 +27,8 @@ async function keepsHiddenWords(page) {
     typed(page).evaluate((clone) => {
       const range = document.createRange();
       range.selectNodeContents([...clone.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.data.trim()));
-      return range.getBoundingClientRect().toJSON();
+      // Its first line: where a link takes two, the middle of both lies between them, outside the link.
+      return range.getClientRects()[0].toJSON();
     });
   const begin = async (of, fx) => {
     await click(page, of, fx);
@@ -119,16 +120,16 @@ async function keepsHiddenWords(page) {
 }
 
 describe('words a person did not mean to change', () => {
-  test('words hidden from the eye are kept, however the words around them are selected and typed over', async (page) => {
+  test('words hidden from the eye are kept, however the text is selected', async (page) => {
     // The usual class for screen readers: clipped to a pixel, out of the flow of the text.
     await keepsHiddenWords(page);
   });
 
-  test('data beside the words is kept where it is, whatever is typed, pasted, cut or deleted next to it', async (page) => {
+  test('data beside the words is kept, whatever is typed or deleted next to it', async (page) => {
     await keepsData(demo, page, { line: page.locator('.dashboard h2:visible'), data: 'Sam', start: page.locator('.dashboard p.muted:visible'), first: '7', run: ' invoices are due this week', typing: ' invoices wait' });
   });
 
-  test('words hidden from the eye that keep their room in the text are kept as well', async (page) => {
+  test('hidden words that keep their room in the text are kept as well', async (page) => {
     // Clipped away where they stand, so that a gap the size of the words is left.
     await page.addStyleTag({ content: '.sr-only { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; clip-path: inset(50%); }' });
     const gap = await page.locator('.hero .trial .sr-only').evaluate((label) => label.getBoundingClientRect().width);
@@ -136,7 +137,7 @@ describe('words a person did not mean to change', () => {
     await keepsHiddenWords(page);
   });
 
-  test('what is hidden from the eye is decided in one place: hidden, clipped or moved away, but not faint, small or hidden from a screen reader', { mode: 'off' }, async (page) => {
+  test('clipped or moved away is hidden; faint, small or aria-hidden is not', { mode: 'off' }, async (page) => {
     const found = await page.evaluate(async () => {
       const { hiddenFromEye } = await import(`${window.__lastWord.hub}/client/unseen.js`);
       const cases = {
