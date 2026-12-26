@@ -72,13 +72,14 @@ export class Turn {
 
   /**
    * What the run made of one file so far, just before Last Word writes that file itself; null when it changed nothing.
-   * Undefined when the calls do not explain what the file holds. What is given here is not given again.
+   * Undefined when the calls do not explain what the file holds, or one is going on: it may have read the file, and
+   * would write over what Last Word writes now. What is given here is not given again.
    */
   settle(file: string): FileTurn | null | undefined {
     const its = this.calls.filter((call) => !this.told.has(call) && this.fileOf(call) === file);
     if (!its.length) return null;
     const made = this.made(file, its);
-    if (!made) return undefined;
+    if (!made || its.some((call) => call.done === undefined && !made.by.includes(call))) return undefined;
     for (const call of made.by) this.told.add(call);
     this.written.set(file, made.after);
     return made.before === made.after ? null : asTurn(file, made);

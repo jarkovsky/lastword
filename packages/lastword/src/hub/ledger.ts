@@ -64,6 +64,8 @@ interface UnderWay {
   turn: Turn;
   /** The files whose changes went on record while it goes on. */
   files: string[];
+  /** The notes that Last Word took out of the code while it goes on, and the files it wrote for that. */
+  back: { edit: Edit; files: string[] }[];
 }
 
 /**
@@ -123,7 +125,7 @@ export class Ledger {
   began(edits: Edit[], turn: Turn): void {
     const note = edits.find(pinned);
     for (const [file, text] of this.meanwhile) turn.wrote(file, text);
-    this.underWay = { note: note?.id ?? '', builds: note?.versions?.turn === 'build', turn, files: [] };
+    this.underWay = { note: note?.id ?? '', builds: note?.versions?.turn === 'build', turn, files: [], back: [] };
     // What the build of a version wrote is not on record until it ends: nothing says it is known.
     if (!note || (inRound(note) && note.versions.turn)) return;
     const cut = incomplete('killed');
@@ -136,7 +138,7 @@ export class Ledger {
    * Gives the files it changed, or null when they are not all known.
    */
   ended(made: Made[], cutOff?: Census): string[] | null {
-    const { note: id, turn, files } = this.underWay!;
+    const { note: id, turn, files, back } = this.underWay!;
     this.underWay = null;
     const all = turn.end(cutOff);
     const wrote = JSON.stringify(all).length > MAX_WROTE ? incomplete('too-much') : all;
@@ -148,8 +150,21 @@ export class Ledger {
     if (round?.turn) this.edits.carry(wrote.files.map(changeOf));
     else for (const one of wrote.files) this.record(pinned(edit) ? id : '', one);
     if (pinned(edit) && !round?.turn) this.ran(id, wrote, files);
+    if (wrote.incomplete?.code === 'changed-meanwhile') this.doubt(back, wrote.incomplete.file!);
     this.letGo();
     return wrote.incomplete ? null : [...new Set([...files, ...wrote.files.map((one) => one.file)])];
+  }
+
+  /**
+   * The run did not go on from what Last Word had put back in a file. Its agent may have read the file just before and
+   * written it just after, with what was taken out in it: the person is told, and can have the agent look.
+   */
+  private doubt(back: UnderWay['back'], file: string): void {
+    for (const { edit, files } of back) {
+      if (!files.includes(file) || this.edits.get(edit.id) !== edit || !edit.direct) continue;
+      const result = `Last Word took this out of ${file} while the agent wrote that file for something else. What was changed for this note may be in it again.`;
+      Object.assign(edit, { status: 'failed', direct: undefined, confirmedBy: undefined, result, updatedAt: Date.now() } satisfies Partial<Edit>);
+    }
   }
 
   /** The hub could not follow the run to its end: what it changed is not known. */
@@ -303,6 +318,7 @@ export class Ledger {
     const done = this.write({ changes, make: [], clear: clearing(dirs) }, edit, did);
     if (!done.ok) return done;
     this.histories.tookOut(rest);
+    this.underWay?.back.push({ edit, files: changes.map(({ file }) => file) });
     this.forget(id);
     this.leaveTo(dirs);
     return { ...done, changed: rest.map(({ file }) => file), others: rest.some((one) => one.others) };

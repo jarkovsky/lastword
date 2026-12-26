@@ -31,7 +31,7 @@ When a retyped text goes to the agent, its card says why in one line, such as "t
 | Could not be done. The code has some changes | The agent broke off or gave up after it had changed the code. The card names the files. Reject the note to take the changes out, resolve it to keep them, or send it again. |
 | Put back by Last Word | You rejected it, and the code is as it was. |
 | Put back, says the agent | The same, done by the agent. |
-| Could not be put back | The agent's reason is shown. |
+| Could not be put back | The reason is shown. Send it again to have the agent put the code back, or resolve it to leave the code as it is. |
 
 ## A note with versions
 

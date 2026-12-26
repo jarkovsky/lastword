@@ -20,6 +20,7 @@
 //                   it could not do it, and why.
 //                   "stubborn": true does not end when it is asked to while it hangs, but after 15 seconds.
 //                   "split": true prints its answer in two pieces that part a character, as a pipe may.
+//                   "holds": ms is how long after it read a file it writes it again.
 //                   "lingers": ms is how long it goes on after its last change before it answers, as the real one does.
 // A note that comes with a clip has the pictures of the clip read first, each with a Read call, as the agent is
 // told to, whatever the turn is for; a picture that is not there fails the note.
@@ -87,6 +88,7 @@ const replace = async (file, from, to) => {
     say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `e${step}`, content: 'String to replace not found in file.', is_error: true }] } });
     return;
   }
+  if (plan.holds) await pause(plan.holds);
   writeFileSync(file, code.replace(from, () => to));
   say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `e${step}`, content: 'changed' }] } });
 };

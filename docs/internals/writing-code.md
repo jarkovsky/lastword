@@ -50,7 +50,7 @@ The hub's own agent changes files. To undo that, the hub needs to know every fil
 2. Before the run, the hub reads the project's files (`Census.gather` in `src/hub/census.ts`), a few at a time so that it goes on answering the page. A file that changes meanwhile is not known to the census, unless Last Word wrote it itself (`Ledger.meanwhile`). The agent starts once it is done. When runs follow each other, a file that was not touched since the last census is not read again. A run on texts gets a census only while there is a note that can be turned down (`Ledger.follows`).
 3. After the run, `Turn.end` in `src/hub/record.ts` plays the agent's tool calls on each file it named. The change of a file is kept, with its calls, only if that gives exactly what the file holds now.
 
-Last Word may write a file that the run has changed already: the person rejects another note, or retypes a text. What the run made of the file so far goes on record first (`Ledger.settle`).
+Last Word may write a file that the run has changed already: the person rejects another note, or retypes a text. What the run made of the file so far goes on record first (`Ledger.settle`). It does not write while a call on that file is going on: the agent may have read the file already, and would write over it. A rejection is tried again when the run ends (`Work.takeRun`). When both wrote in the same moment all the same, the run does not go on from what Last Word wrote, and the note says that its change may be back (`Ledger.doubt`).
 
 The record is marked `incomplete`, and never written from, when:
 

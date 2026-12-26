@@ -116,3 +116,21 @@ test('nothing is kept of a note that is not there any more', () => {
   // A run on something else has nothing to look out for.
   assert.deepEqual([readdirSync(join(root, '.lastword/files')), again.ledger.follows([])], [[], false]);
 });
+
+test('a note is said to be in doubt when the agent wrote its file in the moment it was put back', () => {
+  const [before, first] = ['h1 { top: 0; }\np { top: 0; }\n', 'h1 { top: 1px; }\np { top: 0; }\n'];
+  for (const [file, status] of [['a.css', 'failed'], ['b.css', 'landed']]) {
+    const root = writeFiles(folder('ledger-doubt'), { 'a.css': first });
+    const { edits, ledger } = openProject(root, true);
+    for (const id of ['a', 'b']) edits.put(note(id));
+    ran(ledger, edits.get('a'), { files: [{ file: 'a.css', before, after: first, calls: [{ tool: 'Edit', input: { old_string: 'h1 { top: 0; }', new_string: 'h1 { top: 1px; }' } }] }] });
+    const wrote = { files: [], incomplete: { code: 'changed-meanwhile', file } };
+    ledger.began([edits.get('b')], { settle: () => null, wrote: () => {}, end: () => wrote });
+    assert.equal(ledger.putBack(edits.get('a'), 'a test').ok, true);
+    Object.assign(edits.get('a'), { undo: true, direct: true });
+    ledger.ended([]);
+    const { status: stands, undo, direct, result } = edits.get('a');
+    assert.deepEqual([stands, undo, direct], [status, true, status === 'landed' || undefined]);
+    if (status === 'failed') assert.match(result, /^Last Word took this out of a\.css while the agent wrote that file for something else\./);
+  }
+});

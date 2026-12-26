@@ -346,6 +346,23 @@ describe('one note of several is rejected', () => {
     assert.deepEqual([app(), css()], [APP, CSS]);
   });
 
+  test('a file the agent has read and is about to write is not written under its hands', async () => {
+    await sent(['Larger title']);
+    await settled('a');
+    plan({ mode: 'apply', notes: { 'Warmer lead': { ...CHANGES['Warmer lead'], holds: 500 } } });
+    const from = runs().length;
+    await call('POST', '/api/edits', note('b', 'Warmer lead'));
+    await call('POST', '/api/send', { ids: ['b'] });
+    await until(async () => (await activity()).at(-1) === 'step: Changing src/styles.css', 'the agent to begin on the file');
+    const back = await reject('a');
+    assert.deepEqual([back.status, back.notWritten], ['sent', { code: 'being-changed', file: 'src/styles.css' }]);
+    await allDone(['b', 'a']);
+    // Last Word did it once the agent was done.
+    assert.equal((await editOf('a')).direct, true);
+    assert.equal(runs().length, from + 1);
+    assert.deepEqual([app(), css()], only(['Warmer lead']));
+  });
+
   test('what the person saved in the same file stays, when it lies clear of the note', async () => {
     await sent(WORDS.slice(0, 2));
     await allDone(['a', 'b']);
