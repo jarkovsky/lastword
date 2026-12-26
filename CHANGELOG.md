@@ -1,0 +1,83 @@
+# Changelog
+
+What you would notice when you update. Last Word is not published yet, so a version is a state of this repository.
+
+After an update, restart your dev server.
+
+## Unreleased
+
+### Added
+
+- **Versions of an element.** A note can ask for two to four versions. Compare them in the page, try one in your code, and keep it or the original.
+- **Clips.** Record up to ten seconds of your page to show the agent what you mean.
+- **Rejecting a note is instant** when Last Word is certain of what was changed. It puts the code back itself, without the agent.
+- **More texts are written at once.** Last Word follows your code from the element to the string, through lists, objects and props.
+- When a retyped text goes to the agent, its card says why.
+- Hold **Hold to see original**, or <kbd>O</kbd>, to see how a text or an element was.
+- A text that has landed keeps a small dot, so you can tell which texts you edited.
+- The agent's card can be dragged to a corner or to the middle.
+- The editor follows your page's light or dark tone.
+- `LASTWORD_*` environment variables now win over the options in your config.
+- Next.js: every root layout under `app/` gets the editor, in a route group or as `.js` too. Files ending in `.js` can be edited.
+
+### Changed
+
+- `lastword/vite` has only its default export, and `lastword/next` only `withLastWord`. The entry `lastword/loader` is gone.
+- On Vite, the plugin now stays out of Vitest and Storybook.
+- Only your user can read `.lastword/`.
+- Copies of changed files are kept up to 32 MB. The oldest go first.
+
+### Fixed
+
+- A retyped text goes to the agent when a JSON file or a file that could not be read may hold it as well.
+- Source files are replaced whole, so a crash leaves no half-written file.
+- Next.js: your own Turbopack rules for `.tsx` and `.jsx` files are kept.
+- `setup` picks the right config when a Next.js app also has a Vite config, and adds to an `.mcp.json` that lists no server yet.
+- Labels for screen readers are kept when the text beside them is retyped.
+- What you are writing is not lost when the page reloads or an element is replaced.
+- Dev servers that start at the same moment share one local server.
+
+### Security
+
+- The token never appears in an address.
+- No copy is kept of a file that may hold secrets, such as `.env`.
+
+## 0.5.0 (2026-12-14)
+
+- A note is a conversation. Answer it, resolve it, or reject it to have the code put back.
+
+## 0.4.0 (2026-12-14)
+
+- See how an element looked before the agent changed it.
+- Fixed a React warning about `data-lw` on fragments.
+
+## 0.3.2 (2026-12-14)
+
+- A text that a shared package of your monorepo also holds goes to the agent, and is no longer written into your app.
+
+## 0.3.1 (2026-12-13)
+
+- Next.js: the plugin stays out of Storybook.
+
+## 0.3.0 (2026-12-13)
+
+- Last Word installs two packages, where it used to install about sixty.
+
+## 0.2.2 (2026-12-13)
+
+- Accepts older releases of its parser. Needs Node.js 22.18, or 24.11 and newer.
+
+## 0.2.1 (2026-12-13)
+
+- The editor stays out of browsers that a program drives, such as end-to-end tests.
+
+## 0.2.0 (2026-12-13)
+
+- The tools can be dragged.
+- One button picks the model and the effort.
+
+## 0.1.0 (2026-12-13)
+
+- Retype a text or pin a note, and send the changes from the page.
+- A text whose place is certain is written into the code at once. Claude Code does the rest.
+- Works with Vite and the Next.js App Router.
