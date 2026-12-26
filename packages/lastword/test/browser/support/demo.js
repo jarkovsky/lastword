@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { hubUrl, readHubFile } from '../../../dist/hub/ensure.js';
 import { demoCopy, until } from '../../support.js';
@@ -26,7 +26,7 @@ const COMMANDS = {
 };
 
 /** Long enough for the longest test and for Next.js to start. What a test waits for has limits of its own. */
-const TIMEOUT = 150_000;
+const TIMEOUT = 200_000;
 
 /**
  * A browser that a program drives shows its question about recording the tab, for a clip, to nobody: this
@@ -74,7 +74,7 @@ const filesIn = (root) =>
   );
 
 /**
- * The Vite demo, started for the test file that calls this and stopped when it ends. `env` is added to the dev
+ * The Vite demo, started by the first test of the file that calls this and stopped when the file ends. `env` is added to the dev
  * server's environment: `LASTWORD_DIRECT: 'off'` leaves every change to the stand-in for Claude Code.
  */
 export const viteDemo = (env) => new Demo('vite-demo', env);
@@ -85,6 +85,10 @@ export const nextDemo = (env) => new Demo('next-demo', env);
 class Demo {
   url = '';
   #name;
+  /** What a test file adds to the environment. */
+  #added;
+  /** The start of the demo, once a test has asked for it. A run whose name filter leaves out every test here starts nothing. */
+  #started = null;
   /** Why the tests cannot run, if they cannot. */
   #skip = '';
   #browser = null;
@@ -94,11 +98,11 @@ class Demo {
 
   constructor(name, env = {}) {
     this.#name = name;
-    before(() => this.#start(env), { timeout: TIMEOUT });
+    this.#added = env;
     after(() => this.#stop());
   }
 
-  #start = async (env) => {
+  #start = async () => {
     this.#browser = await launch();
     if (!this.#browser) {
       this.#skip = 'No Chromium to drive: install Chrome, or run `pnpm --filter lastword exec playwright-core install --no-shell chromium`';
@@ -123,7 +127,7 @@ class Demo {
       LASTWORD_MODEL: '',
       LASTWORD_EFFORT: '',
       LASTWORD_DIRECT: '',
-      ...env,
+      ...this.#added,
       FAKE_CLAUDE_LOG: join(this.notes, 'claude.jsonl'),
       FAKE_CLAUDE_PLAN: join(this.notes, 'plan.json'),
       FAKE_EDITOR_LOG: join(this.notes, 'editor.jsonl'),
@@ -134,6 +138,7 @@ class Demo {
 
   /** Stops the browser, the dev server and its hub. */
   #stop = async () => {
+    await this.#started?.catch(() => {});
     await this.#browser?.close();
     if (this.#server?.exitCode === null) {
       const gone = new Promise((resolve) => this.#server.once('exit', resolve));
@@ -151,6 +156,7 @@ class Demo {
     const act = more.pop();
     const { opens = true, ...how } = more.pop() ?? {};
     test(name, { timeout: TIMEOUT }, async (t) => {
+      await (this.#started ??= this.#start());
       if (this.#skip) return t.skip(this.#skip);
       this.plan({ mode: 'apply' });
       try {
