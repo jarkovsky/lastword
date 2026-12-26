@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import { type ClientRequest, get } from 'node:http';
 import { join } from 'node:path';
 import { hubUrl, readHubFile } from './hub/ensure.js';
@@ -103,6 +103,45 @@ export function markOf(path: string): string {
   }
 }
 
+/** Tells a file from what it was before, without reading it. */
+function stampOf(path: string): string {
+  try {
+    const { mtimeMs, ctimeMs, size, ino } = statSync(path);
+    return `${mtimeMs} ${ctimeMs} ${size} ${ino}`;
+  } catch {
+    return 'none';
+  }
+}
+
+/**
+ * The files a dev server has read, each as it was then. Nobody may tell it of a file that the person saved, or that
+ * git or an agent session of their own wrote. So it can look for itself, which takes some 16 ms for 2,000 files.
+ */
+export class Loaded {
+  private readonly files = new Map<string, string>();
+
+  /** The dev server is about to read a file. */
+  reads(path: string): void {
+    // Read more than once, it is as old as the oldest of what was read.
+    if (!this.files.has(path)) this.files.set(path, stampOf(path));
+  }
+
+  /** The dev server heard of a change of a file, and reads it again when it is asked for it. */
+  heard(path: string): void {
+    this.files.delete(path);
+  }
+
+  /** The files that are not what they were when they were read. */
+  changed(): { path: string; event: 'change' | 'unlink' }[] {
+    const found: { path: string; event: 'change' | 'unlink' }[] = [];
+    for (const [path, before] of this.files) {
+      const now = stampOf(path);
+      if (now !== before) found.push({ path, event: now === 'none' ? 'unlink' : 'change' });
+    }
+    return found;
+  }
+}
+
 /** What became of the change of a file that came by. */
 export interface Passed {
   /** Whether it is handed on to the page. */
@@ -133,13 +172,26 @@ export class Changes {
     this.highest = 0;
   }
 
-  /** The hub told of a write. Gives the paths to say a change of to the dev server, as its watcher would. */
-  expect(event: WroteEvent, pathOf: (file: string) => string): { path: string; event: 'change' | 'add' | 'unlink' }[] {
+  /**
+   * The hub told of a write. Gives the paths to say a change of to the dev server, as its watcher would. `found` are the
+   * files the dev server found by looking: they are part of the write, and handed on whatever was handed on before.
+   */
+  expect(event: WroteEvent, pathOf: (file: string) => string, found: { path: string; event: 'change' | 'unlink' }[] = []): { path: string; event: 'change' | 'add' | 'unlink' }[] {
     this.highest = Math.max(this.highest, event.number);
-    const files = event.files.map((one) => ({ path: pathOf(one.file), event: one.event ?? ('change' as const) }));
-    this.open.set(event.number, files.length);
-    for (const { path } of files) this.coming.set(path, [...(this.coming.get(path) ?? []), { number: event.number, again: !!event.again }]);
+    const told = event.files.map((one) => ({ path: pathOf(one.file), event: one.event ?? ('change' as const) }));
+    const files = [...told, ...found.filter(({ path }) => !told.some((one) => one.path === path))];
+    if (files.length) this.open.set(event.number, files.length);
+    for (const { path } of files) this.await(path, event.number, !!event.again || found.some((one) => one.path === path));
     return files;
+  }
+
+  /** The dev server found a file that nobody told it of. */
+  find(path: string): void {
+    this.await(path, 0, true);
+  }
+
+  private await(path: string, number: number, again: boolean): void {
+    this.coming.set(path, [...(this.coming.get(path) ?? []), { number, again }]);
   }
 
   /**
@@ -181,39 +233,48 @@ export class Changes {
   }
 }
 
+/** How long the system is given to tell of anything at all in a folder that is watched since a moment ago. */
+const READY_MS = 1000;
+/** How long it stays quiet before the one write that is timed. */
+const QUIET_MS = 60;
+
 /**
- * How long the system takes to tell of a file written in `dir`, in ms, or null when it did not within `most`. On a
- * computer that has run for long, or is short of memory, it can take seconds, or never come.
+ * Whether the system tells of a file written in `dir` within `ms`. On a computer that has run for long, or is short of
+ * memory, and on some network drives and containers, it takes seconds, or never comes.
  */
-export function watcherDelay(dir: string, most = 1000): Promise<number | null> {
-  return new Promise((resolve) => {
-    const file = join(dir, 'watch-probe');
-    let wrote = 0;
-    let done = false;
-    const finish = (ms: number | null): void => {
-      if (done) return;
-      done = true;
-      clearInterval(writing);
-      clearTimeout(timer);
-      watcher?.close();
-      rmSync(file, { force: true });
-      resolve(ms);
-    };
-    let watcher: ReturnType<typeof watch> | null = null;
-    try {
-      mkdirSync(dir, { recursive: true });
-      // The whole folder, the way a dev server watches a project.
-      watcher = watch(dir, { recursive: true }, () => wrote && finish(Date.now() - wrote));
-      watcher.on('error', () => finish(null));
-    } catch {
-      // Without a watcher there is nothing to measure.
+export async function tellsWithin(dir: string, ms: number): Promise<boolean> {
+  const files = ['watch-probe', 'watch-probe-timed'];
+  const heard = new Set<string>();
+  let wake: () => void = () => undefined;
+  const until = async (name: string, most: number, meanwhile?: () => void): Promise<boolean> => {
+    for (const end = Date.now() + most; !heard.has(name) && Date.now() < end; ) {
+      meanwhile?.();
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, Math.min(50, end - Date.now()));
+        wake = () => (clearTimeout(timer), resolve());
+      });
     }
-    // It may not tell of what was written before it was ready, so the file is written again and again.
-    const writing = setInterval(() => {
-      wrote ||= Date.now();
-      writeFileSync(file, String(Date.now()));
-    }, 50);
-    const timer = setTimeout(() => finish(null), most);
-    if (!watcher) finish(null);
-  });
+    return heard.has(name);
+  };
+  let watcher: ReturnType<typeof watch> | null = null;
+  try {
+    mkdirSync(dir, { recursive: true });
+    // The whole folder, the way a dev server watches a project.
+    watcher = watch(dir, { recursive: true }, (_, name) => {
+      heard.add(String(name));
+      wake();
+    });
+    watcher.on('error', () => undefined);
+    // It may not tell of what was written before it was ready, so the first file is written again and again.
+    if (!(await until(files[0], READY_MS, () => writeFileSync(join(dir, files[0]), String(Date.now()))))) return false;
+    await new Promise((done) => setTimeout(done, QUIET_MS));
+    writeFileSync(join(dir, files[1]), '');
+    return await until(files[1], ms);
+  } catch {
+    // Nothing is known of a folder that cannot be watched, or written to.
+    return true;
+  } finally {
+    watcher?.close();
+    for (const file of files) rmSync(join(dir, file), { force: true });
+  }
 }

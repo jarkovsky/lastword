@@ -191,13 +191,20 @@ test('Vite is told of a text the hub writes while its watcher is off, and the pa
   await get('src/main.tsx');
   assert.match(await get('src/App.tsx'), /Unlock the power/);
 
-  // A file written behind Vite's back stays as it was for every page: this is what the hub's word is for.
+  // A file saved behind Vite's back stays as it was until a page is loaded: then it is as it is on disk.
   const css = join(root, 'src/styles.css');
   await get('src/styles.css');
   writeFileSync(css, readFileSync(css, 'utf8').replace('max-width: 960px', 'max-width: 777px'));
   await pause(400);
   assert.doesNotMatch(await get('src/styles.css'), /777px/);
   assert.equal(sent.length, 0);
+  await get('');
+  assert.match(await get('src/styles.css'), /777px/);
+  await until(() => updates().length === 1, 'an open page to be told');
+  await get('');
+  await pause(100);
+  assert.equal(updates().length, 1, 'it is told once');
+  sent.length = 0;
 
   const edit = heading(root, 'Invoices that send themselves');
   await call('POST', '/api/edits', edit);
@@ -215,7 +222,7 @@ test('Vite is told of a text the hub writes while its watcher is off, and the pa
   assert.equal(state.edits[0].code, 1);
   // The page hears the number first, then gets the update of that moment.
   const told = sent.find((one) => one.event === 'lastword:told');
-  assert.deepEqual({ ...told.data, run: '' }, { run: '', number: 1, timestamp: updates()[0].updates[0].timestamp, none: false });
+  assert.deepEqual({ ...told.data, run: '' }, { run: '', upTo: 1, timestamp: updates()[0].updates[0].timestamp, none: false });
   assert.ok(sent.indexOf(told) < sent.indexOf(updates()[0]));
   assert.equal(updates().length, 1);
   // A page loaded from now on is told that it has the write.

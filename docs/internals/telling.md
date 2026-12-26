@@ -10,6 +10,7 @@ A dev server learns of a changed file from the system's watcher. On a computer t
 
 - `DevServers` in `src/hub/devservers.ts` gives each write a number, from 1. A hub that is started again counts from 1 again, under another `run`.
 - It is told of a write by whoever makes one: `Texts.write` and `Texts.takeBack` for a text, `Ledger.write` for everything put back or put in, the `Ledger` when it starts for what `recover` undid, and the `Runner` for each call of the agent that changed a file, the moment the call says it is done.
+- An agent session of the person's own says that it wrote, and not what. Its report is a write too, without files and marked `look`: the dev server finds the files by looking at those it has read.
 - An edit keeps the number of the last write known for it, as `Edit.code`. The numbers are dropped when a hub starts.
 - `HubState.code` says how far the dev server is: `written`, `taken`, how long `ago`, and `by` whom. Without `by`, no dev server listens.
 
@@ -17,7 +18,7 @@ A dev server learns of a changed file from the system's watcher. On a computer t
 
 Both need the token.
 
-- `GET /dev/events?by=…&run=…&since=…` is a stream. Its first message is `{ hello: CodeState }`. Then one `{ number, files: [{ file, event? }], again? }` for each write. `since` is the last number the dev server heard from the hub named `run`: what it missed while the stream was down is told at once. `followHub` in `src/follow.ts` listens and opens the stream again when it drops.
+- `GET /dev/events?by=…&run=…&since=…` is a stream. Its first message is `{ hello: CodeState }`. Then one `{ number, files: [{ file, event? }], again?, look? }` for each write. `since` is the last number the dev server heard from the hub named `run`: what it missed while the stream was down is told at once. `followHub` in `src/follow.ts` listens and opens the stream again when it drops.
 - A hub that is started again has another `run` and counts from 1. A dev server that knew the one before is told all that the new one wrote so far.
 - `POST /dev/took { number, at }` says that whoever asks the dev server from `at` on gets every write up to `number`.
 - `POST /api/again { since }`, from a page, has every write after `since` told once more, as one new write marked `again`.
@@ -27,12 +28,14 @@ Both need the token.
 - A write is handed to Vite as its own watcher would hand it: `server.watcher.emit('change' | 'add' | 'unlink', path)`. Vite then does all it does for a changed file. This works with `server.watch: null`, where the watcher is an emitter that watches nothing.
 - The system's watcher may tell of the same write, before or after. `Changes` in `src/follow.ts` keeps what each file held when its change was last handed on. In `hotUpdate`, a change of a file that holds the same is dropped when the hub told of it or of the one before. Two changes that only the watcher told of are both handed on, as without Last Word.
 - A write told `again` is always handed on.
+- **Vite looks for itself too.** `Loaded` in `src/follow.ts` keeps how each file stood on the disk when Vite read it. When a page is loaded, when the person comes back to a page, and for a write marked `look`, the files that differ are handed on like told ones. That is what brings a file saved in a code editor, or by git, to the page when the system says nothing. It does not cover what a style sheet or a plugin reads by itself, such as an `@import` in CSS.
+- For a file that is gone, `hotUpdate` leaves the file itself out of what is updated. Vite would have the page ask for it again, which fails.
 - With `experimental.bundledDev`, Vite's bundler watches the files itself and takes no word. Then the plugin does not listen, and nothing is promised.
 
 ## The page knows which write an update is
 
-- Before the update, the page is sent `lastword:told` with the write's number and the update's timestamp, or `none` when no update follows.
-- The bridge is a script Vite serves at `@lastword/bridge.js`, so it hears Vite's events, which the editor does not: it is loaded from the hub. It keeps `window.__lastWordCode = { run, has, broken? }` and sends the event `lastword:code` when that changes. The page has a write when the update with its timestamp was applied.
+- Before the update, the page is sent `lastword:told` with `upTo`, the write up to which all have come by with this update, and the update's timestamp, or `none` when no update follows.
+- The bridge is a script Vite serves at `@lastword/bridge.js`, so it hears Vite's events, which the editor does not: it is loaded from the hub. It keeps `window.__lastWordCode = { run, has, broken? }` and sends the event `lastword:code` when that changes. The page has a write when the update with its timestamp was applied, and all before it, and when no file in it runs an older code than it was sent: not after an import that failed.
 - **Of two updates soon after each other, Vite can have the page run the first one last**, and React then draws the old code until the file changes again. Seen with Vite and React alone. So each component file says which update it was run from (`RAN` in `src/vite.ts`), and when an older one ran after a newer one, the page has the file sent again. That costs an update more than needed at times, which shows nothing.
 - `keepUp` has what a page missed told once more, also when nothing waits for it: an update that comes while a page loads is lost otherwise.
 - A page that is loaded gets `has` written into it by `transformIndexHtml`: its scripts are asked for after that, so they are no older.
@@ -42,13 +45,13 @@ Both need the token.
 
 ## Next.js
 
-- **webpack** is told. `toldPlugin` in `src/webpack.ts` wraps each compiler's `watchFileSystem`. A build is started by calling what webpack's watcher would call. Webpack asks the watcher what it knows when the build starts, so the answer is wrapped too: the told file has no time in it, and webpack asks the disk. `took` is said when every compiler that reads the file has built.
-- **Turbopack takes no word of a change.** It has its own watcher, in native code, with no way in from the config or the server. It learns of a write from the system, or by looking at the files every `watchOptions.pollIntervalMs`. So `withLastWord` measures at start how soon the system tells (`watcherDelay`, on macOS), and when it does not within a second, sets `pollIntervalMs` and says so. `LASTWORD_POLL` chooses: `off`, or a number of milliseconds.
+- **webpack** is told. `toldPlugin` in `src/webpack.ts` wraps each compiler's `watchFileSystem`. A build is started by calling what webpack's watcher would call. Webpack asks the watcher what it knows when the build starts, so the answer is wrapped too: the told file has no time in it, and webpack asks the disk. `took` is said when every compiler that reads the file has built. For a write marked `look`, webpack is handed the files it read that were saved since its last build began. The editor asks for such a write (`POST /api/look`) when it opens and when the person comes back to the page.
+- **Turbopack takes no word of a change.** It has its own watcher, in native code, with no way in from the config or the server. It learns of a write from the system, or by looking at the files every `watchOptions.pollIntervalMs`. So `withLastWord` measures at start how soon the system tells (`tellsWithin`), and when it takes longer than `IN_TIME_MS`, sets `pollIntervalMs` and says so. `LASTWORD_POLL` chooses: `off`, or a number of milliseconds.
 - A page under Next.js is not told which write an update is.
 
 ## Rules
 
 - **A page loaded again never gets old code** once `took` was said for a write. Nothing may say `took` before that holds.
 - **Nothing is handed on twice in a way that is seen.** Change the dedupe only with the test "a write that the hub and the watcher both tell of is handed on once".
-- **The dev server is never told of a file the hub does not know was written.** A file the person saved is the watcher's.
+- **The dev server is only told of a file that was written.** The hub knows its own writes. Any other file is found by looking at the disk, never guessed.
 - Test with the watcher off: `LASTWORD_TEST_WATCH: 'off'` in `test/browser/told.test.js` and `next-told.test.js`.

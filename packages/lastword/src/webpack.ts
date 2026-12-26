@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { type Following, followHub } from './follow.js';
 import type { WroteEvent } from './shared/protocol.js';
@@ -32,6 +33,8 @@ interface ToldFile {
 /** What webpack waits with for a change, between two builds. */
 interface Waiting {
   files: Iterable<string>;
+  /** When the build before it began to read them. */
+  since: number;
   inner: Watcher;
   fire: Changed;
   early: (file: string, time: number) => void;
@@ -60,11 +63,23 @@ function infoOf({ inner, told }: Waiting): Required<NonNullable<ReturnType<NonNu
   return { changes, removals, fileTimeInfoEntries, contextTimeInfoEntries };
 }
 
+/** The files of the app that were saved since webpack last read them, or that are gone. */
+function savedSince({ files, since }: Waiting): ToldFile[] {
+  const found: ToldFile[] = [];
+  for (const path of files) {
+    if (/[\\/]node_modules[\\/]/.test(path)) continue;
+    const saved = statSync(path, { throwIfNoEntry: false })?.ctimeMs;
+    if (saved === undefined) found.push({ path, event: 'unlink' });
+    else if (saved >= since) found.push({ path, event: 'change' });
+  }
+  return found;
+}
+
 /** One compiler that is told of the hub's writes. Next.js has three: for the browser, the server and the edge. */
 class Told {
   private waiting: Waiting | null = null;
   /** Writes it was told of while it built, for when it waits again. */
-  private queued: { number: number; files: ToldFile[] }[] = [];
+  private queued: { number: number; files: ToldFile[]; look?: boolean }[] = [];
   /** Writes it builds now. */
   private building: number[] = [];
 
@@ -83,7 +98,7 @@ class Told {
             this.waiting = null;
             callback(...values);
           };
-          const waiting: Waiting = { files, fire, early, inner: {}, told: [] };
+          const waiting: Waiting = { files, since: startTime, fire, early, inner: {}, told: [] };
           this.waiting = waiting;
           waiting.inner = inner.watch(files, dirs, missing, startTime, options, fire, early);
           // What it was told of while it built may have been written after it read the file.
@@ -107,8 +122,8 @@ class Told {
     });
   }
 
-  tell(number: number, files: ToldFile[]): void {
-    this.queued.push({ number, files });
+  tell(number: number, files: ToldFile[], look?: boolean): void {
+    this.queued.push({ number, files, look });
     this.hand();
   }
 
@@ -121,6 +136,7 @@ class Told {
     const read = new Set(waiting.files);
     // A file that is new or gone changes what a folder holds, which any build may have asked.
     const mine = queued.flatMap((one) => one.files).filter(({ path, event }) => event !== 'change' || read.has(path));
+    if (queued.some((one) => one.look)) mine.push(...savedSince(waiting).filter(({ path }) => !mine.some((one) => one.path === path)));
     if (!mine.length) return this.built(numbers);
 
     waiting.told.push(...mine);
@@ -162,7 +178,7 @@ class Telling {
     this.highest = Math.max(this.highest, event.number);
     const files = event.files.map((one) => ({ path: join(this.root, one.file), event: one.event ?? ('change' as const) }));
     this.open.set(event.number, this.compilers.size);
-    for (const one of this.compilers) one.tell(event.number, files);
+    for (const one of this.compilers) one.tell(event.number, files, event.look);
   }
 
   private built(numbers: number[]): void {

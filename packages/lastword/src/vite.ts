@@ -1,8 +1,8 @@
-import { join, normalize } from 'node:path';
-import type { Plugin } from 'vite';
+import { isAbsolute, join, normalize } from 'node:path';
+import type { Plugin, ViteDevServer } from 'vite';
 import { pathWithin } from './core/paths.js';
 import { stampSource } from './core/stamp.js';
-import { Changes, type Following, type Passed, followHub } from './follow.js';
+import { Changes, type Following, Loaded, type Passed, followHub } from './follow.js';
 import { type HubChoices, type HubInfo, ensureHub } from './hub/ensure.js';
 import { loaderSnippet } from './inject.js';
 import { CODE_EVENT, type PageCode } from './shared/protocol.js';
@@ -15,6 +15,8 @@ const BRIDGE = '@lastword/bridge.js';
 const TOLD = 'lastword:told';
 /** What a page sends when it ran an older code of a file after a newer one. */
 const STALE = 'lastword:stale';
+/** What a page sends when the person comes back to it, from where they may have saved a file. */
+const LOOK = 'lastword:look';
 /**
  * Said by each component file as the page runs it. Of two updates soon after each other, Vite may have the page run the first
  * one last. React then draws the old code, and nothing would put that right before the file changes again.
@@ -27,39 +29,60 @@ const HANDS_ON_MS = 5000;
  * The script of the bridge. Vite serves it, so it hears what Vite tells the page, which the editor, loaded from the
  * hub, does not. It keeps on `window` the last write the page has, and whether the code compiles.
  */
-const bridge = `
+const bridgeAt = (base: string): string => `
 const hot = import.meta.hot;
 const code = (window.__lastWordCode ??= { run: '', has: 0 });
 const say = (change) => {
   Object.assign(code, change);
   window.dispatchEvent(new Event(${JSON.stringify(CODE_EVENT)}));
 };
-// The writes Vite said an update comes for, until the page has taken that update.
+// What Vite said comes, in order, each with the write the page has once it has taken it and all before it.
 let coming = [];
 // Which update each file was last run from. The address of a file names it: \`?t=\` and a time.
 const ran = new Map();
+// The files of which the page runs an older code than it was sent. While there is one, it has nothing new.
+const old = new Set();
+const settle = () => {
+  let { has } = code;
+  while (!old.size && coming[0]?.done) has = Math.max(has, coming.shift().upTo);
+  if (has !== code.has) say({ has });
+};
 window.__lastWordRan = (address) => {
   const { pathname, searchParams } = new URL(address);
   const at = Number(searchParams.get('t')) || 0;
-  if (at < (ran.get(pathname) ?? 0)) hot?.send(${JSON.stringify(STALE)}, { path: pathname });
-  else ran.set(pathname, at);
+  if (at < (ran.get(pathname) ?? 0)) {
+    old.add(pathname);
+    hot?.send(${JSON.stringify(STALE)}, { path: pathname });
+    return;
+  }
+  ran.set(pathname, at);
+  if (old.delete(pathname)) settle();
 };
 if (hot) {
   hot.on(${JSON.stringify(TOLD)}, (told) => {
-    if (told.run !== code.run) say({ run: told.run, has: 0 });
-    if (told.none) say({ has: Math.max(code.has, told.number) });
-    else coming.push(told);
+    if (told.run !== code.run) {
+      coming = [];
+      say({ run: told.run, has: 0 });
+    }
+    coming.push({ upTo: told.upTo, timestamp: told.timestamp, done: told.none });
+    settle();
   });
   hot.on('vite:beforeUpdate', () => {
     if (code.broken) say({ broken: undefined });
   });
   hot.on('vite:afterUpdate', (payload) => {
+    for (const { type, acceptedPath, timestamp } of payload.updates) {
+      // A file that the page runs and that did not run now could not be loaded, or failed as it ran.
+      const { pathname } = new URL(${JSON.stringify(base)} + acceptedPath.slice(1), location.href);
+      if (type === 'js-update' && ran.has(pathname) && ran.get(pathname) < timestamp) old.add(pathname);
+    }
     const at = Math.max(...payload.updates.map((update) => update.timestamp));
-    const taken = coming.filter((told) => told.timestamp <= at);
-    if (!taken.length) return;
-    coming = coming.filter((told) => told.timestamp > at);
-    say({ has: Math.max(code.has, ...taken.map((told) => told.number)) });
+    for (const one of coming) one.done ||= one.timestamp <= at;
+    settle();
   });
+  const look = () => document.hidden || hot.send(${JSON.stringify(LOOK)}, {});
+  window.addEventListener('focus', look);
+  document.addEventListener('visibilitychange', look);
   hot.on('vite:error', (payload) => say({ broken: String(payload.err?.message ?? 'The code does not compile.').slice(0, 300) }));
 }
 `;
@@ -73,6 +96,8 @@ export default function lastWord(options: HubChoices = {}): Plugin {
   /** The hub whose writes are told, and the last of them that Vite handed on. A page that loads now has it. */
   const page: PageCode = { run: '', has: 0 };
   const changes = new Changes();
+  const loaded = new Loaded();
+  let server: ViteDevServer | null = null;
   /** What became of a change. Vite asks once for each of its environments. */
   const decided = new Map<string, Passed>();
 
@@ -83,11 +108,24 @@ export default function lastWord(options: HubChoices = {}): Plugin {
     const fresh = changes.pass(normalize(file));
     decided.set(key, fresh);
     if (decided.size > 200) decided.delete(decided.keys().next().value!);
-    if (fresh.told !== undefined) {
-      page.has = Math.max(page.has, fresh.taken);
-      following?.took(fresh.taken);
-    }
+    if (fresh.told !== undefined) took(fresh.taken);
     return fresh;
+  };
+
+  const took = (number: number): void => {
+    page.has = Math.max(page.has, number);
+    if (number) following?.took(number);
+  };
+
+  /** Has Vite read again what changed without anyone telling it, before it is asked for a file: the pages hear of it a moment later. */
+  const look = (): void => {
+    if (!server) return;
+    for (const { path, event } of loaded.changed()) {
+      loaded.heard(path);
+      changes.find(normalize(path));
+      for (const { moduleGraph } of Object.values(server.environments)) moduleGraph.onFileChange(path);
+      server.watcher.emit(event, path);
+    }
   };
 
   return {
@@ -101,19 +139,22 @@ export default function lastWord(options: HubChoices = {}): Plugin {
       base = config.base || '/';
     },
 
-    configureServer(server) {
+    configureServer(started) {
+      server = started;
       hub = ensureHub(root, options);
       hub.catch((error: unknown) => console.error(String(error)));
-      server.environments.client.hot.on(STALE, ({ path }: { path?: unknown }) => {
+      const { watcher, config, environments } = started;
+      environments.client.hot.on(LOOK, look);
+      environments.client.hot.on(STALE, ({ path }: { path?: unknown }) => {
         if (typeof path !== 'string' || !path.startsWith(base)) return;
-        void server.environments.client.moduleGraph.getModuleByUrl(`/${path.slice(base.length)}`).then((module) => {
+        void environments.client.moduleGraph.getModuleByUrl(`/${path.slice(base.length)}`).then((module) => {
           if (!module?.file) return;
           changes.handOnAgain(normalize(module.file));
-          server.watcher.emit('change', module.file);
+          watcher.emit('change', module.file);
         });
       });
       // A dev server that bundles the app watches the files by itself, and takes no word of a change.
-      if ((server.config.experimental as { bundledDev?: boolean } | undefined)?.bundledDev) return;
+      if ((config.experimental as { bundledDev?: boolean } | undefined)?.bundledDev) return;
       void hub.then(
         () => {
           // The system may tell Vite of a written file seconds late, or never. The hub knows of its writes at once.
@@ -122,10 +163,15 @@ export default function lastWord(options: HubChoices = {}): Plugin {
               Object.assign(page, { run, has: 0 });
               changes.startOver();
             }
+            const files = changes.expect(event, (file) => join(root, file), event.look ? loaded.changed().map((one) => ({ ...one, path: normalize(one.path) })) : []);
             // Vite does with it what it does when its own watcher tells of the file.
-            for (const { path, event: kind } of changes.expect(event, (file) => join(root, file))) server.watcher.emit(kind, path);
+            for (const { path, event: kind } of files) watcher.emit(kind, path);
+            if (!files.length) {
+              took(changes.taken());
+              environments.client.hot.send(TOLD, { run, upTo: changes.taken(), timestamp: Date.now(), none: true });
+            }
             setTimeout(() => {
-              if (changes.waits(event.number)) server.config.logger.warn(`Last Word: Vite did not hand on a change it was told of (${event.files.map((one) => one.file).join(', ')}).`);
+              if (changes.waits(event.number)) config.logger.warn(`Last Word: Vite did not hand on a change it was told of (${files.map((one) => one.path).join(', ')}).`);
             }, HANDS_ON_MS).unref();
           });
         },
@@ -144,15 +190,22 @@ export default function lastWord(options: HubChoices = {}): Plugin {
     },
 
     load(id) {
-      return id === `/${BRIDGE}` ? bridge : null;
+      if (id === `/${BRIDGE}`) return bridgeAt(base);
+      const path = id.split('?')[0];
+      if (isAbsolute(path) && !path.includes('/node_modules/')) loaded.reads(path);
+      return null;
     },
 
-    hotUpdate({ file, timestamp, modules }) {
-      const { on, told } = passed(file, timestamp);
-      // The page hears which write the update that follows is, or that none follows.
-      if (told !== undefined && this.environment.name === 'client') this.environment.hot.send(TOLD, { run: page.run, number: told, timestamp, none: !on || !modules.length });
+    hotUpdate({ type, file, timestamp, modules }) {
+      loaded.heard(file);
+      const { on, told, taken } = passed(file, timestamp);
+      // A page that runs a file which is gone would ask for it again, in vain. What used it is told of as well.
+      const left = type === 'delete' && told !== undefined ? modules.filter((module) => module.file !== file) : modules;
+      // The page hears which writes it has with the update that follows, or that none follows.
+      if (told !== undefined && this.environment.name === 'client') this.environment.hot.send(TOLD, { run: page.run, upTo: taken, timestamp, none: !on || !left.length });
       // The same write, told of a second time: the page has it.
-      return on ? undefined : [];
+      if (!on) return [];
+      return left === modules ? undefined : left;
     },
 
     transform(code, id) {
@@ -168,6 +221,8 @@ export default function lastWord(options: HubChoices = {}): Plugin {
       // Why a hub did not start was said when it was asked for.
       const info = await hub?.catch(() => null);
       if (!info) return undefined;
+      // Whoever loads a page gets the code as it is, whatever the system told.
+      look();
       return [
         // What this page has of the code, first: its scripts are asked for after this, so they are no older.
         { tag: 'script', children: `window.__lastWordCode=${JSON.stringify(page)};`, injectTo: 'head-prepend' },

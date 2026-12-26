@@ -77,7 +77,7 @@ export class Editor {
     this.session = new Session(this.api, {
       changed: () => this.stage.render(),
       notify: (message) => this.toast.show(message),
-      mayReload: () => !this.unsaved,
+      mayReload: () => !this.unsaved && !this.decisions.typing,
     });
     this.stage = new Stage(this, host);
     this.spots = new Spots(this.stage.pins, () => this.agentCard.box);

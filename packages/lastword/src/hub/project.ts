@@ -26,7 +26,7 @@ export function openProject(root: string, direct: boolean) {
   const notes = new Notes(edits, ledger);
   const trial = new Trial(edits, ledger);
   const rounds = new Rounds(edits, ledger, notes, trial);
-  const work = new Work(edits, index, ledger, texts, notes, rounds);
+  const work = new Work(edits, index, ledger, texts, notes, rounds, devServers);
 
   agents.on('change', () => edits.emit('change'));
   devServers.on('change', () => edits.emit('change'));

@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { watcherDelay } from './follow.js';
+import { tellsWithin } from './follow.js';
 import { type HubChoices, ensureHub } from './hub/ensure.js';
 import { packageVersion } from './version.js';
 import { toldPlugin } from './webpack.js';
@@ -19,6 +19,8 @@ interface WebpackConfig {
 
 /** How often Turbopack looks at the files itself, on a computer whose system does not tell of a written file in time. */
 const POLL_MS = 300;
+/** How soon the system has to tell of a written file for a change to feel like it is there at once. */
+const IN_TIME_MS = 250;
 
 /** Next.js's own types are not imported, so that every version of them fits. */
 type Context = any;
@@ -85,10 +87,7 @@ async function pollingFor(root: string, config: LooseConfig): Promise<LooseConfi
   if (!process.env.TURBOPACK || config.watchOptions?.pollIntervalMs !== undefined || /^(off|false|0|no)$/i.test(choice ?? '')) return {};
   const asked = Number(choice);
   if (!(asked > 0)) {
-    // Only macOS is known to tell late.
-    if (process.platform !== 'darwin') return {};
-    const delay = await watcherDelay(join(root, '.lastword'));
-    if (delay !== null) return {};
+    if (await tellsWithin(join(root, '.lastword'), IN_TIME_MS)) return {};
     console.warn(
       `Last Word: this computer does not tell of a saved file in time, so Turbopack would show a change late or never. It now looks at the files every ${POLL_MS} ms, which costs some processor time. ` +
         'Set watchOptions.pollIntervalMs in the Next.js config, or LASTWORD_POLL=off, to choose yourself. `next dev --webpack` needs neither.',

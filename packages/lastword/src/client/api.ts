@@ -35,6 +35,11 @@ export class HubClient {
     return (await this.call<{ items: Resolution[] }>('POST', '/api/resolve', { items })).items;
   }
 
+  /** Has the dev server look for files that were saved without it hearing of it. */
+  lookAtFiles(): Promise<unknown> {
+    return this.call('POST', '/api/look', {});
+  }
+
   /** Has the dev server told once more of every write after `since`, for a page that did not get them. */
   again(since: number): Promise<unknown> {
     return this.call('POST', '/api/again', { since });

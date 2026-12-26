@@ -46,12 +46,51 @@ async function putBack(edit) {
 const codeOf = (page) => page.evaluate(() => window.__lastWordCode);
 
 describe('with the watcher off', () => {
-  test('a file written behind the dev server stays as it was, also for a page loaded again', { asked: false }, async (page) => {
-    write(source, read(source).replace(HEADING, 'Written behind its back'));
-    await page.waitForTimeout(1500);
-    assert.equal(await page.locator('h1').textContent(), HEADING);
+  test('a file saved behind the dev server is there once the page is loaded again, or come back to', { asked: false }, async (page) => {
+    const heading = page.locator('h1');
+    const size = () => heading.evaluate((element) => getComputedStyle(element).fontSize);
+    const save = (words, css) => {
+      write(source, read(source).replace(/<h1>[^<]*</, `<h1>${words}<`));
+      write('src/styles.css', read('src/styles.css').replace(/h1 \{ font-size: \d+px;/, `h1 { font-size: ${css};`));
+    };
+    save('Saved in the code editor', '33px');
+    await page.waitForTimeout(800);
+    assert.deepEqual([await heading.textContent(), await size()], [HEADING, '48px'], 'nobody told the dev server');
     await page.reload();
-    assert.equal(await page.locator('h1').textContent(), HEADING);
+    assert.deepEqual([await heading.textContent(), await size()], ['Saved in the code editor', '33px']);
+
+    const loads = [];
+    page.on('load', () => loads.push(1));
+    save('Saved once more', '35px');
+    await page.waitForTimeout(300);
+    assert.equal(await heading.textContent(), 'Saved in the code editor');
+    // As when the person comes back from their code editor.
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.locator('h1', { hasText: 'Saved once more' }).waitFor({ timeout: 2000 });
+    await until(async () => (await size()) === '35px', 'the style sheet to follow');
+    assert.equal(loads.length, 0);
+    save(HEADING, '48px');
+    await page.reload();
+    assert.equal(await heading.textContent(), HEADING);
+  });
+
+  test('what an agent session of your own wrote is on the page when it reports', async (page) => {
+    const heading = page.locator('h1');
+    await pinNote(page, heading, 'Make this smaller');
+    const [note] = await recorded();
+    const mine = (path, init) => api(`/agent/${path}?agent=mine`, init);
+    await mine('waiting', { method: 'POST', body: JSON.stringify({ waiting: true }) });
+    await post('/api/send', { ids: [note.id] });
+    await mine('work');
+    write('src/styles.css', read('src/styles.css').replace('h1 { font-size: 48px;', 'h1 { font-size: 30px;'));
+    await mine('results', { method: 'POST', body: JSON.stringify({ results: [{ id: note.id, status: 'applied' }] }) });
+    await until(async () => (await heading.evaluate((element) => getComputedStyle(element).fontSize)) === '30px', 'the page to follow', 2000);
+    await mine('bye', { method: 'POST', body: '{}' });
+    const [done] = await edits();
+    assert.equal((await codeOf(page)).has, done.code, 'the page knows that it has what the session wrote');
+    await clickMarker(page, heading, 'A note. Done');
+    await cardButton(page, 'Reject').waitFor();
+    assert.equal(await ui(page, '.popover :text("may not have")').count(), 0);
   });
 
   test('a text the hub writes is on the page at once, and on a page loaded again', { asked: false }, async (page) => {

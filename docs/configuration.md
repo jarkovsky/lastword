@@ -41,7 +41,7 @@ These environment variables win over the options above:
 | `LASTWORD_CLAUDE` | `agent.command` |
 | `LASTWORD_EDITOR` | `editor` |
 
-`LASTWORD_POLL` is for Next.js with Turbopack on a Mac. Turbopack waits for macOS to tell it of a saved file, and a Mac that has run for long can tell seconds late. Last Word measures that when the dev server starts. If nothing comes within a second, it sets `watchOptions.pollIntervalMs` to 300, so that Turbopack looks at the files itself, and says so. That costs some processor time. `LASTWORD_POLL=off` leaves the config alone, a number sets the milliseconds, and a `pollIntervalMs` of your own in the Next.js config always wins. Vite, and Next.js with `--webpack`, need none of this: they are told of each write.
+`LASTWORD_POLL` is for Next.js with Turbopack. Turbopack waits for the system to tell it of a saved file. A Mac that has run for long can tell seconds late, and some containers and network drives never do. Last Word measures that when the dev server starts. If it takes more than a quarter of a second, it sets `watchOptions.pollIntervalMs` to 300, so that Turbopack looks at the files itself, and says so. That costs some processor time. `LASTWORD_POLL=off` leaves the config alone, a number sets the milliseconds, and a `pollIntervalMs` of your own in the Next.js config always wins. Vite, and Next.js with `--webpack`, need none of this: they are told of each write.
 
 A model or an effort that you pick on the agent's card wins over both. It is kept in `.lastword/settings.json`.
 

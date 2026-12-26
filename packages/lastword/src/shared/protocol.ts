@@ -384,6 +384,8 @@ export interface WroteEvent {
   files: WroteFile[];
   /** Told once more because a page did not get it: to be handed on whatever was handed on before. */
   again?: true;
+  /** Someone else wrote, the hub does not know what: the dev server looks at the files it has read. */
+  look?: true;
 }
 
 /**

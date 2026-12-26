@@ -15,12 +15,16 @@ const HEADING = 'Revolutionize the way you get paid';
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body) });
 
 describe('webpack with its watcher off', () => {
-  test('a file written behind the dev server stays as it was, also for a page loaded again', { asked: false }, async (page) => {
-    write(source, read(source).replace(HEADING, 'Written behind its back'));
-    await page.waitForTimeout(2000);
-    assert.equal(await page.locator('h1').textContent(), HEADING);
-    await page.reload();
-    assert.equal(await page.locator('h1').textContent(), HEADING);
+  test('a file saved behind the dev server is on the page once the person comes back to it, with the editor open', async (page) => {
+    write(source, read(source).replace(HEADING, 'Saved in the code editor'));
+    await page.waitForTimeout(1500);
+    assert.equal(await page.locator('h1').textContent(), HEADING, 'nobody told the dev server');
+    const come = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await come();
+    await page.locator('h1', { hasText: 'Saved in the code editor' }).waitFor({ timeout: 10_000 });
+    write(source, read(source).replace('Saved in the code editor', HEADING));
+    await come();
+    await page.locator('h1', { hasText: HEADING }).waitFor({ timeout: 10_000 });
   });
 
   test('a text the hub writes is on the page without loading it again, and on a page loaded again', { asked: false }, async (page) => {
@@ -49,7 +53,7 @@ describe('webpack with its watcher off', () => {
       const state = await api('/api/state');
       return state.code.taken === state.code.written && state;
     }, 'webpack to say it took the write');
-    assert.deepEqual([code.by, code.written], ['webpack', 1]);
+    assert.equal(code.by, 'webpack');
     await page.reload();
     assert.equal(await page.locator('h1').textContent(), 'Get paid sooner');
     console.log(`      a retyped text was on the page ${took} ms after it was sent`);

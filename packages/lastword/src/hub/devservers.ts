@@ -32,12 +32,24 @@ export class DevServers extends EventEmitter<{ change: [] }> {
     return event.number;
   }
 
+  /** Someone else says that they wrote: an agent session of the person's own. Each dev server finds the files itself. */
+  look(): number {
+    const event: WroteEvent = { number: ++this.number, files: [], look: true };
+    this.send(event);
+    return event.number;
+  }
+
   /** Tells of every write after `since` once more, as one write. A dev server hands them on whatever it handed on before. */
   again(since: number): number {
     const files = new Map<string, WroteFile>();
-    for (const event of this.kept) if (event.number > since) for (const one of event.files) files.set(one.file, one);
-    if (!files.size) return this.number;
-    const event: WroteEvent = { number: ++this.number, files: [...files.values()], again: true };
+    let look = false;
+    for (const event of this.kept) {
+      if (event.number <= since) continue;
+      look ||= !!event.look;
+      for (const one of event.files) files.set(one.file, one);
+    }
+    if (!files.size && !look) return this.number;
+    const event: WroteEvent = { number: ++this.number, files: [...files.values()], again: true, ...(look ? { look } : {}) };
     this.send(event);
     return event.number;
   }

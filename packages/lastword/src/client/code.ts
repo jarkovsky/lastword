@@ -44,6 +44,7 @@ export class Code {
   constructor(private readonly session: Session) {
     window.addEventListener(CODE_EVENT, () => session.later(0));
     document.addEventListener('visibilitychange', () => session.later(0));
+    window.addEventListener('focus', () => this.look());
   }
 
   receive(state: CodeState | undefined): void {
@@ -54,6 +55,12 @@ export class Code {
     // The hub's clock may not be the page's: it says how long ago, which is at least how long ago it is here.
     const at = performance.now() - state.ago;
     this.takenAt = before?.run === state.run && before.taken === state.taken ? Math.min(this.takenAt, at) : at;
+    if (!before) this.look();
+  }
+
+  /** The person came to the page, maybe from saving a file. Vite's page has it look itself (`src/vite.ts`), and Turbopack takes no word. */
+  private look(): void {
+    if (this.state?.by === 'webpack') void this.session.api.lookAtFiles().catch(() => undefined);
   }
 
   /** Whether a dev server hears of each write and this page of each update: then what the page has is known, not guessed. */

@@ -160,6 +160,9 @@ export function routesOf(parts: Parts, runner: Runner | null, options: HubOption
     // A page that did not get a write asks for it to be told again.
     'POST /api/again': ({ body }) => ({ number: devServers.again(Number(body.since) || 0) }),
 
+    // The person came to a page whose dev server looks at its files only when it is told to.
+    'POST /api/look': () => ({ number: devServers.look() }),
+
     // ---- The agent's bridge ----
     'GET /agent/events': (asked) => held(tellAgent(parts, asked)),
     'GET /agent/work': ({ agent }) => {
