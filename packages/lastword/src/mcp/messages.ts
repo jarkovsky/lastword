@@ -45,9 +45,13 @@ export function nextStep(once: boolean): string {
 }
 
 /** What became of an edit that the agent reported, or of the versions it said for a note. */
-export function verdict({ status, versions }: Reported): string {
+export function verdict({ status, versions, missed }: Reported): string {
+  if (missed) {
+    const each = missed.map(({ number, why }) => `version ${number} (${why})`).join(', ');
+    return `the person does not see the versions yet, because these do not fit the code: ${each}. Read the files again and say them once more, so that they fit: report this edit again, with only them in "versions", in this order.`;
+  }
   if (versions !== undefined && status === 'landed') return `${versions} of the versions fit the code, and the person can compare them on the page. No file was changed.`;
-  if (versions === 0) return 'none of the versions can be put in the code as it is. Each "from" must stand in its file exactly once. The person sees why.';
+  if (versions === 0) return 'none of the versions can be put in the code as it is. The person sees why.';
   switch (status) {
     case 'landed':
       return 'landed. The change was confirmed.';

@@ -12,7 +12,8 @@
 //                   person saves a file in their editor meanwhile.
 //                   For a note that asks for versions: "versions": [{ "says", "changes" }], which it says in its answer,
 //                   one after another as a model writes them, and changes no file for. "hangAt" is the version it hangs
-//                   before saying, and "failed" why it says none. "failBack": true fails to put a version back.
+//                   before saying, and "failed" why it says none. "again": [...] are those it says when it is asked once
+//                   more for the ones that did not fit; without it, it says the same. "hangAgain": true hangs then. "failBack": true fails to put a version back.
 //                   "options": [...] are the versions of a text it answers with, in place of its own.
 //                   "hangAfter": true makes the changes for a note and then hangs, as an agent that is stopped half way.
 //                   "stubborn": true does not end when it is asked to while it hangs, but after 15 seconds.
@@ -75,12 +76,14 @@ if (plan.mode === 'hang') {
 const asked = data.edits.length === 1 && !data.edits[0].versions?.putBack ? data.edits[0].versions?.count : undefined;
 if (asked) {
   // The versions of a note, said in the answer piece by piece. No file is changed.
-  const versions = plan.failed ? [] : (plan.versions ?? []).slice(0, asked);
+  const { missed } = data.edits[0].versions;
+  const versions = plan.failed ? [] : (missed ? (plan.again ?? missed.map(({ says, changes }) => ({ says, changes }))) : (plan.versions ?? [])).slice(0, asked);
+  const hangAt = missed ? plan.hangAgain && 1 : plan.hangAt;
   const writes = (partial_json) => say({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json } } });
   say({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'answer', name: 'StructuredOutput', input: {} } } });
   writes('{"versions":[');
   for (const [index, version] of versions.entries()) {
-    if (plan.hangAt === index + 1) {
+    if (hangAt === index + 1) {
       process.on('SIGTERM', () => process.exit(143));
       await pause(600_000);
     }

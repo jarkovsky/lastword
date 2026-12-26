@@ -3,6 +3,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { planSwap } from '../dist/hub/restore.js';
+import { verdict } from '../dist/mcp/messages.js';
 import { filesOf, saidSoFar } from '../dist/hub/said.js';
 import { agentHub, folder, linkPackage, openStream, pause, until, workOf, writeFiles } from './support.js';
 
@@ -218,6 +219,47 @@ test('a version whose change does not fit the code is not offered, and the other
   await clear();
 });
 
+test('versions that do not fit the code are asked for once more, with the reason, while the others can be looked at', async () => {
+  const misses = { says: 'One row that scrolls', changes: [{ file: 'src/App.tsx', from: 'className="plans"', to: 'className="row"' }] };
+  const from = runs().length;
+  plan({ versions: [misses, VERSIONS[0], VERSIONS[2]], again: [VERSIONS[1]], delay: 150 });
+  await call('POST', '/api/edits', note('n20', 3));
+  await call('POST', '/api/send', {});
+  await until(async () => (await editOf('n20')).versions.list.length === 2, 'the version that fits');
+  assert.equal((await show('n20', 2)).versions.live, 2);
+  await until(async () => (await editOf('n20')).versions.again, 'the first to be asked for again');
+  assert.deepEqual((await editOf('n20')).versions.again, [1]);
+
+  const edit = await settled('n20');
+  assert.deepEqual(edit.versions.list, [{ says: 'One row that scrolls' }, { says: 'Cards in a 2×2 grid' }, { says: 'A badge of its own' }]);
+  assert.deepEqual([edit.status, edit.versions.again, edit.versions.live], ['landed', undefined, 2]);
+  assert.equal(runs().length, from + 2);
+  const run = runs().at(-1);
+  const work = workOf(run);
+  assert.deepEqual(work.edits[0].versions, { count: 1, missed: [{ why: 'what it replaces in src/App.tsx does not stand there exactly once', ...misses }] });
+  assert.match(run.prompt, /Say each of these once more/);
+  assert.equal(work.code['src/App.tsx'], ORIGINAL, 'the code is handed over without the version that is in it');
+  assert.equal((await show('n20', 1)).versions.live, 1);
+  assert.match(source(), /cards row/);
+  await clear();
+
+  // Once is all: the same answer is not asked for a third time.
+  const same = await made('n21', 2, [misses, VERSIONS[0]]);
+  assert.deepEqual(same.versions.list.map((version) => version.notKept?.code), ['does-not-fit', undefined]);
+  assert.equal(runs().length, from + 4);
+  await clear();
+
+  // Stopped meanwhile, the others are there to compare.
+  plan({ versions: [misses, VERSIONS[0]], hangAgain: true });
+  await call('POST', '/api/edits', note('n22', 2));
+  await call('POST', '/api/send', {});
+  await until(async () => (await editOf('n22')).versions.again && runs().length === from + 6, 'the second run');
+  await call('POST', '/api/recall', { id: 'n22' });
+  const stopped = await settled('n22');
+  assert.deepEqual([stopped.status, stopped.versions.again, stopped.versions.list.map((version) => !version.notKept)], ['landed', undefined, [false, true]]);
+  await clear();
+});
+
 test('a version follows a change the person made to its file since, when what it replaces still stands', async () => {
   await made('n8', 2);
   const edited = `// saved by the person meanwhile\n${ORIGINAL}`;
@@ -329,7 +371,35 @@ test("an agent of the person's own says the versions in its report, and changes 
   asOriginal();
   assert.equal((await show('n13', 1)).versions.live, 1);
   assert.match(source(), /cards grid/);
+  await clear();
+
+  // It hears which do not fit and why, and may say those once more. The page is shown none until then.
+  const misses = { says: 'One long column', changes: [{ file: 'src/App.tsx', from: 'className="plans"', to: 'className="column"' }] };
+  const says = async (id, versions) => (await bridge('POST', '/agent/results', { results: [{ id, status: 'applied', versions }] })).results[0];
+  const takes = async (id, versions) => {
+    await call('POST', '/api/edits', note(id, versions.length));
+    await call('POST', '/api/send', {});
+    await bridge('GET', '/agent/work');
+    return says(id, versions);
+  };
+  const told = await takes('n14', [VERSIONS[0], misses, VERSIONS[2]]);
+  assert.deepEqual(told, { id: 'n14', status: 'working', missed: [{ number: 2, why: 'what it replaces in src/App.tsx does not stand there exactly once' }] });
+  assert.match(verdict(told), /these do not fit the code: version 2 \(what it replaces in src\/App\.tsx does not stand there exactly once\)\. .* with only them in "versions"/);
+  assert.deepEqual((await editOf('n14')).versions.list, []);
+  assert.deepEqual(await says('n14', [VERSIONS[1]]), { id: 'n14', status: 'landed', versions: 3 });
+  assert.deepEqual((await editOf('n14')).versions.list.map((version) => version.says), [VERSIONS[0].says, VERSIONS[1].says, VERSIONS[2].says]);
+  await clear();
+
+  // One that goes on to other work without saying them again leaves the others to compare.
+  await takes('n15', [VERSIONS[0], misses]);
+  assert.deepEqual((await bridge('GET', '/agent/work')).edits, []);
+  assert.deepEqual((await editOf('n15')).versions.list.map((version) => version.notKept?.code), [undefined, 'does-not-fit']);
+  await clear();
+
+  // So does one that goes away.
+  await takes('n16', [misses, VERSIONS[0]]);
   await bridge('POST', '/agent/bye', {});
+  assert.equal((await editOf('n16')).status, 'landed');
   plan({ mode: 'apply' });
   await clear();
 });

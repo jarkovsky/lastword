@@ -21,6 +21,9 @@ const UNDO =
 /** How an agent says the versions of a note. It builds none of them: Last Word puts each in the code and takes it out. */
 export const VERSIONS =
   'A note with "versions" asks for that many versions of its element, for the person to compare on the page itself. Change no file for it: Last Word puts each version in the code itself, one at a time, as the person flips through them, and takes it out again. Say the versions instead. Each carries out the note in a way that differs from the others in approach, not only in detail. A version has "says", at most eight words that tell what it is, such as "Cards in a 2×2 grid", and "changes", which make it from the code as it is now. A change names a "file" from the project folder, the text "from" to replace, copied from the file character for character with enough around it that it stands there exactly once, and the text "to" in its place. A change with an empty "from" makes a new file that holds "to". Every version starts from the code as it is now, never from another version. A component or a style rule that other places use changes for them too: prefer what only this element sees, such as a class or a prop of its own.';
+/** Added when some of them did not fit the code. */
+export const VERSIONS_AGAIN =
+  'You said versions of this note before. "missed" holds those that could not be put in the code, each with "why". Say each of these once more, in the same order and as the same idea, so that it fits, and say no others. The person may have another version in the files just now: go by "code", which holds the files without any.';
 const VERSIONS_FOR_BRIDGE = ' Report the note applied, with the versions in "versions" of its result. If you cannot make them, report it failed and say why.';
 
 const PUT_BACK =

@@ -216,7 +216,7 @@ class Bridge {
       }
       try {
         for (const reported of (await link.report(items)).results) {
-          this.origin.delete(reported.id);
+          if (!reported.missed) this.origin.delete(reported.id);
           lines.push(`${reported.id}: ${verdict(reported)}`);
         }
       } catch (error) {

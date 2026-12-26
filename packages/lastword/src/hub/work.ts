@@ -190,6 +190,8 @@ export class Work {
 
   /** Marks the edits that wait as worked on by an agent. `left` includes what it took before and never reported. */
   takeEdits(agent: string, left = false): Edit[] {
+    // Versions it was to say once more, and did not: the others are there to compare.
+    if (left) for (const id of this.heldBy(agent)) this.leftOff(id);
     const edits = this.offered(left ? agent : undefined);
     const fresh = edits.filter((edit) => edit.status === 'sent');
     for (const edit of fresh) {
@@ -253,6 +255,7 @@ export class Work {
   /** Offers again what an agent took and will not finish. */
   giveBack(agent: string): void {
     for (const id of this.heldBy(agent)) {
+      if (this.leftOff(id)) continue;
       this.taken.delete(id);
       const edit = this.edits.get(id);
       if (edit?.status === 'working') Object.assign(edit, { status: 'sent', updatedAt: Date.now() } satisfies Partial<Edit>);
@@ -260,6 +263,11 @@ export class Work {
       if (request?.status === 'working') request.status = 'waiting';
     }
     this.edits.changed();
+  }
+
+  private leftOff(id: string): boolean {
+    const edit = this.edits.get(id);
+    return !!edit && inRound(edit) && this.rounds.leftOff(edit) && this.taken.delete(id);
   }
 
   /**
@@ -324,18 +332,25 @@ export class Work {
       if (!edit) return { id: result.id, status: 'unknown' };
       if (write) edit.code = write;
       const versions = this.reportOne(edit, result, seen);
-      return { id: edit.id, status: edit.status, ...(versions === undefined ? {} : { versions }) };
+      return { id: edit.id, status: edit.status, ...versions };
     });
     this.edits.changed();
     return reported;
   }
 
-  private reportOne(edit: Edit, result: EditResult, seen: boolean): number | undefined {
-    const held = this.taken.delete(edit.id);
+  private reportOne(edit: Edit, result: EditResult, seen: boolean): Partial<Reported> | undefined {
+    const holder = this.taken.get(edit.id);
+    this.taken.delete(edit.id);
     const failed = result.status === 'failed';
     // One the person took back meanwhile, or that is finished, stays as it is.
     if (!['working', 'sent', 'landed'].includes(edit.status)) return undefined;
-    if (inRound(edit)) return held && edit.status === 'working' && edit.versions.turn ? this.rounds.report(edit, result) : undefined;
+    if (inRound(edit)) {
+      if (!holder || edit.status !== 'working' || !edit.versions.turn) return undefined;
+      const told = this.rounds.report(edit, result, seen);
+      // It may say some of them once more.
+      if (told.missed) this.taken.set(edit.id, holder);
+      return told;
+    }
     if (edit.kind === 'note' && edit.status === 'landed') return undefined;
     if (messageOnPage(edit)) {
       // It lives on in the activity, not in the list of changes.

@@ -44,6 +44,8 @@ You can go on meanwhile. A text you retype, or another note you reject, is writt
 
 ### When a version does not fit or does not run
 
+A version that does not fit your code is made once more, and its tab shows that it is being worked on. You can look at the others meanwhile. If it still does not fit, its tab is struck through and says why.
+
 A version is made from your code as it was when you asked. If you change a file afterwards, a version that touches it is made again from your new code, where what it replaces still stands there. Where it does not, its tab is struck through and says why.
 
 A version can be wrong code: it may not compile, or break the page. Flip to another, or to the original, and the page is right again. The card stays open for that, even when the element it belongs to is gone from the page.

@@ -338,7 +338,7 @@ test('a version with a mistake in its code is not offered', () => {
   it.hub.work.send();
   it.hub.work.take('mine');
   const odd = { says: 'In a file that could not be read before either', changes: [to('src/odd.js', 'string', 'number')] };
-  it.hub.work.report([{ id: 'v', status: 'applied', versions: [{ says: 'A tag left open', changes: [to('src/App.tsx', '</h1>', '')] }, { says: 'A new file with a mistake', changes: [to('src/New.tsx', '', 'export const = 1;\n')] }, odd] }]);
+  it.hub.work.report([{ id: 'v', status: 'applied', versions: [{ says: 'A tag left open', changes: [to('src/App.tsx', '</h1>', '')] }, { says: 'A new file with a mistake', changes: [to('src/New.tsx', '', 'export const = 1;\n')] }, odd] }], true);
   assert.deepEqual(it.note('v').versions.list.map((version) => version.notKept), [{ code: 'does-not-parse', file: 'src/App.tsx' }, { code: 'does-not-parse', file: 'src/New.tsx' }, undefined]);
 });
 

@@ -234,6 +234,8 @@ export interface Versions {
   list: Version[];
   /** What the agent that has the note does: say the versions, or put the code back when the hub could not. */
   turn?: 'make' | 'back';
+  /** The versions that did not fit the code and are asked for once more. */
+  again?: number[];
   /** No more are made, and why: the person stopped it, or the agent could not make them. */
   stopped?: string;
   /** The version the person chose. From then on the note is like any other. */
@@ -481,11 +483,14 @@ export interface EditResult {
 /** The header every caller of the hub names its token in. */
 export const TOKEN_HEADER = 'x-lastword-token';
 
-/** How an edit stands after an agent reported it. `versions` says how many of a note's versions the person can compare. */
+/** How an edit stands after an agent reported it. */
 export interface Reported {
   id: string;
   status: Edit['status'] | 'unknown';
+  /** How many of a note's versions the person can compare. */
   versions?: number;
+  /** The versions that do not fit the code, and why. The agent may say them once more. */
+  missed?: { number: number; why: string }[];
 }
 
 /** What the page loader puts on `window.__lastWord`. */

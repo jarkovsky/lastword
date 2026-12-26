@@ -84,6 +84,8 @@ A note can ask for two to four versions (`Edit.versions`). There is no second ro
 
 **As the answer is written.** Claude Code streams its answer. `saidSoFar` reads the versions that stand whole in it so far, and `Rounds.said` offers each at once. The page shows the first as soon as it is there, if the note's card is open (`Flip.first`).
 
+**What does not fit is asked for once more**, with the reason, and never a third time. Claude Code gets a second run for those alone (`Runner.makeVersions`), with the files as they are without any version, since the person may have one on show. The others can be looked at meanwhile, and `versions.again` says which are being made again. An agent of the person's own hears it in the answer of `report_edits`. It reads the files itself, so no version may be in them, and the page is shown none before its second report (`Rounds.leftOff`).
+
 **No other work while a version is in the code** (`versions.live`). The page cannot dismiss or overwrite that note. Work that is sent meanwhile waits (`Work.offered`).
 
 **Use this one** leaves the version in the code, or puts it in. No agent is needed. After that the note is like any other, and a rejection puts the code back from the record of the version.

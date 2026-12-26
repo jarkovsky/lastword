@@ -9,6 +9,9 @@ import { secretLike } from './secrets.js';
  * The files an agent is likely to need to say versions of a note's element, as they are now: where the element and
  * what is around it are written, the components it uses, and the style sheets that name its classes. Handed over with
  * the note, they save the agent the rounds of reading that otherwise come first. It can still read anything else.
+ *
+ * `first` are files it needs in any case. `before` gives a file that a version in the code changed as it is without that:
+ * every version is made from the code without any.
  */
 
 const MAX_EACH = 40_000;
@@ -21,18 +24,20 @@ const SHEET = /\.(css|scss|sass|less)$/;
 const SKIPPED = new Set(['node_modules', '.git', '.lastword', '.next', '.vite', 'dist', 'build', 'out', 'coverage']);
 const EXTENSIONS = ['', '.tsx', '.jsx', '.ts', '.js', '/index.tsx', '/index.jsx', '/index.ts', '/index.js'];
 
-export function handedCode(root: string, edit: Edit): Record<string, string> {
+export function handedCode(root: string, edit: Edit, first: string[], before: (file: string) => string | null | undefined): Record<string, string> {
   const code: Record<string, string> = {};
   let size = 0;
   const hand = (file: string | null): string | null => {
     if (!file || secretLike(file)) return null;
     if (file in code) return code[file];
-    const text = read(join(root, file));
+    const under = before(file);
+    const text = under === undefined ? read(join(root, file)) : under;
     if (text === null || size + text.length > MAX_ALL) return null;
     size += text.length;
     return (code[file] = text);
   };
 
+  for (const file of first) hand(fromRoot(root, file));
   const places = [edit.target.parent, ...edit.target.callers].flatMap((stamp) => parseStamp(stamp ?? '') ?? []);
   if (!places.length) return code;
   const [{ file, line }] = places;

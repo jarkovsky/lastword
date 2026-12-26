@@ -18,7 +18,7 @@ const changesOf = (one?: InCode): FileChange[] => one?.wrote.files.map(({ file, 
 /** A note whose agent is done: its versions are there to compare, or there are none. */
 export function settle(edit: InRound): void {
   const { versions } = edit;
-  Object.assign(versions, { turn: undefined });
+  Object.assign(versions, { turn: undefined, again: undefined });
   Object.assign(edit, { updatedAt: Date.now(), confirmedBy: undefined, result: undefined });
   if (offered(edit).length) {
     const list = versions.list.map((version, index) => `${index + 1}. ${version.says}${version.notKept ? ' (does not fit the code)' : ''}`);
@@ -185,9 +185,12 @@ export class Trial {
     });
   }
 
+  /** What a file holds without the version in the code, or undefined when that did not change it. */
+  readonly before = (file: string): string | null | undefined => this.held?.into.wrote.files.find((one) => one.file === file)?.before;
+
   /** Whether the version in the code changed this file. */
   holds(file: string): boolean {
-    return !!this.held?.into.wrote.files.some((one) => one.file === file);
+    return this.before(file) !== undefined;
   }
 
   /** An edit made on the page as the version shows it, with the places it has in the code without that, or null when they are not certain. */

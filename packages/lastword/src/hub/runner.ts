@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { noteOf, wordingsOf } from '../agent/answers.js';
 import { describeEdit, describeSelfWrites, describeVariation } from '../agent/describe.js';
 import { runPrompt, versionsPrompt, wordingsPrompt } from '../agent/guide.js';
-import { VERSIONS, stepsFor } from '../agent/steps.js';
-import { type AgentActivity, type Edit, type EditResult, type SelfWrite, type VariationRequest, aboutPage, inRound } from '../shared/protocol.js';
+import { VERSIONS, VERSIONS_AGAIN, stepsFor } from '../agent/steps.js';
+import { type AgentActivity, type Edit, type EditResult, type SaidVersion, type SelfWrite, type VariationRequest, aboutPage, inRound } from '../shared/protocol.js';
 import { OWN_AGENT } from './agents.js';
 import { Census } from './census.js';
 import { type Ended, Told, endClaude, failureOf, madeBy, startClaude } from './claude.js';
@@ -16,6 +16,7 @@ import { handedCode } from './handed.js';
 import { fromRoot } from './paths.js';
 import type { Parts } from './project.js';
 import { type Wrote, recordTurn } from './record.js';
+import type { Missed } from './rounds.js';
 import { saidSoFar, saidVersion } from './said.js';
 
 export interface RunnerOptions {
@@ -224,7 +225,7 @@ export class Runner {
     }
 
     if (census) ledger.began(ids);
-    const { told, ended } = round ? await this.sayVersions(round) : await this.tell(edits, lastWord);
+    const { told, ended } = round ? await this.makeVersions(round) : await this.tell(edits, lastWord);
     const made = madeBy(told.calls, this.shown);
     let wrote: Wrote | undefined;
     if (census) {
@@ -257,18 +258,37 @@ export class Runner {
     return this.claude(runPrompt(work, false, steps), null);
   }
 
+  /** Has the versions of a note said, and those that do not fit the code once more. If that comes to nothing, the others are there. */
+  private async makeVersions(edit: InRound): Promise<{ told: Told; ended: Ended }> {
+    const { rounds, work } = this.hub;
+    const first = await this.sayVersions(edit);
+    const answer = answerOf(first.told);
+    if (!Array.isArray(answer?.versions) || this.stopping || this.closed || !work.holds(OWN_AGENT, edit.id)) return first;
+    rounds.said(edit, readVersions(answer.versions));
+    const missed = rounds.askAgain(edit);
+    if (!missed.length) return first;
+    this.say('step', `Asking once more for ${missed.length === 1 ? 'the version that does' : 'the versions that do'} not fit the code`);
+    const second = await this.sayVersions(edit, missed);
+    edit.versions.again = undefined;
+    return this.stopping ? second : first;
+  }
+
   /**
-   * Has Claude Code say the versions of a note, with no tool that changes a file. Each version is handed on as soon
-   * as it stands whole in the answer, so that the person can look at the first while the others are written.
+   * Has Claude Code say the versions of a note, all or those in `missed` again, with no tool that changes a file. Each
+   * is handed on as soon as it stands whole in the answer, so that the person can look at it while the others are written.
    */
-  private async sayVersions(edit: InRound): Promise<{ told: Told; ended: Ended }> {
-    const { rounds, work, root } = this.hub;
-    const described = JSON.stringify({ edits: [describeEdit(edit, root, root)], code: handedCode(root, edit) }, null, 1);
+  private async sayVersions(edit: InRound, missed: Missed[] = []): Promise<{ told: Told; ended: Ended }> {
+    const { rounds, trial, work, root } = this.hub;
+    const note = describeEdit(edit, root, root);
+    const code = handedCode(root, edit, missed.flatMap(({ changes }) => changes.map(({ file }) => file)), trial.before);
+    const again = missed.map(({ number: _, ...version }) => version);
+    const described = JSON.stringify({ edits: [again.length ? { ...note, versions: { count: again.length, missed: again } } : note], code }, null, 1);
+    const numbers = missed.length ? missed.map(({ number }) => number) : undefined;
     const told = new Told({
       says: (text) => this.say('say', text),
       uses: (tool, input) => this.say('step', this.stepOf(tool, input)),
       changed: () => undefined,
-      answering: (json) => work.holds(OWN_AGENT, edit.id) && !this.stopping && rounds.said(edit, saidSoFar(json)),
+      answering: (json) => work.holds(OWN_AGENT, edit.id) && !this.stopping && rounds.said(edit, saidSoFar(json), numbers),
     });
     const args = [
       '-p',
@@ -282,7 +302,7 @@ export class Runner {
       ...(this.model ? ['--model', this.model] : []),
       '--effort', this.effort || VERSIONS_EFFORT,
     ];
-    const { child, ended } = startClaude({ command: this.command, args, cwd: root, prompt: versionsPrompt(described, VERSIONS), limitMs: MAX_RUN_MS, line: (line) => told.read(line) });
+    const { child, ended } = startClaude({ command: this.command, args, cwd: root, prompt: versionsPrompt(described, missed.length ? `${VERSIONS} ${VERSIONS_AGAIN}` : VERSIONS), limitMs: MAX_RUN_MS, line: (line) => told.read(line) });
     this.child = child;
     const how = await ended;
     this.child = null;
@@ -326,7 +346,7 @@ export class Runner {
   /** Reports what became of the edits of a run, and says so to the person. */
   private conclude(edits: Edit[], { calls, result }: Told, ended: Ended, seconds: number, wrote?: Wrote): void {
     const { work } = this.hub;
-    const answer = result?.structured_output as { results?: unknown; reply?: unknown; versions?: unknown; failed?: unknown } | undefined;
+    const answer = answerOf({ result });
     const given = Array.isArray(answer?.versions) ? saidResults(edits, answer.versions, answer.failed) : Array.isArray(answer?.results) ? (answer.results as Record<string, unknown>[]) : null;
     if (this.stopping && !given) {
       // Every file a write was made to or begun on, when what it wrote is not known whole.
@@ -425,9 +445,15 @@ export class Runner {
   }
 }
 
-/** The answer of a run that said versions, as the result of its one note. Those that do not read as versions are left out. */
+/** What a run on edits or on versions answers, in the form it was given. */
+const answerOf = ({ result }: Pick<Told, 'result'>) => result?.structured_output as { results?: unknown; reply?: unknown; versions?: unknown; failed?: unknown } | undefined;
+
+/** Those that do not read as versions are left out. */
+const readVersions = (versions: unknown[]): SaidVersion[] => versions.flatMap((version) => saidVersion(version) ?? []);
+
+/** The answer of a run that said versions, as the result of its one note. */
 function saidResults(edits: Edit[], versions: unknown[], failed: unknown): Record<string, unknown>[] {
-  const read = versions.flatMap((version) => saidVersion(version) ?? []);
+  const read = readVersions(versions);
   return edits.map(({ id }) => ({ id, status: read.length ? 'applied' : 'failed', note: typeof failed === 'string' ? failed : undefined, versions: read }));
 }
 
