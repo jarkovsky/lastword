@@ -1,9 +1,10 @@
 import { type Edit, type HubState, type VariationRequest, inRound } from '../shared/protocol.js';
+import { apart, whole } from './bounds.js';
 import { glyph, h, solid } from './build.js';
 import { blockFor, rectOf } from './dom.js';
 import { Drawn } from './drawn.js';
 import type { Editor } from './editor.js';
-import { MARKER_SIZE, around, covered, markerSpot } from './marker-spot.js';
+import { MARKER_SIZE, type Spot, around, covered, markerSpots } from './marker-spot.js';
 import type { Pin } from './pins.js';
 import type { Part } from './stage.js';
 import { statusLine, toDecide, versionInCode } from './status.js';
@@ -117,7 +118,11 @@ export class Markers implements Part {
   place(): void {
     // A marker would show through a header its element has scrolled under. Looking for one takes a while.
     const looks = this.editor.stage.pins.settled || this.markers.size <= FEW;
-    for (const marker of this.markers.values()) marker.place(looks);
+    const taken: DOMRect[] = [];
+    for (const marker of this.markers.values()) {
+      const box = marker.place(looks, taken);
+      if (box) taken.push(box);
+    }
   }
 }
 
@@ -129,6 +134,8 @@ class Marker {
   private readonly button = h('button', { class: 'marker', type: 'button', onclick: () => this.press() });
   private readonly pin: Pin;
   private readonly drawn = new Drawn();
+  /** Which of its places it has. */
+  private at: Spot['at'] | null = null;
   /** How wide the button is, 0 until it is measured: once it is shown, and again whenever what it holds changes. */
   private width = 0;
 
@@ -177,18 +184,35 @@ class Marker {
     this.button.replaceChildren(...(marked.quiet ? [] : solid(parts)));
   }
 
-  place(looks: boolean): void {
+  /** Puts it where it hides no words, clear of the markers that have taken their places. Returns its box. */
+  place(looks: boolean, taken: DOMRect[]): DOMRect | null {
     const { pins } = this.editor.stage;
-    let spot = markerSpot(this.element, this.nodes, this.width || MARKER_SIZE);
-    this.pin.show(!!spot);
-    if (!spot) return;
+    let box = this.choose(taken);
+    this.pin.show(!!box);
+    if (!box) return null;
     if (!this.width) {
       // Measured once it is shown, and placed again for the width it has.
       this.width = this.button.offsetWidth;
-      if (this.width) spot = markerSpot(this.element, this.nodes, this.width) ?? spot;
+      if (this.width) box = this.choose(taken) ?? box;
     }
-    pins.place(this.pin, this.element.isConnected ? this.element : null, spot.left, spot.top);
-    if (looks) this.button.toggleAttribute('data-covered', covered(this.element, spot.left + (this.width || MARKER_SIZE) / 2, spot.top + MARKER_SIZE / 2));
+    pins.place(this.pin, this.element.isConnected ? this.element : null, box.left, box.top);
+    const { shift } = this.pin;
+    box = new DOMRect(box.left + shift.x, box.top + shift.y, box.width, box.height);
+    if (looks) this.button.toggleAttribute('data-covered', covered(this.element, box.left + box.width / 2, box.top + MARKER_SIZE / 2));
+    return box;
+  }
+
+  /** The first of its places that is whole in the window and free. In the middle of a scroll it keeps the one it has. */
+  private choose(taken: DOMRect[]): DOMRect | null {
+    const wide = this.width || MARKER_SIZE;
+    const spots = markerSpots(this.element, this.nodes, wide);
+    const boxOf = (spot: Spot): DOMRect => new DOMRect(spot.left, spot.top, wide, MARKER_SIZE);
+    const seen = spots.filter((spot) => whole(boxOf(spot)));
+    const kept = !this.editor.stage.pins.settled && spots.find((spot) => spot.at === this.at);
+    const spot = kept || (seen.find((one) => taken.every((box) => apart(box, boxOf(one)))) ?? seen[0] ?? spots[0]);
+    if (!spot) return null;
+    this.at = spot.at;
+    return boxOf(spot);
   }
 
   /** The part of the screen that what is marked takes up, with the marker itself: what the card it opens keeps clear of. */

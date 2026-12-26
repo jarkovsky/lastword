@@ -3,6 +3,7 @@ import { AgentCard } from './agent-card.js';
 import type { HubClient } from './api.js';
 import { h } from './build.js';
 import { Clips } from './clips.js';
+import { Decisions } from './decisions.js';
 import { ElementCards } from './element-cards.js';
 import { Elsewhere } from './elsewhere.js';
 import { Flip } from './flip.js';
@@ -52,6 +53,7 @@ export class Editor {
 
   readonly popover: Popover;
   readonly elementCards: ElementCards;
+  readonly decisions: Decisions;
   readonly versionsCard: VersionsCard;
   readonly wordings: Wordings;
   readonly peek: Peek;
@@ -75,13 +77,10 @@ export class Editor {
     this.session = new Session(this.api, {
       changed: () => this.stage.render(),
       notify: (message) => this.toast.show(message),
-      mayReload: () => !this.unsaved,
+      mayReload: () => !this.unsaved && !this.decisions.typing,
     });
     this.stage = new Stage(this, host);
-    this.spots = new Spots(
-      () => this.stage.pins.settled,
-      () => this.agentCard.box,
-    );
+    this.spots = new Spots(this.stage.pins, () => this.agentCard.box);
     this.clips = new Clips(this);
     this.outbox = new Outbox(this);
     this.rail = new Rail(this);
@@ -95,6 +94,7 @@ export class Editor {
     this.flip = new Flip(this);
     this.versionsCard = new VersionsCard(this);
     this.elementCards = new ElementCards(this);
+    this.decisions = new Decisions(this);
     this.wordings = new Wordings(this);
     this.trials = new Trials(this);
     this.elsewhere = new Elsewhere(this);
@@ -105,7 +105,7 @@ export class Editor {
     launcher.el.before(h('slot'), agentCard.el, toast.el, rail.el);
     launcher.el.after(clips.recorder.el, stage.tips.el);
     const button = { update: () => launcher.update(this.session.state, this.session.edits.online, this.open) };
-    stage.parts = [clips, button, agentCard, this.pointing, this.textTool, this.markers, this.trials, this.elsewhere, this.peek, this.popover, rail, this.outbox];
+    stage.parts = [clips, button, this.decisions, agentCard, this.pointing, this.textTool, this.markers, this.trials, this.elsewhere, this.peek, this.popover, rail, this.outbox];
 
     window.addEventListener('resize', () => {
       agentCard.spot.place();
@@ -177,7 +177,7 @@ export class Editor {
   }
 
   /** Whether the person has begun something that only this page keeps: a recording, or words not sent yet. */
-  private get unsaved(): boolean {
+  get unsaved(): boolean {
     return this.clips.recorder.on || this.popover.card?.kind === 'note' || this.elementCards.answers.unsaved || this.agentCard.composer.begun;
   }
 

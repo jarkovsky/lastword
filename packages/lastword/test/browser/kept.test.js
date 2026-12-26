@@ -69,24 +69,15 @@ describe('what a person began', () => {
     );
     change("import { features } from './data';\n", "import { features } from './data';\n\nconst steps = [{ id: 1, label: 'Get paid on time' }];\nlet tips = [{ label: 'Get paid on time' }];\n");
     const page = await open();
-    // The server, asked again, sends a page that does.
-    let asked = 0;
-    await page.route(
-      (url) => url.pathname === '/',
-      (route) => {
-        if (route.request().resourceType() !== 'fetch') return route.fallback();
-        asked++;
-        return route.fulfill({ contentType: 'text/html', body: '<ul><li>Get paid sooner</li><li>Get paid sooner</li></ul>' });
-      },
-    );
     const loadedAgain = () => page.evaluate(() => !window.__same).catch(() => true);
     await page.evaluate(() => (window.__same = true));
     await retype(page, page.locator('ul.tips li'), 'Get paid sooner');
     await recorded();
     await click(page, ui(page, '.dock .send'));
     await beginNote(page, page.locator('header.hero h1'), 'Not finished yet');
-    await until(() => asked, 'the page to ask what the server sends now');
-    await page.waitForTimeout(1500);
+    await until(async () => (await edits())[0].status === 'landed', 'the text to be answered');
+    // By now the page has the code for long enough to say that it does not show it.
+    await page.waitForTimeout(4000);
     assert.equal(await loadedAgain(), false);
     assert.equal(await noteField(page).inputValue(), 'Not finished yet');
 
@@ -102,6 +93,24 @@ describe('what a person began', () => {
     assert.equal(await message.inputValue(), 'And this');
     await message.fill('');
     await until(loadedAgain, 'the page to be loaded again once nothing is being written');
+  });
+
+  test('a page that keeps the old words over an update is loaded again by itself, once, and then shows the new ones', { opens: false }, async () => {
+    // React keeps what a ref holds when the code of a component changes.
+    change("import { features } from './data';\n", "import { features } from './data';\nimport { useRef } from 'react';\n");
+    change('export function App() {\n', "export function App() {\n  const words = useRef('Everything you need to succeed');\n");
+    change('<h2>Everything you need to succeed</h2>', '<h2>{words.current}</h2>');
+    const page = await open();
+    let loads = 0;
+    page.on('load', () => loads++);
+    await retype(page, heading(page), 'All in one place');
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await until(() => loads, 'the page to be loaded again');
+    await until(async () => (await edits())[0].confirmedBy === 'page', 'the page to show the new words by itself');
+    assert.equal(await heading(page).textContent(), 'All in one place');
+    await page.waitForTimeout(3000);
+    assert.equal(loads, 1);
   });
 
   test('a text retyped while the dev server is away stays, and is saved once it is back', async (page) => {

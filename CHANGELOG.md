@@ -6,10 +6,16 @@ After an update, restart your dev server.
 
 ## Unreleased
 
+- **A change is on the page at once.** The dev server is told of each file Last Word or its Claude Code writes, and no longer waits for the system to notice. With Vite, and with Next.js on webpack, this works on a computer that tells of saved files late or never. What the agent changes shows as it is made, before the run ends.
+- **Reject is back at once** when Last Word puts the code back itself: the page has the old code in a fraction of a second.
+- **A file you save yourself is there too.** When you load the page or come back to it, Last Word looks for files that were saved without Vite hearing of it: in your code editor, by git, or by an agent session of your own.
+- A page that missed a change is brought up to date by itself. So is one that ran an older code last, which can happen when a file changes twice within a moment. The card no longer says that the page "may not have the code" when it is known to have it.
+- With Next.js on Turbopack, on a computer that tells of saved files late, Turbopack is set to look at the files itself. It says so when the dev server starts. `LASTWORD_POLL=off` turns that off.
 - **Versions of an element are the real thing.** Flipping puts each version into your code, and your running page shows it: hover it, click it, resize it. No pictures are taken, and no page has to stay open while versions are made. The agent says all of them in one run and changes no file. **Try it** is gone, since flipping is trying. An agent session of your own makes versions the same way.
-- Vite hears of a file that Last Word wrote from Last Word itself, without waiting for the file watcher.
-
 - An editor that you left open is there sooner on the first load after an update. The browser asks for all of its scripts at once.
+- **Hold to see original** no longer stays away from a note's card that you closed and opened again while the picture was on its way.
+- **Nothing the editor draws is cut off by the edge of the window**, also when you edit a header at the very top. A card that has no room beside its text scrolls inside itself, and does not cover the text.
+- **What waits for you to decide is a list to go through.** When you resolve or reject a note, the next one opens, also when it is on another page of your app. The list says how many are left and what you have decided. **Skip** leaves one for the end.
 
 ## 0.6.0 (2026-12-26)
 

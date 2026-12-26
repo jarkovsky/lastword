@@ -28,6 +28,8 @@ export interface Before extends Pictured {
 interface Kept {
   look: Look | null;
   asking?: boolean;
+  /** Whether it was wanted again while it was on its way: when it does not come, it is asked for once more. */
+  again?: boolean;
   /** For a version: when it was made. The same number may be made again. */
   at?: number;
 }
@@ -82,8 +84,9 @@ export class Looks {
     void this.session.api.look(id, number).then((look) => {
       asked.asking = false;
       // One taken here in the meantime is the newer.
-      if (!look || this.kept.get(key) !== asked) return;
-      asked.look = look;
+      if (this.kept.get(key) !== asked || !(look || asked.again)) return;
+      if (look) asked.look = look;
+      else this.kept.delete(key);
       this.session.hooks.changed();
     });
     return null;
@@ -91,9 +94,11 @@ export class Looks {
 
   /** Has the pictures that did not come asked for again: of every note, of one, or of one version of it, 0 being the original. */
   askAgain(id?: string, number?: number): void {
-    for (const [key, { look, asking }] of this.kept) {
+    for (const [key, kept] of this.kept) {
       const wanted = !id || (number === undefined ? key.startsWith(`${id}:`) : key === keyOf(id, number));
-      if (wanted && !look && !asking) this.kept.delete(key);
+      if (!wanted || kept.look) continue;
+      if (kept.asking) kept.again = true;
+      else this.kept.delete(key);
     }
   }
 
@@ -116,18 +121,23 @@ export class Looks {
   before(edit: Edit): Before | null {
     const pictured = this.finished(edit);
     if (!pictured) return null;
-    const { like, moved, wait } = this.compare(edit, pictured);
+    const { code } = this.session;
+    // A page that is known to run the code of the note shows what that code gives. One that is known not to is waited for.
+    const known = code.shows(edit.code);
+    const coming = !known && code.bring(edit.code);
+    // What was compared before the page drew that code says nothing of it.
+    const { like, moved, wait } = this.compare(edit, pictured, known ? code.drawnAt(edit.code) : 0);
     const age = Date.now() - edit.updatedAt;
-    // Code that was just put back is given the same time to show as code that was just changed.
-    const settling = age < GRACE_MS && (like || edit.undo);
+    // Not yet what it should be: the page may still be drawing it. Without knowing the code, a time is all there is to go by.
+    const settling = known ? like !== !!edit.undo && !code.sure(edit.code) : (coming || age < GRACE_MS) && (like || !!edit.undo);
     if (like || age < GRACE_MS * 2) this.session.later(wait);
     return { ...pictured, state: settling ? 'settling' : !like ? 'changed' : moved ? 'moved' : 'same' };
   }
 
-  private compare(edit: Edit, { look, block }: Pictured): Compared {
+  private compare(edit: Edit, { look, block }: Pictured, since: number): Compared {
     const started = performance.now();
     const known = this.compared.get(edit.id);
-    if (known?.edit === edit.updatedAt && started - known.at <= known.wait / 2) return known;
+    if (known?.edit === edit.updatedAt && started - known.at <= known.wait / 2 && known.at >= since) return known;
     const result = compareLook(block, look);
     // The page stands still while a large element is compared: that one is compared less often.
     const compared = { at: started, edit: edit.updatedAt, ...result, wait: Math.max(COMPARE_AGAIN_MS, (performance.now() - started) * 20) };

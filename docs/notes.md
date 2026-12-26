@@ -16,13 +16,25 @@ Only you can say whether the agent did what you meant. A note keeps its marker u
 
 Closing the card decides nothing.
 
+### Go through what waits
+
+When you resolve or reject a note, the next one that waits for you opens. Last Word goes down this page first, and then to the other pages of your app. After the last one it says **All decided**.
+
+- <kbd>Enter</kbd> resolves the note that opened, so you can go through them all from the keyboard.
+- **Skip** leaves a note for the end.
+- You need not wait for a rejected note. Its code is put back while you go on.
+
+Click the first line of the agent's card to see what is left to decide and what you have decided. Versions of a text that wait for you are on that list too.
+
+Last Word does not leave a page where you typed something that would be lost, such as a message you have not sent or words in a form of your app. It says so, and shows the list instead.
+
 [What Last Word writes](what-it-writes.md#putting-a-note-back) says when Last Word puts the code back itself, and when the agent does.
 
 ## Compare with the original
 
 Hold **Hold to see original**, or the <kbd>O</kbd> key, to see the element as it looked when you sent the note. It is a picture laid over the element; your page is not changed.
 
-If the element looks the same as before, the card says so and offers **Reload the page**.
+If the element looks the same as before, the card says so. It offers **Reload the page** only when the page may not have the new code yet. With Vite the page is known to have it, and one that missed a change is loaded again by itself.
 
 ## Show the agent what happens
 

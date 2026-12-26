@@ -3,11 +3,11 @@ import { join } from 'node:path';
 import type { ProjectIndex } from '../core/project.js';
 import { type Change, type Edit, type Made, type MadeLog, type SelfWrite, inRound, lastAsked } from '../shared/protocol.js';
 import { type BackReason, type Refusal, savedRefusal } from '../shared/why.js';
+import type { DevServers } from './devservers.js';
 import { type Edits, asWas, holdsVersion, listOf, pinned, withAgent } from './edits.js';
 import { replaceFile } from './files.js';
 import { type Wrote, incomplete, noSecrets } from './record.js';
 import { filesOf } from './said.js';
-import { DevServers } from './told.js';
 import { type Plan, type Refused, type Restored, recover, writePlan } from './restore.js';
 
 /** How much is kept for one note, and for all of them together. */
@@ -67,11 +67,13 @@ export class Ledger {
     /** Whether the hub may write into source files by itself. */
     readonly direct: boolean,
     /** The dev servers that are told of what the hub writes. */
-    private readonly devServers: DevServers = new DevServers(),
+    private readonly devServers: DevServers,
   ) {
     this.dir = join(edits.root, '.lastword', 'wrote');
     edits.on('drop', (edit) => this.forget(edit.id));
     const undone = recover(edits.root);
+    // A dev server that ran on meanwhile hears of them when it listens again.
+    devServers.wrote(undone.map((file) => ({ file })));
     if (undone.length) edits.log('done', `A write into the code was cut short when the dev server stopped: ${listOf(undone)} went back as ${asWas(undone)}.`);
     this.load();
     for (const edit of edits.cutOff) this.markPartial(edit.id);
@@ -212,8 +214,9 @@ export class Ledger {
   write(plan: Plan | Refused, edit: Edit, did?: string): Restored {
     const done = writePlan(this.edits.root, plan);
     if (!done.ok || 'why' in plan) return done;
-    // The dev server hears of it first: the page is waiting, and the rest is the hub's own bookkeeping.
-    this.devServers.tell(plan.changes.filter((change) => change.from !== change.to));
+    // The dev server first: the person waits for the page, and nothing else here is seen.
+    const written = plan.changes.filter(({ from, to }) => from !== to);
+    edit.code = this.devServers.wrote(written.map(({ file, from, to }) => ({ file, ...(from === null ? { event: 'add' as const } : to === null ? { event: 'unlink' as const } : {}) })));
     this.index.refresh(true);
     this.edits.carry(plan.changes);
     if (did !== undefined) this.tellAgents(edit, done.files, did);

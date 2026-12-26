@@ -337,6 +337,15 @@ export function rectOf(anchor: HTMLElement | Text): DOMRect | null {
   return anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : null;
 }
 
+/** Where the words of an element are on screen, line by line. */
+export function linesOf(element: Element): DOMRect[] {
+  const range = document.createRange();
+  return textNodesIn(element).flatMap((node) => {
+    range.selectNodeContents(node);
+    return [...range.getClientRects()];
+  });
+}
+
 /** Whether an element fills its line, so that what is beside it is not the rest of its sentence. */
 export function fillsLine(element: Element): boolean {
   return !getComputedStyle(element).display.startsWith('inline');

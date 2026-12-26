@@ -1,6 +1,7 @@
+import { around } from './bounds.js';
 import { type Child, h, solid } from './build.js';
+import { linesOf } from './dom.js';
 import type { Editor } from './editor.js';
-import { arriveFrom } from './spots.js';
 import type { Part } from './stage.js';
 
 /** Why a card closes: the person goes on to something else, turned it away with Escape, or its element was replaced. */
@@ -86,16 +87,17 @@ export class Popover implements Part {
     if (!card) return;
     const rect = card.rect();
     if (!rect) return this.close(card.element && !card.element.isConnected ? 'replaced' : 'left');
-    const { spots, stage } = this.editor;
-    this.pin.show(true);
     const element = card.element?.isConnected ? card.element : null;
     // The card of a marker keeps clear of the whole element, not only of the words that are marked.
     const own = card.kind === 'items' ? element?.getBoundingClientRect() : undefined;
-    const left = own ? Math.min(own.left, rect.left) : rect.left;
-    const around = own ? new DOMRect(left, rect.top, Math.max(own.right, rect.right) - left, rect.height) : rect;
-    const box = this.pin.el.getBoundingClientRect();
-    const at = spots.beside('pop', card, rect, box, !!card.wide, around, (own && card.compared?.(own)) ?? undefined);
-    stage.pins.place(this.pin, card.anchor?.() ?? element, Math.round(at.left), Math.round(at.top));
-    arriveFrom(this.el, at, rect, box);
+    this.editor.spots.put('pop', this.pin, this.el, {
+      subject: card,
+      anchor: card.anchor?.() ?? element,
+      rect,
+      wide: card.wide,
+      around: own && around(own, rect),
+      keep: (own && card.compared?.(own)) ?? undefined,
+      words: () => (element ? linesOf(element) : []),
+    });
   }
 }

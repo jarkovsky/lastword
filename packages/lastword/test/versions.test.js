@@ -330,43 +330,42 @@ test("an agent of the person's own says the versions in its report, and changes 
   await clear();
 });
 
-/** Opens a dev server's stream of the hub's writes, and gives what it hears, write by write. */
-async function devStream(query = '') {
+/** Listens to the hub's writes as a dev server does, and gives what it hears, write by write. */
+async function devStream(query) {
   const stop = new AbortController();
-  const response = await fetch(`http://127.0.0.1:${agent.hub.port}/dev/changes${query}`, { headers: { 'x-lastword-token': agent.hub.token }, signal: stop.signal });
+  const response = await fetch(`http://127.0.0.1:${agent.hub.port}/dev/events?by=vite${query ?? ''}`, { headers: { 'x-lastword-token': agent.hub.token }, signal: stop.signal });
   const told = [];
+  let hello;
   void (async () => {
-    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) for (const line of chunk.split('\n')) if (line.startsWith('data: ')) told.push(JSON.parse(line.slice(6)));
+    for await (const chunk of response.body.pipeThrough(new TextDecoderStream()))
+      for (const line of chunk.split('\n')) {
+        const said = line.startsWith('data: ') ? JSON.parse(line.slice(6)) : null;
+        if (said?.hello) hello = said.hello;
+        else if (said) told.push(said);
+      }
   })().catch(() => undefined);
-  return { told, stop };
+  await until(() => hello, 'the hub to greet the dev server');
+  return { told, stop, hello };
 }
+const byFile = ({ files }) => [...files].sort((a, b) => a.file.localeCompare(b.file));
 
-test('a dev server is told of each file the moment the hub has written it, and of what it missed', async () => {
+test('a flip is one write to the dev server, with every file of both versions', async () => {
   await made('n14', 3);
-  await show('n14', 1);
   const { told, stop } = await devStream();
-  // It hears first of what this hub wrote before it listened.
-  await until(() => told.length > 0, 'the writes it missed');
-  await pause(100);
-  const before = told.length;
-  assert.deepEqual(told.at(-1).files, [{ file: 'src/App.tsx', event: 'change' }]);
-  await show('n14', 2);
-  await show('n14', 3);
-  await until(() => told.length === before + 2, 'two writes to be told');
-  const byFile = ({ files }) => [...files].sort((a, b) => a.file.localeCompare(b.file));
-  assert.deepEqual(byFile(told[before]), [{ file: 'src/App.tsx', event: 'change' }, { file: 'src/styles.css', event: 'change' }]);
-  assert.deepEqual(byFile(told[before + 1]), [{ file: 'src/App.tsx', event: 'change' }, { file: 'src/parts/Badge.tsx', event: 'add' }, { file: 'src/styles.css', event: 'change' }]);
-  stop.abort();
-
-  // Its stream is down while the version comes out. Back, it says what it heard last, and hears the rest.
+  const first = await show('n14', 1);
+  const second = await show('n14', 2);
+  const third = await show('n14', 3);
+  await until(() => told.length === 3, 'three writes to be told');
+  assert.deepEqual(told.map(byFile), [
+    [{ file: 'src/App.tsx' }],
+    [{ file: 'src/App.tsx' }, { file: 'src/styles.css' }],
+    [{ file: 'src/App.tsx' }, { file: 'src/parts/Badge.tsx', event: 'add' }, { file: 'src/styles.css' }],
+  ]);
+  assert.deepEqual([first, second, third].map((edit) => edit.code), told.map((write) => write.number), 'the page is told which write shows it');
   await show('n14', 0);
-  const { run, n } = told.at(-1);
-  const again = await devStream(`?run=${run}&after=${n}`);
-  await until(() => again.told.length === 1, 'the write it missed');
-  assert.deepEqual(byFile(again.told[0]), [{ file: 'src/App.tsx', event: 'change' }, { file: 'src/parts/Badge.tsx', event: 'unlink' }]);
-  assert.equal(again.told[0].n, n + 1);
-  again.stop.abort();
-  assert.equal((await (await fetch(`http://127.0.0.1:${agent.hub.port}/dev/changes`)).json()).error, 'Missing or wrong token.');
+  await until(() => told.length === 4, 'the write that takes it out');
+  assert.deepEqual(byFile(told[3]), [{ file: 'src/App.tsx' }, { file: 'src/parts/Badge.tsx', event: 'unlink' }]);
+  stop.abort();
   await clear();
 });
 

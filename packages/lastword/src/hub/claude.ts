@@ -88,10 +88,10 @@ export class Told {
   private answer: string | null = null;
 
   /**
-   * `hears` is told what it says, each tool it uses, and that a file was changed. With `--include-partial-messages`,
-   * `answering` hears its answer grow, as the JSON written so far.
+   * `hears` is told what it says, each tool it uses, and each time the calls that changed files, once they are carried
+   * out. With `--include-partial-messages`, `answering` hears its answer grow, as the JSON written so far.
    */
-  constructor(private readonly hears: { says(text: string): void; uses(tool: string, input: Record<string, unknown>): void; changed(): void; answering?(json: string): void }) {}
+  constructor(private readonly hears: { says(text: string): void; uses(tool: string, input: Record<string, unknown>): void; changed(calls: Call[]): void; answering?(json: string): void }) {}
 
   read(line: string): void {
     let event: Record<string, unknown>;
@@ -103,7 +103,7 @@ export class Told {
     if (event.type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string') this.session = event.session_id;
     if (event.type === 'stream_event') this.writes((event.event ?? {}) as Record<string, any>);
     if (event.type === 'assistant') this.acts(contentOf(event));
-    if (event.type === 'user') this.hearsBack(contentOf(event));
+    if (event.type === 'user') this.hearsBack(contentOf(event), event.tool_use_result);
     if (event.type === 'result') {
       this.result = event;
       this.began ||= event.is_error !== true;
@@ -134,13 +134,16 @@ export class Told {
     }
   }
 
-  private hearsBack(parts: Record<string, unknown>[]): void {
+  private hearsBack(parts: Record<string, unknown>[], outcome: unknown): void {
     const answered = parts.flatMap((part) => {
       const call = part.type === 'tool_result' ? this.named.get(part.tool_use_id) : undefined;
       if (call) call.done = part.is_error !== true;
+      // Claude Code says of a file it wrote whole whether it was there before.
+      if (call?.done && (outcome as { type?: unknown } | undefined)?.type === 'create') call.made = true;
       return call ?? [];
     });
-    if (answered.some((call) => call.done)) this.hears.changed();
+    const done = answered.filter((call) => call.done);
+    if (done.length) this.hears.changed(done);
   }
 }
 

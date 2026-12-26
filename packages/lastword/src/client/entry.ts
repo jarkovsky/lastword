@@ -5,7 +5,7 @@ import { type Piece, wordDiff } from './diff.js';
 import { normalize, randomId } from './dom.js';
 import type { Editor } from './editor.js';
 import type { Before } from './looks.js';
-import { answered, comparing, inHand, shorten, statusLine } from './status.js';
+import { answered, comparing, inHand, shorten, statusLine, waits } from './status.js';
 import { versionsPart } from './versions.js';
 
 /**
@@ -40,7 +40,7 @@ export class Entry {
     const asks = !round && answered(edit) && (edit.status === 'failed' ? 'Answer the agent…' : edit.undo ? 'Ask for it another way…' : 'Not there yet? Say what to change…');
     return h(
       'div',
-      { class: 'item', 'data-tone': edit.status },
+      { class: 'item', 'data-id': edit.id, 'data-tone': edit.status },
       this.head(),
       ...said,
       compares && this.versions(compares),
@@ -64,8 +64,18 @@ export class Entry {
       inHand(edit) ? h('span', { class: 'spinner' }) : glyph(edit.kind === 'note' ? 'note' : 'pencil'),
       edit.kind === 'note' ? 'Note' : 'Text',
       h('span', { class: 'state' }, `· ${statusLine(edit, session.state.agent)}`),
+      this.goOn(),
       code,
     );
+  }
+
+  /** Leads to the next note that waits, without a decision on this one. */
+  private goOn(): HTMLButtonElement | null {
+    const { edit } = this;
+    const { decisions } = this.editor;
+    const others = decisions.others(edit.id);
+    if (!others || !(waits(edit) || decisions.at === edit.id)) return null;
+    return titled(button(waits(edit) ? 'Skip' : 'Next', () => decisions.skip(edit.id), 'quiet'), `Go to the next one to decide. ${others} more`);
   }
 
   private wordings(): Child[] {
@@ -219,11 +229,13 @@ export class Entry {
     if (this.isBack) {
       return [reload, grow, titled(button('Clear', () => session.dismiss([id])), 'Take the note off the page')];
     }
-    const reject = titled(button('Reject', () => void session.edits.reject(id), 'danger', [glyph('undo')]), 'Put the code back as it was before this note');
+    const reject = titled(button('Reject', () => session.edits.reject(id), 'danger', [glyph('undo')]), 'Put the code back as it was before this note');
     const resolve = titled(
       button('Resolve', () => session.dismiss([id]), failed ? '' : 'primary'),
       edit.undo ? 'Leave the code as it is now. The note is done and goes' : 'Keep the change. The note is done and goes',
     );
+    // Opened from the list of what is to decide, it has the keyboard.
+    if (this.editor.decisions.at === id && !failed) resolve.append(h('kbd', null, '↵'));
     return [reload, grow, !edit.undo && reject, resolve, failed && button('Send again', () => void session.retry(id), 'primary')];
   }
 
@@ -232,10 +244,17 @@ export class Entry {
     const state = this.was?.state;
     if (this.edit.status !== 'landed') return false;
     const say = (line: string): void => void this.remarks.push(h('span', null, line));
+    const { code } = this.editor.session;
+    if (code.broken) {
+      say('The code does not compile now, so the page still shows what it had.');
+      return false;
+    }
+    // A page that is known to run the code of the note needs no loading again: what it shows is what the code gives.
+    const has = code.has(this.edit.code);
     if (this.isBack) {
       if (state !== 'changed') return false;
-      say('This still looks different from before the note. The page may not have the old code yet.');
-      return true;
+      say(has ? 'The code of this note is put back, and the page has it. What still looks different comes from something else.' : 'This still looks different from before the note. The page may not have the old code yet.');
+      return !has;
     }
     if (state !== 'same' && state !== 'moved') return false;
     // A change of how the element moves does not show at rest, so loading the page again would show nothing new.
@@ -243,8 +262,8 @@ export class Entry {
       say('This looks the same at rest. What changed may be in how it moves.');
       return false;
     }
-    say('This looks the same as when the note was sent. The page may not have the new code yet.');
-    return true;
+    say(has ? 'The page has the new code, and this looks the same as when the note was sent.' : 'This looks the same as when the note was sent. The page may not have the new code yet.');
+    return !has;
   }
 
   private discard(): HTMLButtonElement {

@@ -1,6 +1,6 @@
 # Notes and versions
 
-Read this before you change `notes.ts`, `rounds.ts`, `trial.ts`, `said.ts`, `told.ts` or `work.ts` in `src/hub`, or the files in `src/client` that draw a note, its markers, its pictures or its versions. Paths are in `packages/lastword`. For the user's side, see [Notes](../notes.md) and [Versions](../versions.md).
+Read this before you change `notes.ts`, `rounds.ts`, `trial.ts`, `said.ts` or `work.ts` in `src/hub`, or the files in `src/client` that draw a note, its markers, its pictures or its versions. Paths are in `packages/lastword`. For the user's side, see [Notes](../notes.md) and [Versions](../versions.md).
 
 ## A note is a conversation, and the hub holds it
 
@@ -20,6 +20,21 @@ It is kept as a note whose target is the page, only while the agent has it. It i
 - **A note** is unfinished until the person has resolved or rejected it (`toDecide` in `src/client/status.ts`). **Clear** leaves it alone. Once decided, it has a marker only while the person looks at it from the list.
 
 Both hold on a page that was loaded since.
+
+## What is to decide is gone through like a to-do list
+
+`Decisions` in `src/client/decisions.ts` keeps the order, what was decided and what was put off. Tests: `test/browser/to-decide.test.js`, and "resolving a note leads to the next one" in `next.test.js`.
+
+- **What waits** is a note that an agent has answered, a rejection that could not be put back, and versions of a text to pick from (`waits` in `src/client/status.ts`).
+- **What counts as a decision** is **Resolve**, **Reject**, **Keep the original**, and picking from the versions of a text. An answer to the agent is not, and neither is **Use this one** on a note: the person goes on with the same note.
+- **The order** is the one the page is read in, from the note that was decided and then from the top. After it come notes whose element is not on the page, then other pages, and last what was skipped.
+- **A rejection holds nothing up.** The next one opens while the code is put back. If that fails, the note waits again.
+- **Nothing typed is lost.** `Decisions.open` leaves the page only when nothing on it would go: no unsent words, no recording, and no words typed into a field of the app. Otherwise it says why and opens the list. Someone who is typing in the page when a decision lands is left alone.
+- **The page is left only once the hub has the decision** (`Edits.settled`). A request that is cut off would bring the note back.
+- **Picking from the versions of a text goes on only when they were opened from the list.** Someone who asks for versions while editing is in the middle of editing.
+- **The keyboard is on Resolve**, and the button shows ↵ while it is. An <kbd>Enter</kbd> that is held down presses once, and the second click of a double click is dropped. Either would decide on a note that nobody has seen.
+- **The page scrolls only when the element is not in plain sight** (`bringInSight` in `src/client/bounds.ts`), and then to the middle of the room above the agent's card.
+- **What was decided stays on the list** for this tab until everything is decided and the list is closed.
 
 ## The original of a note is a picture, and the page is never changed
 
@@ -73,7 +88,7 @@ A note can ask for two to four versions (`Edit.versions`). There is no second ro
 
 ### The version on show is the code
 
-`Trial` in `src/hub/trial.ts` puts one version in the code, in place of the one that is there: `planSwap` in `src/hub/restore.ts` makes one plan of both, and it is written all or nothing, [as a rejection is](writing-code.md#check-every-file-before-writing-any). A flip is one write. Then the hub [tells the dev server](#the-dev-server-is-told-of-each-write) and the page shows the version itself.
+`Trial` in `src/hub/trial.ts` puts one version in the code, in place of the one that is there: `planSwap` in `src/hub/restore.ts` makes one plan of both, and it is written all or nothing, [as a rejection is](writing-code.md#check-every-file-before-writing-any). A flip is one write. Then the hub [tells the dev server](telling.md) and the page shows the version itself.
 
 - **A file changed since the version was made.** The swap is refused. If the file belongs only to the version going in, that version is made again from its changes and the code as it is (`Ledger.remade`), and written if it still fits. If it belongs to the version in the code, nothing is written: the note says which version is in the code and which file changed, and an agent puts it back when the person asks (`Trial.stuck`).
 - **The state says which version is in before the files do.** `live` is saved before a version is first put in and cleared after it is taken out. A hub that was killed in between looks at the files when it starts, finds the version that stands in them whole, and takes it out (`Trial.leftLive`).
@@ -99,11 +114,3 @@ More rules:
 `Flip` in `src/client/flip.ts` knows which version is on show: the one in the code, or the one asked for while the hub has not answered. Keys pressed meanwhile are answered with the last of them only. <kbd>O</kbd> held puts the original in the code and the version back at the release.
 
 The card keeps clear of the most room the element has taken so far (`Flip.room`). Where the window has no such room, the card steps back to its tabs while a tab or an arrow key is held (`Peek.hold`).
-
-## The dev server is told of each write
-
-A dev server serves a file from memory until its watcher says the file changed, and on some machines the system tells the watcher late or never. So the hub tells the dev server itself, the moment it has written (`DevServers` in `src/hub/told.ts`, from `Ledger.write`). The Vite plugin keeps a stream open to the hub (`src/follow.ts`) and hands each file to Vite as its watcher would. A file that was taken away is only let go of, since an update for it would fail in the page.
-
-Writes are numbered. A dev server that was not listening asks for those it missed: a hub puts code back as it starts, before any dev server has found it.
-
-Next.js has no such call. There a flip waits for its watcher.

@@ -30,7 +30,7 @@ export class Peek implements Part {
 
   constructor(private readonly editor: Editor) {
     // Under everything else the editor draws: the picture stands where the element is.
-    this.lookPin = editor.stage.pins.create(0, { clipped: true, stays: true });
+    this.lookPin = editor.stage.pins.create(0, { clipped: true, stays: true, laid: true });
     this.lookPin.root.append(this.lookBox);
   }
 

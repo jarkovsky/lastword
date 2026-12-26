@@ -3,6 +3,7 @@
 ## What it works with
 
 - React, with Vite 8 or the Next.js 16 App Router (Turbopack or webpack).
+- Vite and webpack are told of each file Last Word writes, so a change is on the page at once. Turbopack cannot be told: it shows a change when the system tells it of the file, or when it looks itself ([`LASTWORD_POLL`](configuration.md)). With Vite's `experimental.bundledDev` it is the same.
 - Node.js 22.18 or newer in the 22 line, or 24.11 and newer.
 - Chrome and Edge. It was not tried in other browsers. There, clips are missing, and markers may trail a little when the page scrolls.
 - macOS, where it is developed, and Linux, where its tests run. It was not tried on Windows.

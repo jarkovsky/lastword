@@ -5,6 +5,7 @@ import { ProjectIndex } from '../core/project.js';
 import type { Edit } from '../shared/protocol.js';
 import type { TextReason } from '../shared/why.js';
 import type { FileChange } from './carry.js';
+import type { DevServers } from './devservers.js';
 import { NOT_THE_SOURCE, type Place, type Written, placeFor, writeDirect } from './direct.js';
 import { type Edits, inCode } from './edits.js';
 import type { Ledger } from './ledger.js';
@@ -22,6 +23,7 @@ export class Texts {
     private readonly edits: Edits,
     private readonly index: ProjectIndex,
     private readonly ledger: Ledger,
+    private readonly devServers: DevServers,
   ) {
     edits.on('drop', (edit) => {
       this.counts.delete(edit.id);
@@ -45,12 +47,14 @@ export class Texts {
     const start = ({ place }: (typeof placed)[number]): number => ('why' in place ? -1 : place.source.start);
     placed.sort((a, b) => start(b) - start(a));
     const changes = new Map<string, FileChange>();
+    const written: Edit[] = [];
     for (const { edit, place } of placed) {
       const done = this.writeOne(edit, place);
       if (!done.written) {
         refused.set(edit, done.why);
         continue;
       }
+      written.push(edit);
       const { file, from, to } = done.change;
       changes.set(file, { file, from: changes.get(file)?.from ?? from, to });
       this.wrote.set(edit.id, `${file}, line ${done.line}`);
@@ -60,6 +64,9 @@ export class Texts {
       } satisfies Partial<Edit>);
     }
     if (changes.size) {
+      // The dev server first: the person waits for the page.
+      const number = this.devServers.wrote([...changes.keys()].map((file) => ({ file })));
+      for (const edit of written) edit.code = number;
       this.index.refresh(true);
       this.edits.carry([...changes.values()]);
     }
@@ -74,6 +81,7 @@ export class Texts {
     const reverse = { ...edit, before: edit.after, after: edit.before };
     const back = this.writeOne(reverse, placeFor(this.index, reverse));
     if (back.written) {
+      edit.code = this.devServers.wrote([{ file: back.change.file }]);
       this.index.refresh(true);
       this.edits.carry([back.change]);
     }

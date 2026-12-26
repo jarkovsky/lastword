@@ -1,3 +1,4 @@
+import { inWindow, shiftInto } from './bounds.js';
 import { PIN_ATTR, PIN_TAG, STAYS_ATTR } from './dom.js';
 import { SHEETS } from './host.js';
 
@@ -27,10 +28,14 @@ export class Pin {
   private ty = NaN;
   /** Whether the pin is displayed. */
   shown = false;
+  /** How far it is moved from where it belongs, to be whole in the window. */
+  shift = { x: 0, y: 0 };
 
+  /** @param laid Whether it is laid over its element, wherever that is. Any other pin is kept whole in the window. */
   constructor(
     readonly el: HTMLElement,
     readonly root: ShadowRoot,
+    readonly laid: boolean,
   ) {}
 
   private write(x: number, y: number): void {
@@ -153,17 +158,17 @@ export class Pins {
   }
 
   /**
-   * Makes a pin. `layer` orders pins that overlap; `clipped` hides it when its element is scrolled out of a panel, and
-   * `stays` keeps it in sight while "Hold to see original" is held.
+   * Makes a pin. `layer` orders pins that overlap; `clipped` hides it when its element is scrolled out of a panel,
+   * `stays` keeps it in sight while "Hold to see original" is held, and `laid` is for what covers its element exactly.
    */
-  create(layer: number, { clipped = false, stays = false } = {}): Pin {
+  create(layer: number, { clipped = false, stays = false, laid = false } = {}): Pin {
     const el = document.createElement(PIN_TAG);
     el.toggleAttribute(STAYS_ATTR, stays);
     el.style.cssText = `z-index:${layer};display:none;${clipped ? `position-visibility:${VISIBLE};` : ''}`;
     const root = el.attachShadow({ mode: 'open' });
     this.made(root);
     this.host.append(el);
-    return new Pin(el, root);
+    return new Pin(el, root, laid);
   }
 
   remove(pin: Pin): void {
@@ -175,13 +180,21 @@ export class Pins {
     this.loose = new WeakSet();
   }
 
-  /** Shows a pin at a point of the window, attached to `anchor` when the browser can do that. */
+  /**
+   * Shows a pin at a point of the window, attached to `anchor` when the browser can do that. Unless it is laid over its
+   * element, it is moved as far as it takes to be whole in the window.
+   */
   place(pin: Pin, anchor: Element | null, x: number, y: number): void {
     pin.show(true);
     this.holds ||= !!anchor;
+    const box = anchor?.getBoundingClientRect();
+    if (!pin.laid) {
+      this.keepWhole(pin, box, x, y);
+      x += pin.shift.x;
+      y += pin.shift.y;
+    }
     const name = anchor && !this.loose.has(anchor) ? this.nameOf(anchor) : null;
-    if (anchor && name) {
-      const box = anchor.getBoundingClientRect();
+    if (anchor && box && name) {
       const was = this.boxes.get(anchor);
       this.moved ||= !was || was.x !== box.x || was.y !== box.y || was.width !== box.width || was.height !== box.height;
       this.boxes.set(anchor, box);
@@ -192,6 +205,16 @@ export class Pins {
     pin.free(x, y);
     // One that the browser does not hold to its element is moved by the script alone, on every frame.
     this.moved ||= !!anchor;
+  }
+
+  /**
+   * What is drawn for something in sight is whole in the window. What is drawn for something that is not goes with it. In
+   * the middle of a scroll a pin keeps its place against its element: a script that held it back would be a frame behind.
+   */
+  private keepWhole(pin: Pin, box: DOMRect | undefined, x: number, y: number): void {
+    if (!this.settled) return;
+    const { width, height } = pin.el.getBoundingClientRect();
+    pin.shift = !box || inWindow(box) ? shiftInto(new DOMRect(x, y, width, height)) : { x: 0, y: 0 };
   }
 
   /**

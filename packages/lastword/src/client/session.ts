@@ -1,5 +1,6 @@
 import { type Edit, type HubState, PAGE_TAG } from '../shared/protocol.js';
 import type { HubClient } from './api.js';
+import { Code } from './code.js';
 import { normalize } from './dom.js';
 import { Edits, answer } from './edits.js';
 import { Finder, NOTE_WORDS } from './finder.js';
@@ -45,6 +46,7 @@ export class Session {
   readonly mirrors = new Mirrors(this);
   readonly typing = new Typing(this);
   readonly looks = new Looks(this);
+  readonly code = new Code(this);
   readonly proof = new Proof(this);
   private timer = 0;
   private dueAt = Infinity;
@@ -72,6 +74,7 @@ export class Session {
   receive(state: HubState): void {
     // A hub that is back may have the pictures it could not give while it was away.
     if (!this.edits.online) this.looks.askAgain();
+    this.code.receive(state.code);
     this.edits.receive(state);
     this.refresh();
   }
@@ -85,6 +88,7 @@ export class Session {
   /** Brings the page in line with the edits, and what shows them in line with both. */
   refresh(): void {
     this.finder.lookAgain();
+    this.code.keepUp();
     this.proof.update();
     this.looks.forget();
     this.finder.forget();
@@ -140,7 +144,7 @@ export class Session {
       this.edits.drop(id);
       this.overlay.release(id, false);
     }
-    void this.api.dismiss(ids).catch(() => undefined);
+    this.edits.track(this.api.dismiss(ids).catch(() => undefined));
     this.hooks.changed();
   }
 

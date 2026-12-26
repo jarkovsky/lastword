@@ -294,7 +294,15 @@ export class Runner {
     const told = new Told({
       says: (text) => this.say('say', text),
       uses: (tool, input) => this.say('step', this.stepOf(tool, input)),
-      changed: () => work.confirm(OWN_AGENT),
+      changed: (calls) => {
+        // The dev server hears of each change as it is made, so that the page shows it before the run is over.
+        const files = calls.flatMap(({ input, made }) => {
+          const file = typeof input.file_path === 'string' ? fromRoot(root, input.file_path) : null;
+          return file === null ? [] : [{ file, ...(made ? { event: 'add' as const } : {}) }];
+        });
+        work.wrote(OWN_AGENT, this.hub.devServers.wrote(files));
+        work.confirm(OWN_AGENT);
+      },
     });
     const args = [
       '-p',

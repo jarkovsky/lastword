@@ -23,7 +23,8 @@ In `packages/lastword/src`:
 
 | | |
 |---|---|
-| `vite.ts`, `next.ts`, `loader.cts`, `inject.ts`, `follow.ts` | The plugins: they stamp JSX with its place in the code, put the editor in the page, and have Vite hear of what the hub writes |
+| `vite.ts`, `next.ts`, `loader.cts`, `inject.ts` | The plugins: they stamp JSX with its place in the code and put the editor in the page |
+| `follow.ts`, `webpack.ts` | How a dev server hears from the hub of each file that was written |
 | `core/` | Stamping, and finding and changing the place where a text is written |
 | `hub/` | The local server that a dev server starts. It keeps the changes, writes files and runs Claude Code |
 | `client/` | The editor in the page. A page loads `start.ts`, which brings in the rest |
@@ -65,6 +66,7 @@ Unit tests are in `packages/lastword/test`, browser tests in `test/browser` belo
 | Recording the page | [Clips](docs/internals/clips.md) |
 | Anything drawn, clicked, typed or focused in the page | [The editor's interface](docs/internals/editor-ui.md) |
 | What is started, what an agent is told, the server, the bridge | [The agent, the bridge and the local server](docs/internals/agent-and-safety.md) |
+| How a write reaches the dev server and the page, or what the editor waits for | [Telling the dev server of a write](docs/internals/telling.md) |
 | A promise to the user | [What Last Word writes](docs/what-it-writes.md) and [Safety](docs/safety.md), in the same commit |
 
 ## After a change

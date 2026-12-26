@@ -91,11 +91,23 @@ The editor is light or dark by the colour the page paints behind its content (`s
 
 A marker, a tool and the round button change only their fill. No lift, no scale, no label sliding out, no shadow that changes their box. The outline of what is under the pointer and of what is picked are the same box.
 
-A marker hides none of the words it marks (`markerSpot` in `src/client/marker-spot.ts`). It sits past the end of their last line, or above the end of their first line when there is no room. On something that holds blocks of its own, such as a card, it sits on the top edge.
+A marker hides none of the words it marks. It has a few places (`markerSpots` in `src/client/marker-spot.ts`), the best one first: past the end of the last line, over the end of the first, under the end of the last. On something that holds blocks of its own, such as a card: its top edge, its bottom edge, the other end of that. It takes the first that is whole in the window and free of another marker.
 
 Test: "nothing the editor draws moves or grows under the pointer".
 
 ## Where things stand
+
+### What is drawn for something in the window is whole in it
+
+One rule, in one place: `Pins.place` in `src/client/pins.ts` moves a pin as far as it takes to be whole in the window (`src/client/bounds.ts`). So it holds for whatever you add. What belongs to an element that is out of the window goes with that element.
+
+- **An outline** is laid over its element, wherever that is, and is not moved (`laid`). It is drawn 4 pixels outside the element, or less where the window ends sooner.
+- **A card** is put by `Spots.put` in `src/client/spots.ts`, the one next to a text and the one of a marker alike. It takes the first place that has room for all of it. When none has, it is fitted into the most room under or over its element and scrolls inside itself. Only when there is hardly any does it lie over the element, where it hides the fewest words.
+- **A card that grows** stays on its side while that has enough room, so that it does not jump away from the person who types in it. Where staying would leave it on the element, it stays only while it is whole.
+- **In the middle of a scroll** nothing is decided anew: each part keeps its place against its element. The browser holds it there, and a script would be a frame behind.
+- **The agent's card** gives way before the tools do: its conversation first, then the box for writing.
+
+Test: `test/browser/in-window.test.js`. `outOfWindow` in `support/window.js` names what is cut. Ask it about anything new you draw.
 
 ### Start on the right
 
@@ -104,7 +116,7 @@ An app seldom has anything there. The button and the agent's card start in the b
 - **The tools** settle at the nearer side edge, never in the middle of the page. They stay above the card when it is in the corner of their side, and have the whole edge when it is not.
 - **The agent's card** settles in the left corner, the middle or the right corner of the bottom edge (`src/client/dock-place.ts`). A window too narrow for three places keeps it in the right corner, with nothing to drag (`ROOM_FOR_THREE` in `src/client/corner.ts`).
 - **The button** waits where the card is, so that calling the editor moves nothing across the window. It steps aside, away from the corner, for another tool's button (`Launcher.stepAside`). Next.js puts its own in the bottom left.
-- **The card of an element** keeps clear of the agent's card wherever another place leaves the element in sight. When none does, it covers the agent's card and not the element (`Spots.beside`).
+- **The card of an element** keeps clear of the agent's card wherever another place leaves the element in sight. When none does, it covers the agent's card and not the element (`Spots.put`).
 
 ### A press is a drag only once it has moved
 
@@ -134,7 +146,7 @@ Buttons are explained in three ways:
 - **A control that needs more than a line** names its explanation with `data-explain`: the Live switch and **Clip** on the agent's card. `Editor.explain` gives the text and `src/client/tip.ts` draws it, for the pointer and for the keyboard. It is asked for each time it is shown, and its button is looked up again after every render, since the button may have been replaced. It takes no click and no focus, and goes when the editor is hidden.
 - **Any other button** has a `title`, if its word does not say enough. A `title` comes late, and never to the keyboard. Use `data-explain` for anything a person must know.
 
-A control that is drawn again keeps the keyboard only if it has a `data-line` of its own (`src/client/controls.ts`).
+A control that is drawn again keeps the keyboard only if it has a `data-line` of its own (`src/client/controls.ts`). On the card of an element, a button keeps it when one with the same words comes in its place.
 
 ### Listen for the pointer inside the editor
 

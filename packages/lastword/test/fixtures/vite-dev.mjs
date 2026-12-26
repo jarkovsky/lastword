@@ -4,8 +4,8 @@ import { pathToFileURL } from 'node:url';
 
 /**
  * The dev server of the Vite demo it is started in: `node vite-dev.mjs <port>`. It polls the source files, since on
- * a busy computer the system can tell of a saved file seconds late, or not at all. With `LASTWORD_TEST_WATCH=off` it
- * does not watch them at all: it hears of a file only from what tells it directly.
+ * a busy computer the system can tell of a saved file seconds late, or not at all. With LASTWORD_TEST_WATCH=off it
+ * does not watch them at all, as on a computer that never tells: then it knows of a write only what the hub tells it.
  */
 const { resolve } = createRequire(join(process.cwd(), 'package.json'));
 const { createServer } = await import(pathToFileURL(resolve('vite')).href);
