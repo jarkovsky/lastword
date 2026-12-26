@@ -452,7 +452,7 @@ for (const links of [true, false]) {
 test('line ends, a file with no line end at its end and a byte-order mark all come back exactly', async () => {
   const crlf = 'export const A = () => {\r\n  return <p>warm</p>;\r\n};\r\n';
   const bare = 'export const B = "warm";';
-  const bom = '﻿export const C = "warm";\n';
+  const bom = '\ufeffexport const C = "warm";\n';
   const files = { 'crlf.tsx': crlf, 'bare.ts': bare, 'bom.ts': bom };
   const { root, turn } = await turnOn(files, (at) => [
     edit(at, 'crlf.tsx', 'warm', 'light'),

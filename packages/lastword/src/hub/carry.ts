@@ -168,7 +168,7 @@ function fixedPoints(fromLines: string[], toLines: string[]): { from: number; to
   return run.reverse();
 }
 
-/** Where each line of a text starts. A line ends as the parser ends one: at \n, \r\n, \r,   or  . */
+/** Where each line of a text starts. A line ends as the parser ends one: at \n, \r\n, \r, U+2028 or U+2029. */
 function lineStarts(text: string): number[] {
   const starts = [0];
   for (let at = 0; at < text.length; at++) {
