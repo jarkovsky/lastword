@@ -366,9 +366,10 @@ test('a note whose run is stopped after the agent changed the code stands answer
 
   // Stopped before it changed anything: the note waits on the page again, unsent, as before.
   plan({ mode: 'hang' });
+  const before = runs().length;
   await call('POST', '/api/edits', cardNote('s1', 'Make the card lighter'));
   await call('POST', '/api/send', { ids: ['s1'] });
-  await until(async () => (await editOf('s1')).status === 'working' && (await state()).agent.own.running, 'the run to start');
+  await until(() => runs().length > before, 'the agent to be handed the note');
   let note = await stop('s1');
   assert.deepEqual([note.status, note.stopped, note.result], ['pending', undefined, undefined]);
   assert.equal(await lastLine(), 'stopped: Stopped. What it had not finished is waiting on the page again.');
