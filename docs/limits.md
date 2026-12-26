@@ -1,0 +1,35 @@
+# Limits
+
+## What it works with
+
+- React, with Vite 8 or the Next.js 16 App Router (Turbopack or webpack).
+- Node.js 22.18 or newer in the 22 line, or 24.11 and newer.
+- Chrome and Edge. It was not tried in other browsers. There, clips are missing, and markers may trail a little when the page scrolls.
+- macOS, where it is developed, and Linux, where its tests run. It was not tried on Windows.
+- Dialogs and menus were tried with Radix UI, which shadcn/ui is built on.
+- Markdown and MDX were tried with `@mdx-js/rollup`, `@next/mdx` and `next-mdx-remote`.
+- Code editors: Cursor, Windsurf, Zed, VS Code, VSCodium, Sublime Text and the JetBrains IDEs. Another works if its command takes `file:line:column`; name it with the [`editor`](configuration.md) option. Editors that run in a terminal do not.
+
+## What it finds
+
+Text in your components, in strings such as a list of features, in the fixed part of a template string, and in Markdown and MDX.
+
+It treats as data, and locks, text from a database, an API, a CMS or a translation file.
+
+In a monorepo it reads the app's own folder. A text written inside a shared package goes to the agent.
+
+## What to expect
+
+- **One person, one machine.** Pending changes are not shared.
+- **Notes are not proved.** The page can show that a new text arrived. For a note there is only the agent's word and your eyes.
+- **The original of an element is a copy, not a screenshot.** Videos and frames are empty boxes in it, animations stand still, and an element with more than a thousand others inside has none.
+- **A clip is a few pictures.** Up to sixty frames a second are looked at, and the agent gets at most eight. <kbd>Esc</kbd> ends the recording, so a clip cannot show what <kbd>Esc</kbd> does in your app.
+- **Input methods.** Next to a hidden word that still takes up room (`visibility: hidden`), Chrome may drop what an input method for Japanese or Chinese composes.
+
+## See the editor in a driven browser
+
+The editor stays out of browsers that a program drives. To have it there, run this in the page and load it again:
+
+```js
+localStorage.setItem('lastword:driven', '1');
+```
