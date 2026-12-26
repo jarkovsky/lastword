@@ -1,5 +1,4 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { fileURLToPath } from 'node:url';
 import { CLIPS_DIR, type Edit, type EditResult, type Look, type ResolveQuery, type VariationRequest } from '../shared/protocol.js';
 import { OWN_AGENT } from './agents.js';
 import { FILM, MAX_CLIP_BYTES, readClip } from './clips.js';
@@ -10,10 +9,9 @@ import { Keys } from './keys.js';
 import { openInEditor } from './open.js';
 import type { Parts } from './project.js';
 import type { Runner } from './runner.js';
+import { Scripts } from './scripts.js';
 import type { HubOptions } from './server.js';
 
-const CLIENT_DIR = fileURLToPath(new URL('../client/', import.meta.url));
-const SHARED_DIR = fileURLToPath(new URL('../shared/', import.meta.url));
 /** A request that carries a clip, its pictures and film each as text, and the words with them. */
 const MAX_CLIP_BODY = Math.ceil((MAX_CLIP_BYTES * 4) / 3) + 64 * 1024;
 /** How long the name of a tab and the path of a page may be. */
@@ -60,12 +58,14 @@ export function routesOf(parts: Parts, runner: Runner | null, options: HubOption
   const { root, agents, index, edits, texts, notes, trial, rounds, work, state } = parts;
   const tickets = new Keys<true>(TICKET_MS, TICKETS_KEPT);
   const films = new Keys<{ dir: string; name: string }>(FILM_ADDRESS_MS);
+  const scripts = new Scripts();
   const tellPages = pagesOf(parts);
 
   return {
     'GET /health': { open: anyone, answer: () => ({ name: 'lastword', id: projectId(root) }) },
-    'GET /client/*': { open: anyone, answer: ({ response, params }) => held(serveFile(response, CLIENT_DIR, params[0])) },
-    'GET /shared/*': { open: anyone, answer: ({ response, params }) => held(serveFile(response, SHARED_DIR, params[0])) },
+    'GET /client/*': { open: anyone, answer: ({ response, url }) => held(scripts.find(response, url.pathname)) },
+    'GET /build/:build/client/*': { open: anyone, answer: ({ response, params: [build, name] }) => held(scripts.serve(response, build, 'client', name)) },
+    'GET /build/:build/shared/*': { open: anyone, answer: ({ response, params: [build, name] }) => held(scripts.serve(response, build, 'shared', name)) },
     'GET /watch/:key': {
       open: anyone,
       answer: ({ request, response, params }) => {

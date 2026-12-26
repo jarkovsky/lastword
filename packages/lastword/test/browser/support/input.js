@@ -43,6 +43,8 @@ export async function holdDown(page, locator) {
 
 /** Switches the editor to a mode from the keyboard. A tab remembers its mode from page to page, so it may be on already. */
 export async function switchOn(page, mode) {
+  // A page that was loaded again may not have the editor yet, which knows the mode.
+  await ui(page, '.rail').waitFor();
   const on = ui(page, `.rail .tool.on[data-mode="${mode}"]`);
   if (await on.count()) return;
   await page.keyboard.press(mode === 'note' ? 'Alt+N' : 'Alt+E');

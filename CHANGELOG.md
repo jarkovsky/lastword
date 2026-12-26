@@ -4,7 +4,7 @@ What you would notice when you update. Last Word is not published yet, so a vers
 
 After an update, restart your dev server.
 
-## Unreleased
+## 0.6.0 (2026-12-26)
 
 ### Added
 
@@ -26,6 +26,8 @@ After an update, restart your dev server.
 - On Vite, the plugin now stays out of Vitest and Storybook.
 - Only your user can read `.lastword/`.
 - Copies of changed files are kept up to 32 MB. The oldest go first.
+- Your app loads faster with the editor in it. A page loads little more than the round button at first, and your browser keeps the editor's scripts until you update.
+- The editor rests while nothing on the page moves, so an open editor hardly keeps your computer busy.
 
 ### Fixed
 

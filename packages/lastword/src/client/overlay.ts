@@ -197,8 +197,9 @@ export class Overlay {
   /** Writes to texts of the page. What the framework changed before is heard first, so that only what the editor writes is not heard. */
   private writing<T>(write: () => T): T {
     this.observed(this.observer.takeRecords());
+    const held = this.overrides.size;
     const result = write();
-    this.observer.takeRecords();
+    if (this.observer.takeRecords().length || this.overrides.size !== held) this.session.finder.lookAgain();
     return result;
   }
 
@@ -216,7 +217,9 @@ export class Overlay {
       this.overrides.delete(node);
       if (override) this.session.proof.report(override.editId, node.data);
     }
-    if (changed) this.session.later(0);
+    if (!changed) return;
+    this.session.finder.lookAgain();
+    this.session.pageChanged();
   }
 }
 

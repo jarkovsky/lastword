@@ -65,7 +65,7 @@ export class AgentCard implements Part {
 
   /** The list stays open beside what is opened from it, but lets go of the keyboard: Enter is the card's then, not the row's. */
   leaveList(): void {
-    const focused = this.editor.stage.root.activeElement;
+    const focused = this.editor.host.root.activeElement;
     if (focused instanceof HTMLElement && this.changes.el.contains(focused)) focused.blur();
   }
 
@@ -96,10 +96,5 @@ export class AgentCard implements Part {
     const title = `Send (${MOD}↵). ${writes ? 'A plain text change is written into the code at once; the rest goes to the agent' : 'Everything goes to the agent'}`;
     const send = h('button', { class: 'send', type: 'button', title, onclick: () => void this.editor.outbox.send() }, glyph('send'), h('span', { class: 'label' }, 'Send'), h('kbd', null, `${MOD}↵`));
     this.send.replaceChildren(...solid([waiting && send]));
-  }
-
-  /** While it is open the tools follow it as it grows. */
-  place(): boolean {
-    return !!this.panel;
   }
 }

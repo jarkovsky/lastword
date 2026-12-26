@@ -1,13 +1,14 @@
-import type { ClientConfig, Edit } from '../shared/protocol.js';
+import type { Edit, HubState } from '../shared/protocol.js';
 import { AgentCard } from './agent-card.js';
-import { HubClient } from './api.js';
+import type { HubClient } from './api.js';
 import { h } from './build.js';
 import { Clips } from './clips.js';
 import { ElementCards } from './element-cards.js';
 import { Elsewhere } from './elsewhere.js';
 import { Flip } from './flip.js';
+import type { Host } from './host.js';
 import { Keyboard } from './keyboard.js';
-import { Launcher } from './launcher.js';
+import type { Launcher } from './launcher.js';
 import { Markers } from './markers.js';
 import { NoteBox } from './note-box.js';
 import { Outbox } from './outbox.js';
@@ -18,6 +19,7 @@ import { Rail } from './rail.js';
 import { Session } from './session.js';
 import { Spots } from './spots.js';
 import { Stage } from './stage.js';
+import type { Standby } from './standby.js';
 import { thisBrowser, thisTab } from './storage.js';
 import { TextTool } from './text-tool.js';
 import { Toast } from './toast.js';
@@ -25,24 +27,21 @@ import { Trials } from './trials.js';
 import { VersionsCard } from './versions-card.js';
 import { Wordings } from './wordings.js';
 
-declare global {
-  interface Window {
-    __lastWord?: ClientConfig;
-    __lastWordLoaded?: boolean;
-  }
-}
-
 /** What a click on the page does: nothing of the editor's, retype the text, or pin a note. */
 export type Mode = 'off' | 'edit' | 'note';
 
 /** The editor. It holds the parts, which reach each other through it, whether they are in sight, and the mode. */
 export class Editor {
   readonly api: HubClient;
+  /** The tab this page is in, by name. */
+  readonly tab: string;
+  readonly host: Host;
+  readonly launcher: Launcher;
+
   readonly session: Session;
   readonly stage: Stage;
   readonly spots: Spots;
 
-  readonly launcher: Launcher;
   readonly rail: Rail;
   readonly agentCard: AgentCard;
   readonly toast: Toast;
@@ -67,21 +66,24 @@ export class Editor {
   open = thisBrowser.recall('open') === '1';
   mode: Mode = 'off';
 
-  constructor(config: ClientConfig) {
-    this.api = new HubClient(config);
+  constructor(standby: Standby) {
+    const { api, host, launcher } = standby;
+    this.api = api;
+    this.tab = standby.tab;
+    this.host = host;
+    this.launcher = launcher;
     this.session = new Session(this.api, {
       changed: () => this.stage.render(),
       notify: (message) => this.toast.show(message),
       mayReload: () => !this.unsaved,
     });
-    this.stage = new Stage(this.session, (name) => this.explain(name));
+    this.stage = new Stage(this, host);
     this.spots = new Spots(
       () => this.stage.pins.settled,
       () => this.agentCard.box,
     );
     this.clips = new Clips(this);
     this.outbox = new Outbox(this);
-    this.launcher = new Launcher(this);
     this.rail = new Rail(this);
     this.agentCard = new AgentCard(this);
     this.toast = new Toast(this);
@@ -98,29 +100,29 @@ export class Editor {
     this.elsewhere = new Elsewhere(this);
     new Keyboard(this);
 
-    const { stage, launcher, rail, agentCard, toast, clips } = this;
-    // The pins are children of the editor's element, and show through the slot.
-    stage.root.append(h('slot'), agentCard.el, toast.el, rail.el, launcher.el, clips.recorder.el, stage.tips.el);
-    stage.start([clips, launcher, agentCard, this.pointing, this.textTool, this.markers, this.trials, this.elsewhere, this.peek, this.popover, rail, this.outbox]);
+    const { stage, rail, agentCard, toast, clips } = this;
+    // The pins are children of the editor's element, and show through the slot. The button, which may be held now, stays put.
+    launcher.el.before(h('slot'), agentCard.el, toast.el, rail.el);
+    launcher.el.after(clips.recorder.el, stage.tips.el);
+    const button = { update: () => launcher.update(this.session.state, this.session.edits.online, this.open) };
+    stage.parts = [clips, button, agentCard, this.pointing, this.textTool, this.markers, this.trials, this.elsewhere, this.peek, this.popover, rail, this.outbox];
 
     window.addEventListener('resize', () => {
       agentCard.spot.place();
       launcher.stepAside();
       stage.wake();
     });
-    this.api.subscribe(
-      (state) => {
-        // A hub that is back may have the pictures it could not give while it was away.
-        if (!this.session.edits.online) clips.pictures.again();
-        this.session.receive(state);
-      },
-      () => this.session.setOffline(),
-      this.trials.tab,
-      () => this.session.page,
-    );
     const mode = thisTab.recall('mode');
     if (this.open && (mode === 'edit' || mode === 'note')) this.setMode(mode);
     stage.render();
+  }
+
+  /** Takes in what the hub says of the edits and the agent, or that it cannot be reached. */
+  hear(state: HubState, online: boolean): void {
+    if (!online) return this.session.setOffline();
+    // A hub that is back may have the pictures it could not give while it was away.
+    if (!this.session.edits.online) this.clips.pictures.again();
+    this.session.receive(state);
   }
 
   /** Whether a click on the page is the editor's. */
@@ -134,20 +136,20 @@ export class Editor {
     this.open = open;
     thisBrowser.remember('open', open ? '1' : '0');
     // A page can change its colours in ways nothing tells of, such as a rule of its style sheets.
-    if (open) this.stage.readTone();
+    if (open) this.host.readTone();
     else this.putAway();
     this.stage.render();
   }
 
   /** Closes everything that lies over the page, and switches the mode off. */
   putAway(): void {
-    const { agentCard, popover, stage } = this;
+    const { agentCard, host, popover, stage } = this;
     this.setMode('off');
     popover.close();
     stage.tips.hide();
     agentCard.show(null);
     agentCard.controls.menuOpen = false;
-    const focused = stage.root.activeElement;
+    const focused = host.root.activeElement;
     if (focused instanceof HTMLElement) focused.blur();
   }
 
@@ -180,27 +182,7 @@ export class Editor {
   }
 
   /** What is said about a button that asks for it by this name (`tip.ts`). */
-  private explain(name: string): Node | null {
+  explain(name: string): Node | null {
     return name === 'clip' ? this.clips.explain() : name === 'live' ? this.outbox.explain() : null;
   }
 }
-
-/**
- * Whether a program drives this browser, as an end-to-end test does, or an agent that takes a screenshot. Both should
- * meet the app as it is, so such a browser gets the editor only when it asks for it.
- */
-const driven = (): boolean => navigator.webdriver && thisBrowser.recall('driven') !== '1';
-
-function start(): void {
-  const config = window.__lastWord;
-  if (!config || window.__lastWordLoaded || !document.body) return;
-  window.__lastWordLoaded = true;
-  if (driven()) {
-    console.info("Last Word stays out of a browser that a program drives. To have it there, run localStorage.setItem('lastword:driven', '1') and load the page again.");
-    return;
-  }
-  new Editor(config);
-}
-
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
-else start();

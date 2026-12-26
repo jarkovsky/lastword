@@ -1,6 +1,7 @@
 import { isMac } from './build.js';
 import { cloneOf, inUi } from './dom.js';
 import type { Editor } from './editor.js';
+import { take, takesTyping, usesModeKey } from './mode-keys.js';
 import { wrapsTo } from './ring.js';
 import type { ActiveEdit } from './typing.js';
 import { beforeComposing, cutFrom, keepUnseen, oneLine, selectAllOf, typeInto } from './unseen.js';
@@ -9,12 +10,6 @@ import { beforeComposing, cutFrom, keepUnseen, oneLine, selectAllOf, typeInto } 
 const FORMATS = ['b', 'i', 'u', 'k'];
 
 const mod = (event: KeyboardEvent): boolean => event.metaKey || event.ctrlKey;
-
-/** Keeps a key from the page and from the browser. */
-const take = (event: Event): void => {
-  event.preventDefault();
-  event.stopPropagation();
-};
 
 /** The editor's keys, on the page and in its own interface, and what is put into a text without a key. */
 export class Keyboard {
@@ -28,7 +23,7 @@ export class Keyboard {
     window.addEventListener('beforeinput', (event) => keepUnseen(typedIn(event), event as InputEvent), capture);
     window.addEventListener('compositionstart', (event) => beforeComposing(typedIn(event)), capture);
     window.addEventListener('cut', (event) => cutFrom(typedIn(event), event), capture);
-    editor.stage.host.addEventListener('keydown', (event) => this.onOwnKey(event));
+    editor.host.el.addEventListener('keydown', (event) => this.onOwnKey(event));
   }
 
   private onKey(event: KeyboardEvent): void {
@@ -38,33 +33,10 @@ export class Keyboard {
       if (event.key !== 'Escape') return;
       take(event);
       clips.recorder.stop();
-    } else if (this.usesModeKey(event)) take(event);
+    } else if (usesModeKey(event, this.editor)) take(event);
     else if (inUi(event.target as Node)) return;
     else if (this.usesKey(event)) take(event);
     else if (session.typing.active) this.onTyped(event, session.typing.active);
-  }
-
-  /** The keys that switch a mode, and the one that shows and hides the editor. Returns whether it was one of them. */
-  private usesModeKey(event: KeyboardEvent): boolean {
-    const { editor } = this;
-    if (!event.altKey || event.shiftKey || mod(event) || !['KeyE', 'KeyN', 'KeyL'].includes(event.code)) return false;
-    const own = inUi(event.target as Node);
-    const target = own ? event.composedPath()[0] : event.target;
-    const inField = takesTyping(target) && !cloneOf(target);
-    if (event.code === 'KeyL') {
-      // It works in a field too, where an app may put the caret on every page, unless this keyboard types with it.
-      if (inField && typesWithL(event)) return false;
-      // Shown from a field of the app, the editor takes the keyboard, or its mode keys would type there.
-      if (inField && !own && !editor.open) target.blur();
-      editor.setOpen(!editor.open);
-      return true;
-    }
-    if (inField) return false;
-    const mode = event.code === 'KeyE' ? 'edit' : 'note';
-    const on = editor.mode === mode;
-    editor.setOpen(true);
-    editor.setMode(on ? 'off' : mode);
-    return true;
   }
 
   /** A key pressed on the page. Returns whether the editor used it. */
@@ -137,11 +109,11 @@ export class Keyboard {
 
   /** A key pressed in the editor's own interface. */
   private onOwnKey(event: KeyboardEvent): void {
-    const { agentCard, open, outbox, popover, session, stage } = this.editor;
+    const { agentCard, host, open, outbox, popover, session, stage } = this.editor;
     const target = event.composedPath()[0];
     if (event.key === 'Tab' && !mod(event) && !event.altKey) {
       // Hidden, the editor is its button alone, which the keyboard passes like any other of the page's.
-      const to = open ? wrapsTo(stage.root, target, event.shiftKey) : null;
+      const to = open ? wrapsTo(host.root, target, event.shiftKey) : null;
       if (to) event.preventDefault();
       to?.focus({ preventScroll: true });
       return;
@@ -165,22 +137,12 @@ export class Keyboard {
     else {
       agentCard.show(null);
       // The box for writing to the agent stays on screen, and lets go of the keyboard.
-      const focused = stage.root.activeElement;
+      const focused = host.root.activeElement;
       if (focused instanceof HTMLElement && agentCard.el.contains(focused)) focused.blur();
     }
     session.typing.active?.clone.focus({ preventScroll: true });
     stage.render();
   }
-}
-
-/** Whether what is typed in an element goes into it as text: a field, or something editable. */
-function takesTyping(target: EventTarget | null | undefined): target is HTMLElement {
-  return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-}
-
-/** Whether this keyboard types a letter with Alt and L, or an accent for the next one. */
-function typesWithL({ key }: KeyboardEvent): boolean {
-  return key === 'Dead' || (/^\p{L}$/u.test(key) && key.toLowerCase() !== 'l');
 }
 
 /** Whether the caret is in an element that Space presses instead of typing into. */

@@ -1,7 +1,7 @@
 import type { Look } from '../shared/protocol.js';
 import { button, glyph, h } from './build.js';
 import { originalKey, showsOriginal } from './choices.js';
-import { PEEK_ATTR, STAYS_ATTR, VEILED_ATTR } from './dom.js';
+import { PEEK_ATTR, VEILED_ATTR } from './dom.js';
 import type { Editor } from './editor.js';
 import { whenReleased } from './held.js';
 import { groundOf, lookElement } from './look.js';
@@ -30,10 +30,8 @@ export class Peek implements Part {
 
   constructor(private readonly editor: Editor) {
     // Under everything else the editor draws: the picture stands where the element is.
-    this.lookPin = editor.stage.pins.create(0, true);
+    this.lookPin = editor.stage.pins.create(0, { clipped: true, stays: true });
     this.lookPin.root.append(this.lookBox);
-    // While a button is held, these two stay in sight and the rest steps back.
-    for (const pin of [editor.popover.pin, this.lookPin]) pin.el.setAttribute(STAYS_ATTR, '');
   }
 
   get held(): boolean {
@@ -86,13 +84,13 @@ export class Peek implements Part {
    */
   hold(held: HTMLElement, by: string, undo: () => void = () => undefined): void {
     if (this.ending) return;
-    const { popover, stage } = this.editor;
+    const { host, popover, stage } = this.editor;
     // The card no longer follows its element, which may take more room or less: it stays where it is now.
     const at = popover.el.getBoundingClientRect();
     if (popover.pin.shown) popover.pin.free(at.left, at.top);
     popover.el.classList.add('peeking');
     held.classList.add('held');
-    stage.host.setAttribute(PEEK_ATTR, '');
+    host.el.setAttribute(PEEK_ATTR, '');
     stage.hold = this;
     const end = (redraw = true): void => {
       if (this.ending !== end) return;
@@ -101,7 +99,7 @@ export class Peek implements Part {
       undo();
       held.classList.remove('held');
       popover.el.classList.remove('peeking');
-      stage.host.removeAttribute(PEEK_ATTR);
+      host.el.removeAttribute(PEEK_ATTR);
       if (redraw) stage.render();
     };
     const stopListening = whenReleased(by, () => end(), held);

@@ -113,11 +113,10 @@ export class Markers implements Part {
     return toDecide(edit) ? Infinity : this.landedAt.get(edit.id)! + LANDED_MARK_MS;
   }
 
-  place(): boolean {
+  place(): void {
     // A marker would show through a header its element has scrolled under. Looking for one takes a while.
     const looks = this.editor.stage.pins.settled || this.markers.size <= FEW;
     for (const marker of this.markers.values()) marker.place(looks);
-    return this.markers.size > 0;
   }
 }
 
@@ -136,7 +135,7 @@ class Marker {
     private readonly editor: Editor,
     readonly element: Element,
   ) {
-    this.pin = editor.stage.pins.create(4, true);
+    this.pin = editor.stage.pins.create(4, { clipped: true });
     this.pin.root.append(this.button);
   }
 

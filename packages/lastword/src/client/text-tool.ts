@@ -159,7 +159,7 @@ export class TextTool implements Part {
     return h('button', { class: 'field', type: 'button', title: 'Leave a note for the agent', onmousedown: keep && keepCaret, onclick: open }, says);
   }
 
-  place(): boolean {
+  place(): void {
     const { on, popover, session, spots, stage } = this.editor;
     const about = session.typing.active?.clone ?? popover.subject('wordings') ?? (on ? (this.picked ?? popover.subject('note')) : null);
     this.subject = this.outline.around(about);
@@ -172,6 +172,5 @@ export class TextTool implements Part {
       stage.pins.place(this.sheetPin, about, Math.round(at.left), Math.round(at.top));
       arriveFrom(this.sheet, at, this.subject!, box);
     }
-    return on;
   }
 }

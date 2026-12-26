@@ -1,5 +1,4 @@
 import type { Edit } from '../shared/protocol.js';
-import { randomId } from './dom.js';
 import type { Editor } from './editor.js';
 import type { Closing } from './popover.js';
 import type { Part } from './stage.js';
@@ -10,8 +9,6 @@ const STOP_AGAIN_MS = 2000;
 
 /** Trying a version of a note in the code itself, where the page can be used: which one this tab tries, and on which card. */
 export class Trials implements Part {
-  /** The tab this page is in, by a name that a page loaded again in it has as well: a trial belongs to a tab. */
-  readonly tab = tabName();
   /** The note whose card is open on the version being tried, for a page loaded again in this tab. */
   private card = thisTab.recall('trial-card');
   /** The notes whose card was opened on this page for their trial. It opens by itself once. */
@@ -23,7 +20,7 @@ export class Trials implements Part {
 
   /** Whether this tab tries a version of a note now. */
   tries(edit: Edit): boolean {
-    return !!edit.versions?.live && !edit.versions.chosen && edit.status === 'landed' && edit.versions.liveIn === this.tab;
+    return !!edit.versions?.live && !edit.versions.chosen && edit.status === 'landed' && edit.versions.liveIn === this.editor.tab;
   }
 
   /** Whether the open card is that of a note whose version is being tried: the page is there to be used meanwhile. */
@@ -52,8 +49,8 @@ export class Trials implements Part {
   }
 
   private async ask(id: string, number: number, failed: string): Promise<void> {
-    const { api, session } = this.editor;
-    await session.edits.ask(api.tryVersion(id, number, this.tab, session.page), failed);
+    const { api, session, tab } = this.editor;
+    await session.edits.ask(api.tryVersion(id, number, tab, session.page), failed);
   }
 
   /** The card of a note is open on the version being tried. */
@@ -86,13 +83,4 @@ export class Trials implements Part {
     const edit = tried.find((one) => one.id === this.card);
     if (open && edit && !popover.card && !this.opened.has(edit.id)) elementCards.openMarked(edit.id);
   }
-}
-
-/** The tab's own copy of its name is there only between two pages: a tab that is duplicated starts with a copy of what is stored. */
-function tabName(): string {
-  const name = thisTab.take('tab') ?? randomId();
-  window.addEventListener('pagehide', () => thisTab.remember('tab', name));
-  // Back from the browser's cache of pages it left, the page is alive again.
-  window.addEventListener('pageshow', (event) => event.persisted && thisTab.take('tab'));
-  return name;
 }

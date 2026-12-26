@@ -25,6 +25,8 @@ interface Candidates {
 export class Finder {
   /** The element each note with versions was last found on. A version may give it other words and move it in the code. */
   private readonly noteBlocks = new Map<string, HTMLElement>();
+  /** The texts each edit applies to, as they were last looked up. */
+  private located = new WeakMap<Edit, Text[]>();
 
   constructor(private readonly session: Session) {}
 
@@ -63,8 +65,19 @@ export class Finder {
     return !loose && elements.length === 1 ? elements[0] : null;
   }
 
+  /** The page is not what it was: what was found on it is looked up again. */
+  lookAgain(): void {
+    this.located = new WeakMap();
+  }
+
   /** The framework's text nodes an edit applies to: every place on the page fed by the same source. */
   locate(edit: Edit): Text[] {
+    let nodes = this.located.get(edit);
+    if (!nodes) this.located.set(edit, (nodes = this.textsFor(edit)));
+    return nodes;
+  }
+
+  private textsFor(edit: Edit): Text[] {
     const { mirrors, overlay } = this.session;
     const words = [normalize(edit.before), normalize(edit.after)];
     const fits = (node: Text): boolean => {

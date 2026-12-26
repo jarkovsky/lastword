@@ -154,7 +154,7 @@ export class Entry {
     if (why) remarks.push(h('span', { class: 'why' }, why));
     if (!live) return;
     const says =
-      liveIn && liveIn !== this.editor.trials.tab
+      liveIn && liveIn !== this.editor.tab
         ? `Version ${live} is in your code now: another tab tries it. Try it here puts the one you look at in instead.`
         : `Version ${live} is in your code now: use the page to try it. Closing this card leaves it in; flipping to another, keeping the original, hiding the editor or leaving the page takes it out.`;
     remarks.push(h('span', { class: 'live' }, says));

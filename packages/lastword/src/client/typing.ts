@@ -222,7 +222,7 @@ export class Typing {
       const resolution = (await sources.resolve([node])).get(node);
       if (resolution?.kind !== 'data') edit.resolution = resolution;
     }
-    await mirrors.look(edit, true);
+    await mirrors.look([edit], true);
     if (edits.get(edit.id) !== edit) return;
     this.spread(edit);
     edits.save(edit);
