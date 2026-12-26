@@ -3,7 +3,7 @@ import { describe } from 'node:test';
 import { until } from '../support.js';
 import { viteDemo } from './support/demo.js';
 import { click, clickMarker, holdDown, point } from './support/input.js';
-import { apart, cardButton, ui } from './support/ui.js';
+import { apart, cardButton, scriptOf, ui } from './support/ui.js';
 import { askForVersions, inFeatures, tab } from './support/versions.js';
 
 /**
@@ -146,10 +146,9 @@ const DOUBTED = `<style>
 </style><p class="m">m</p><div style="display: contents; counter-reset: dd 7"><p class="dd">dd</p></div><ol><li>li</li></ol><p class="t">t</p><p class="c">c</p>`;
 
 /** Puts `html` on the page of the demo and gives what a picture of it draws in each `::before`, in order. */
-const counted = (page, html) =>
-  page.evaluate(async (html) => {
-    const editor = performance.getEntriesByType('resource').map((entry) => entry.name).find((name) => name.endsWith('/client/editor.js'));
-    const { takeLook } = await import(editor.replace(/editor\.js$/, 'look.js'));
+const counted = async (page, html) =>
+  page.evaluate(async ([html, script]) => {
+    const { takeLook } = await import(script);
     document.querySelector('#counted')?.remove();
     const element = document.createElement('div');
     element.id = 'counted';
@@ -161,7 +160,7 @@ const counted = (page, html) =>
     element.remove();
     const picture = new DOMParser().parseFromString(look.html, 'text/html');
     return [...picture.querySelectorAll('span')].map((span) => span.textContent);
-  }, html);
+  }, [html, await scriptOf(page, 'look.js')]);
 
 describe('versions of an element', () => {
   test('are made one after another, flipped through in place, and one is built for good', async (page) => {

@@ -90,6 +90,24 @@ test('an editor that could not be loaded is loaded by the next press', { hidden:
   await ui(page, '.rail').waitFor();
 });
 
+test('an editor that was left open has all its scripts asked for before the first has come', { mode: 'off' }, async (page) => {
+  let release;
+  const released = new Promise((done) => (release = done));
+  const asked = [];
+  await page.route('**/build/**', async (route) => {
+    asked.push(route.request().url());
+    await released;
+    await route.continue();
+  });
+  await page.reload({ waitUntil: 'commit' });
+  await until(() => asked.some((url) => url.endsWith('/client/editor.js')), 'the editor to be asked for');
+  await page.waitForTimeout(300);
+  const atOnce = asked.length;
+  release();
+  await ui(page, '.rail').waitFor();
+  assert.deepEqual(asked.slice(atOnce), [], 'nothing had to wait for the script that imports it');
+});
+
 test('a page loaded again asks for one script only', { hidden: true }, async (page) => {
   await page.waitForTimeout(500);
   await page.reload();

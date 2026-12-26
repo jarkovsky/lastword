@@ -4,6 +4,10 @@ What you would notice when you update. Last Word is not published yet, so a vers
 
 After an update, restart your dev server.
 
+## Unreleased
+
+- An editor that you left open is there sooner on the first load after an update. The browser asks for all of its scripts at once.
+
 ## 0.6.0 (2026-12-26)
 
 ### Added

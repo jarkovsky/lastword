@@ -4,9 +4,6 @@ import { extname, join, normalize, sep } from 'node:path';
 import { pipeline } from 'node:stream';
 
 const CONTENT_TYPES: Record<string, string> = {
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.map': 'application/json',
   '.jpg': 'image/jpeg',
   '.png': 'image/png',
   '.webm': 'video/webm',
@@ -63,7 +60,7 @@ export function openEvents(request: IncomingMessage, response: ServerResponse, m
 }
 
 /** Sends a file of `dir`, or the part of it in `range`: a browser seeks in a film by asking for the part it needs. */
-export function serveFile(response: ServerResponse, dir: string, name: string, headers: Record<string, string> = {}, range?: string): void {
+export function serveFile(response: ServerResponse, dir: string, name: string, headers: Record<string, string>, range?: string): void {
   const file = normalize(join(dir, name));
   const stat = file.startsWith(dir.endsWith(sep) ? dir : dir + sep) ? statSync(file, { throwIfNoEntry: false }) : undefined;
   if (!stat?.isFile()) return refuse(404, 'Not found.');
