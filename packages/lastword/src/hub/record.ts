@@ -166,16 +166,9 @@ function whatMade(before: string | null, after: string | null, calls: Call[]): C
   const open = calls.filter((call) => call.done === undefined);
   for (let taken = 0; taken <= open.length; taken++) {
     const made = calls.filter((call) => call.done || (call.done === undefined && open.indexOf(call) < taken));
-    if (readings(before).some((reading) => givesBy(made, before, after, reading))) return made;
+    if (readings(before).some((reading) => swapsOf(made, before, after, reading))) return made;
   }
   return null;
-}
-
-/** Whether the calls make the one text of the other, when the file is read this way. */
-export function givesBy(calls: Call[], before: string | null, after: string | null, { see, lf }: Reading): boolean {
-  const from = see(before);
-  const to = see(after);
-  return from !== undefined && to !== undefined && replayedAll(from, calls, lf).has(to);
 }
 
 /** One way to read a file. */
@@ -208,49 +201,58 @@ export function readings(text: string | null): Reading[] {
   return found;
 }
 
+/** A place in a text, what stood there, and what was put there. */
+export interface Swap {
+  at: number;
+  from: string;
+  to: string;
+  /** The file was written whole: what was changed in it is not said. */
+  whole?: boolean;
+}
+
+export const swapped = (text: string, { at, from, to }: Swap): string => text.slice(0, at) + to + text.slice(at + from.length);
+
 /**
- * Every text the calls can make of one, or none when there are too many to say. With `once`, a call that replaces a
- * text must find it once, as the agent's tool asks: found twice, it is not known which of the two it stands for.
+ * What the calls replaced in a file, one place after another as the agent saw the file, when that makes the one text
+ * of the other; null when it does not.
  */
-export function replayedAll(start: string | null, calls: Call[], lf: boolean, once = false): Set<string | null> {
-  let texts = new Set<string | null>([start]);
-  for (const call of calls) {
-    const next = new Set([...texts].flatMap((text) => (once && !findsOnce(call, text, lf) ? [] : replayed(call, text, lf))));
-    if (next.size > 16) return new Set();
-    texts = next;
+export function swapsOf(calls: Call[], before: string | null, after: string | null, { see, lf }: Reading): Swap[] | null {
+  const start = see(before);
+  const end = see(after);
+  if (start === undefined || end === undefined) return null;
+  // Taking a line out whole, Claude Code takes its line end with it. Not every version need do so.
+  for (const withEnd of [true, false]) {
+    let text = start;
+    const swaps: Swap[] = [];
+    const found = calls.every((call) => {
+      const made = swapsIn(call, text, lf, withEnd);
+      text = made.reduce(swapped, text ?? '');
+      swaps.push(...made);
+      return made.length > 0;
+    });
+    if (found && text === end) return swaps;
   }
-  return texts;
+  return null;
 }
 
-function findsOnce({ tool, input }: Call, text: string | null, lf: boolean): boolean {
-  const from = input.old_string;
-  if (tool === 'Write' || input.replace_all === true || typeof from !== 'string' || !from || text === null) return true;
-  return standsOnce(text, lf ? from.replaceAll('\r\n', '\n') : from);
-}
-
-/** Whether a text holds another in one place only. Of three equal lines, two in a row stand in two places. */
-export function standsOnce(text: string, part: string): boolean {
-  const at = text.indexOf(part);
-  return at !== -1 && at === text.lastIndexOf(part);
-}
-
-/** What a file may hold after one call, as Claude Code's Edit and Write make each change. */
-function replayed({ tool, input }: Call, text: string | null, lf: boolean): (string | null)[] {
+/** What one call replaces in a file, as Claude Code's Edit and Write make each change; nothing when it cannot be carried out. */
+function swapsIn({ tool, input }: Call, text: string | null, lf: boolean, withEnd: boolean): Swap[] {
   const plain = (value: unknown): string | null => (typeof value !== 'string' ? null : lf ? value.replaceAll('\r\n', '\n') : value);
   if (tool === 'Write') {
     const content = plain(input.content);
-    return content === null ? [] : [content];
+    return content === null ? [] : [{ at: 0, from: text ?? '', to: content, whole: true }];
   }
   const from = plain(input.old_string);
   const to = plain(input.new_string);
   if (from === null || to === null) return [];
+  // Last Word keeps a change with its place, where it knows it.
+  if (typeof input.at === 'number') return text?.startsWith(from, input.at) ? [{ at: input.at, from, to }] : [];
   // An empty old text makes a file that is not there, or fills one that is empty.
-  if (from === '') return text ? [] : [to];
-  // Taking a line out whole, Claude Code takes its line end with it.
-  const olds = to === '' && !from.endsWith('\n') ? [from, `${from}\n`] : [from];
-  return olds.flatMap((old) => {
-    const at = text?.indexOf(old) ?? -1;
-    if (text === null || at === -1) return [];
-    return [input.replace_all === true ? text.split(old).join(to) : text.slice(0, at) + to + text.slice(at + old.length)];
-  });
+  if (from === '') return text ? [] : [{ at: 0, from, to }];
+  const old = withEnd && to === '' && !from.endsWith('\n') && text?.includes(`${from}\n`) ? `${from}\n` : from;
+  const swaps: Swap[] = [];
+  for (let at = text?.indexOf(old) ?? -1; at !== -1; at = input.replace_all === true ? text!.indexOf(old, at + old.length) : -1) {
+    swaps.push({ at: at + swaps.length * (to.length - old.length), from: old, to });
+  }
+  return swaps;
 }

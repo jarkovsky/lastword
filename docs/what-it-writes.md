@@ -33,8 +33,8 @@ When you reject a note, what was changed for it goes, and everything else stays.
 
 **When something else has**, such as another note, a text you retyped, or you saving the file, Last Word takes out only what was changed for this note. You can reject your notes in any order. Last Word is certain only when:
 
-- the other changes can be made without this note, and give the same file with it. A change inside what the note wrote cannot;
-- none of them uses something that only this note brought, such as a class, an import or a new file;
+- no other change was made inside what this note wrote;
+- no other change uses something that only this note brought, such as a class, an import or a new file;
 - what you changed yourself is apart from what the note changed: there must be a line between them that appears only once in the file.
 
 It checks every file before it writes any. If one is not certain, or cannot be written, nothing is changed. If the dev server is killed in the middle, the write is undone at the next start.

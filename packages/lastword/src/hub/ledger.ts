@@ -12,7 +12,7 @@ import { replaceFile } from './files.js';
 import { Histories, heldBy } from './histories.js';
 import { leftWanting } from './needed.js';
 import { realPath } from './paths.js';
-import { type FileTurn, type Turn, type Wrote, incomplete, noSecrets, textIn } from './record.js';
+import { type FileTurn, type Swap, type Turn, type Wrote, incomplete, noSecrets, textIn } from './record.js';
 import { type Plan, type Refused, type Restored, clearing, recover, refused, writePlan } from './restore.js';
 
 /** How much is kept for one note, and for all of them together. */
@@ -300,10 +300,9 @@ export class Ledger {
   }
 
   /** Last Word wrote a retyped text into a file. */
-  retyped({ file, from, to }: FileChange): void {
+  retyped({ file, from, to }: FileChange, words: Swap): void {
     if (from === null || to === null) return;
-    const call = asCall(from, to);
-    if (this.histories.has(file)) this.histories.add('', { file, before: from, after: to, ...(call ? { calls: [call] } : {}) });
+    if (this.histories.has(file)) this.histories.add('', { file, before: from, after: to, calls: [asCall(from, words)] });
     this.underWay?.turn.wrote(file, to);
   }
 

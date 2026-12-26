@@ -69,13 +69,14 @@ Never repair such a record. The agent puts the code back instead.
 
 A file's history (`src/hub/histories.ts`) is what was made of it since the oldest note that can still be turned down, one change after another: for that note, for another, for a retyped text, or by someone who saved the file themselves. That last one is only found, when the file does not hold what its history says. It has no calls.
 
-When nothing else was changed in the file since the note, the file goes back to what it was, whole. Otherwise `without` in `src/hub/apart.ts` works out the file without the note. It gives an answer only when all of this holds:
+When nothing else was changed in the file since the note, the file goes back to what it was, whole. Otherwise `without` in `src/hub/apart.ts` works out the file without the note. It goes by place, and not by the words of the calls:
 
-- The calls of every change, replayed on what the file held before it, give what it held after it.
-- The other changes replay without the note's, and each finds the text it replaced exactly once.
-- The note's calls, replayed on that, give what the file holds now. So neither was made in what the other wrote.
-- A change that was only found lies clear of the note's: between the two is a line that stands once in the file. Without such a line, equal lines can pass for one another.
-- Every way to read the changes leads to the same text.
+- Every call is played on what the file held, so the place it changed is known. All calls of a change together must give what the file held after it.
+- An agent quotes a line to say where to add one. What a call quotes and does not change is no part of the change (`narrowed`). So the next note may change the quoted line.
+- The note's parts of the file, with what would stand there without it, are followed through all that was changed since.
+- A change inside one of them is made on top of the note, and then there is no answer. Neither is there when a line was added just where the note took one away, because its order is not known. Where equal lines stand side by side, each one that a call may have changed counts as changed.
+- Words that Last Word retyped may stand in a line that the note's call quoted, as long as the words were the same before.
+- A change that was only found says no place. It is read as one run of lines that was replaced, and has to lie clear of the note's parts: between them is a line that stands once in the file. The same holds for a file that another run wrote whole.
 
 A change can need a note without touching its lines: it uses a class, an import or a file that only the note brought. `leftWanting` in `src/hub/needed.ts` looks for that in every file that was changed since. It says no too often rather than too seldom.
 

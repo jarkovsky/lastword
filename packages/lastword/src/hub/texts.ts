@@ -100,7 +100,7 @@ export class Texts {
     if (held) return { written: false, why: 'holds-version' };
     this.ledger.settle(place.source.file);
     const done = writeDirect(this.index.root, edit, place);
-    if (done.written) this.ledger.retyped(done.change);
+    if (done.written) this.ledger.retyped(done.change, done.words);
     return done;
   }
 

@@ -237,6 +237,21 @@ describe('one note of several is rejected', () => {
     assert.deepEqual([app(), css()], [app_.replace('The end', 'Bye'), css_]);
   });
 
+  test('a note whose changes were placed by quoting a line comes out, also when that line was changed since', async () => {
+    const h1 = '<h1 className="title">Welcome</h1>';
+    // As Claude Code adds a rule and an element: it quotes the line they go beside.
+    const badge = { changes: [inCss('.lead {', '.badge { color: red; }\n\n.lead {'), inApp(h1, `${h1}\n      <b className="badge">New</b>`)] };
+    await sent(['A badge', 'Warmer lead'], { notes: { ...CHANGES, 'A badge': badge } });
+    await allDone(['a', 'b']);
+    // The person retypes the very line.
+    await call('POST', '/api/edits', { ...note('t', undefined), kind: 'text', before: 'Welcome', after: 'Hello' });
+    await call('POST', '/api/send', { ids: ['t'] });
+    assert.equal((await editOf('t')).direct, true);
+    assert.equal((await reject('a')).direct, true);
+    const [app_, css_] = only(['Warmer lead']);
+    assert.deepEqual([app(), css()], [app_.replace('Welcome', 'Hello'), css_]);
+  });
+
   test('an answered note goes back with all that was changed for it', async () => {
     await sent(WORDS.slice(0, 2));
     await allDone(['a', 'b']);
