@@ -147,7 +147,7 @@ export class Session {
       this.edits.drop(id);
       this.overlay.release(id, false);
     }
-    void this.api.dismiss(ids).catch(() => undefined);
+    this.edits.track(this.api.dismiss(ids).catch(() => undefined));
     this.hooks.changed();
   }
 

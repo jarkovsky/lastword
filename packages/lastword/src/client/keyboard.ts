@@ -124,6 +124,8 @@ export class Keyboard {
       return;
     }
     if (event.key !== 'Escape') {
+      // Held down, Enter presses a button once: the next one in its place is not pressed with it.
+      if (event.key === 'Enter' && event.repeat && !takesTyping(target)) event.preventDefault();
       // A button that has the focus still lets the arrow keys step through what a card shows. Enter and Space are its own.
       if (!takesTyping(target) && event.key !== 'Enter' && event.key !== ' ' && popover.card?.key?.(event)) event.preventDefault();
       return;
