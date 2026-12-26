@@ -33,7 +33,7 @@ test('a census tells files it keeps from files seen and not read, not there, and
     'src/App.tsx': 'export const App = () => <div className="card">Hi</div>;\n',
     'src/parts/Badge.tsx': 'export const Badge = () => <b />;\n',
     'src/logo.png': 'not text',
-    '.env': 'API_KEY=sk-live-4f9a1c7e2b\n',
+    '.env': 'API_KEY=not-a-real-key\n',
     '.env.example': 'API_KEY=\n',
     'node_modules/lib/index.js': 'x\n',
     'dist/app.js': 'x\n',

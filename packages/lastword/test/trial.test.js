@@ -647,7 +647,7 @@ test('a version that is not put in leaves the code as it is, and why it was not 
 });
 
 test('a version whose build changed a file that may hold secrets is not put in, and "Try it" says why; the other versions are', async () => {
-  const secret = 'API_KEY=sk-live-4f9a1c7e2b';
+  const secret = 'API_KEY=not-a-real-key';
   const env = `${secret}\nPORT=3000\n`;
   writeFileSync(join(root, '.env'), env);
   try {

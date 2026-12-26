@@ -782,7 +782,7 @@ describe('a note that is rejected', () => {
 
 // ---- Files that may hold secrets ----
 
-const SECRET = 'API_KEY=sk-live-4f9a1c7e2b';
+const SECRET = 'API_KEY=not-a-real-key';
 const ENV = `${SECRET}\nPORT=3000\n`;
 const EXAMPLE = 'API_KEY=\nPORT=3000\n';
 
