@@ -1,6 +1,6 @@
 # The agent, the bridge and the local server
 
-Read this before you change `src/agent`, `src/mcp`, or `runner.ts`, `claude.ts`, `agents.ts`, `open.ts`, `server.ts` or `keys.ts` in `src/hub`. Paths are in `packages/lastword`. What a user is promised is in [Safety](../safety.md).
+Read this before you change `src/agent`, `src/mcp`, or `runner.ts`, `claude.ts`, `agents.ts`, `open.ts`, `server.ts`, `scripts.ts` or `keys.ts` in `src/hub`. Paths are in `packages/lastword`. What a user is promised is in [Safety](../safety.md).
 
 ## Start two programs for the person, and no others
 
@@ -20,6 +20,14 @@ Two things cannot send a header. Each opens with a key of its own (`Keys` in `sr
 - **A film** opens at `/watch/<key>`. The key is good for that film and a few minutes.
 
 Tests: "the stream of events opens with a ticket…" and "the page opens its stream with a ticket…".
+
+## Let a browser keep the editor's scripts
+
+The scripts of the page are served at an address that names their build, `/build/<build>/client/…`, and a browser may keep them for good (`src/hub/scripts.ts`). A page asks for `/client/start.js` each time it loads. That answer is never kept, and sends it on to the build that is on disk now. So a page loaded again fetches next to nothing, and never runs an older build.
+
+A page that stays open keeps the scripts it has. What it still asks for of an older build is answered from the one on disk, and not to be kept.
+
+Tests: "serves the scripts at addresses that name their build…" and "a page loaded again asks for one script, and gets the rest from its browser".
 
 ## Hand over what a person typed as data
 

@@ -26,7 +26,7 @@ In `packages/lastword/src`:
 | `vite.ts`, `next.ts`, `loader.cts`, `inject.ts` | The plugins: they stamp JSX with its place in the code and put the editor in the page |
 | `core/` | Stamping, and finding and changing the place where a text is written |
 | `hub/` | The local server that a dev server starts. It keeps the changes, writes files and runs Claude Code |
-| `client/` | The editor in the page |
+| `client/` | The editor in the page. A page loads `start.ts`, which brings in the rest |
 | `shared/` | Types and words that the page and the hub share |
 | `agent/` | What every agent is handed and told |
 | `mcp/` | The bridge that an agent session of the person's own starts |
@@ -69,7 +69,7 @@ Unit tests are in `packages/lastword/test`, browser tests in `test/browser` belo
 
 ## After a change
 
-- **In `src/client`:** reload the page.
+- **In `src/client`:** compile, and reload the page. Its scripts are at an address that names the build, so a browser never shows an older one.
 - **In `src/hub` or `src/core`:** stop the demo and start it again. The hub is a process of its own, with the old code in memory.
 - **In what the Next.js loader produces** (`src/loader.cts`, `src/core/stamp.ts`, `src/inject.ts`): delete `examples/next-demo/.next` too. Turbopack compiles a file again only when the file or the loader's options change. The package version is one of those options, so a release reaches everyone.
 - **In the editor:** try both demos in a real browser. Only the Next.js demo has server components and hydration. Then run `pnpm test:browser`.

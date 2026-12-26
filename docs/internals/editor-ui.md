@@ -6,6 +6,16 @@ Anything about clicking, typing or focus needs real input to check. Run `pnpm te
 
 ## The page
 
+### Load the button first
+
+The editor is in every page of the app, and most of the time nobody uses it. So a page loads only `src/client/start.ts`, which decides whether there is an editor at all, and `src/client/standby.ts`: the round button, its keys, and the stream of the hub. `Editor` and all it imports are fetched once the page has loaded and is idle. They run when the person calls the editor, or when the page has to show an edit that is on its way.
+
+- **Every page loads what `standby.ts` imports.** Keep out of it what the button does not need.
+- **No press is lost.** A click or a key that comes before the editor is kept, and done once it is there (`Standby.load`).
+- **The editor can start at any time:** long after the page, or before React has it. What it does at its start waits for `Hydration.settledFor` before it changes a text, as anywhere else.
+
+Tests are in `test/browser/loading.test.js`.
+
 ### Hidden means gone
 
 Until the person calls the editor (`Editor.open`), it shows its round button and nothing else: no tools, no card, no marker, no outline. No mode is on, so the page gets every click and key. Anything new you draw must go when the editor is hidden.
@@ -32,6 +42,14 @@ Prefer the first way. Next to a part that cannot be typed into, at the start or 
 
 ## Drawing
 
+### Rest while nothing moves
+
+What is drawn on the page is placed on every frame only while something moves, and for a moment after. Then `Stage` sleeps. `src/client/movement.ts` wakes it for whatever may move an element: a scroll, a change of the markup, a transition, a font that arrives. Some changes tell of nothing, such as a rule that a script adds to a style sheet. For those it looks at the page a few times a second (`GLANCE_MS`), and only while a mode is on or something is drawn on the page.
+
+Do not start a loop of frames of your own. Give your part a `place`, and call `Stage.wake` when you move something that nothing tells of.
+
+Tests are in `test/browser/idle.test.js`.
+
 ### Draw behind the wait for the release
 
 A button that is replaced while it is held gets no click. The editor's buttons are rebuilt on every render, so `Stage.render` in `src/client/stage.ts` waits for the release. Keep new drawing code behind that wait.
@@ -52,7 +70,7 @@ Two cards are not rebuilt each time:
 
 ### Controls are glass, marks are ink
 
-Colours and surfaces are in `src/client/styles.ts`.
+Colours and surfaces are in `src/client/styles.ts`. The two tones and the round button, which every page loads, are in `src/client/base-styles.ts`.
 
 - **Glass** is for the round button, the tools, cards, menus, tips and toasts: a translucent fill that blurs the page. Inside a card everything is a plain fill. Never put glass on glass.
 - **Ink** is for outlines, name tags and markers: solid and thin, to read on whatever is under them.
@@ -84,7 +102,7 @@ Test: "nothing the editor draws moves or grows under the pointer, and picking wh
 An app seldom has anything there. The button and the agent's card start in the bottom right corner, and the tools on the right edge above the card.
 
 - **The tools** settle at the nearer side edge, never in the middle of the page. They stay above the card when it is in the corner of their side, and have the whole edge when it is not.
-- **The agent's card** settles in the left corner, the middle or the right corner of the bottom edge (`src/client/dock-place.ts`). A window too narrow for three places keeps it in the right corner, with nothing to drag (`ROOM_FOR_THREE`).
+- **The agent's card** settles in the left corner, the middle or the right corner of the bottom edge (`src/client/dock-place.ts`). A window too narrow for three places keeps it in the right corner, with nothing to drag (`ROOM_FOR_THREE` in `src/client/corner.ts`).
 - **The button** waits where the card is, so that calling the editor moves nothing across the window. It steps aside, away from the corner, for another tool's button (`Launcher.stepAside`). Next.js puts its own in the bottom left.
 - **The card of an element** keeps clear of the agent's card wherever another place leaves the element in sight. When none does, it covers the agent's card and not the element (`Spots.beside`).
 
