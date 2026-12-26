@@ -119,6 +119,8 @@ describe('around the element whose versions are flipped', () => {
     // One component is new. The other was in the project, where nothing on this page used it.
     demo.write(`${parts}/Older.tsx`, component('Older'));
     demo.write(`${parts}/older.css`, '.features h2 { text-align: right; }\n');
+    // A file from the same second as the note would count as changed since.
+    await pause(1100);
     const intro = [...brings('Intro'), to(`${parts}/Intro.tsx`, '', component('Intro')), to(`${parts}/intro.css`, '', '.features h2 { text-align: center; }\n')];
     await compare(page, [{ says: 'An intro', changes: intro }, { says: 'The older one', changes: brings('Older') }, TWO[1]]);
     const heading = () => page.locator('.features h2').evaluate((element) => getComputedStyle(element).textAlign);
@@ -187,6 +189,50 @@ describe('around the element whose versions are flipped', () => {
     await flip(page, 'ArrowLeft', 1);
     await flip(page, 'ArrowLeft', 0);
     assert.equal(read(styles), demo.original[styles]);
+  });
+
+  test('another note is rejected under a version on show, then the version once it is used, each at once and without an agent', async (page) => {
+    const title = '<h1>Unlock the power of seamless invoicing</h1>';
+    const calm = [to(source, title, `${title.replace('<h1>', '<h1 className="calm">')}\n        <p className="calm-line">Invoices without the fuss</p>`), to(styles, 'h1 { font-size: 48px;', 'h1 { font-size: 40px;')];
+    const line = [...TWO[0].changes, to(styles, '.features, .dashboard {', '.new { color: teal; }\n.features, .dashboard {')];
+    plan({ mode: 'apply', changes: calm });
+    await pinNote(page, page.locator('main h1'), 'Make the heading calmer');
+    await click(page, ui(page, '.dock .send'));
+    const other = await until(async () => (await edits()).find((edit) => edit.status === 'landed'), 'the note to be done');
+    await page.keyboard.press('Escape');
+    await compare(page, [{ ...TWO[0], changes: line }, TWO[1]], 'section.features', 'A note. 2 versions');
+    await flip(page, 'ArrowRight', 1);
+    await page.locator('.calm-line').waitFor();
+    const runs = demo.lines('claude.jsonl').length;
+    const sizes = () => page.locator('main h1').evaluate((heading) => getComputedStyle(heading).fontSize);
+    assert.equal(await sizes(), '40px');
+
+    await page.keyboard.press('Escape');
+    await clickMarker(page, page.locator('main h1'), 'A note. Done');
+    await click(page, cardButton(page, 'Reject'));
+    const rejected = await until(async () => (await edits()).find((edit) => edit.id === other.id && edit.undo && edit.status === 'landed'), 'the note to be put back');
+    assert.equal(rejected.direct, true);
+    await page.locator('.calm-line').waitFor({ state: 'detached' });
+    await until(async () => (await sizes()) === '48px', 'the heading as it was');
+    // The version is still on show, on the page and in the files, and nothing of the note is with it.
+    await shown(page, 1);
+    assert.equal(await page.locator('.new').count(), 1);
+    const withVersion = [source, styles].map((file) => line.filter((change) => change.file === file).reduce((text, { from, to: into }) => text.replace(from, into), demo.original[file]));
+    assert.deepEqual([source, styles].map(read), withVersion);
+
+    // It is the next that waits, so its card opened.
+    await click(page, cardButton(page, 'Use this one'));
+    await until(async () => (await versioned()).versions.chosen === 1, 'the version to be used');
+    await ui(page, '.toast.on:has-text("All decided")').waitFor();
+    assert.deepEqual([source, styles].map(read), withVersion);
+    await click(page, ui(page, '.dock .changes'));
+    await click(page, ui(page, '.dock .list .row:has-text("Version 1 used")'));
+    await click(page, cardButton(page, 'Reject'));
+    const back = await until(async () => (await edits()).find((edit) => edit.versions && edit.undo && edit.status === 'landed'), 'the version to be put back');
+    assert.equal(back.direct, true);
+    await page.locator('.new').waitFor({ state: 'detached' });
+    for (const [file, text] of Object.entries(demo.original)) assert.equal(read(file), text, file);
+    assert.equal(demo.lines('claude.jsonl').length, runs, 'no agent was started for either');
   });
 
   test('a decision right after quick keys takes the version on show, and leaves nothing in the console', async (page) => {
