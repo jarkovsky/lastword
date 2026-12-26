@@ -37,8 +37,8 @@ export class Trials implements Part {
     const now = Date.now();
     if (now - (this.stopped.get(id) ?? 0) < STOP_AGAIN_MS) return;
     this.stopped.set(id, now);
-    const { api, session, tab } = this.editor;
-    await session.edits.ask(api.showVersion(id, 0, tab, session.page), 'Could not take it out of the code.');
+    const { api, flip, session, tab } = this.editor;
+    await session.edits.ask(flip.settle(() => api.showVersion(id, 0, tab, session.page)), 'Could not take it out of the code.');
   }
 
   /** The card of a note is open on the version being tried. */

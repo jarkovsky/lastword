@@ -15,9 +15,14 @@ export class Flip {
   private wanted: { id: string; number: number } | null = null;
   /** What the dev server last answered, until the state it sends says the same or something newer. */
   private answered: { id: string; number: number; at: number } | null = null;
-  private asking = false;
-  /** The write that put the last version in, or took it out. */
+  /** Whether a version is on its way into the code. */
+  asking = false;
+  private asked = Promise.resolve();
+  /** The person decided about the versions: none is asked for any more. */
+  private decided = false;
+  /** The write that put the last version in, or took it out, and how many such writes this page asked for. */
   private write: number | undefined;
+  writes = 0;
   /** When a version was last asked for, by `performance.now()`. */
   askedAt = -SETTLE_MS;
   /** The notes whose first version was put on show by itself, or whose person flipped. */
@@ -53,12 +58,35 @@ export class Flip {
     return left <= 0;
   }
 
+  /** Whether what the page does not show by now is not there with the version that this page put in the code. */
+  sure(edit: Edit): boolean {
+    const { code } = this.editor.session;
+    // A page that was loaded with the version may still be reading its data.
+    if (this.askedAt < 0) return false;
+    return code.told ? code.sure(edit.code) : performance.now() - this.askedAt > SETTLE_MS;
+  }
+
   /** Puts a version of a note in the code, in place of the one that is there. 0 takes it out. */
   show(id: string, number: number): void {
     this.begun.add(id);
     this.askedAt = performance.now();
     this.wanted = { id, number };
-    void this.ask();
+    if (!this.asking) this.asked = this.ask();
+  }
+
+  /**
+   * Has the hub do what ends the comparing. The version that is on its way comes first, and those that wait behind it are
+   * dropped: after that the hub knows of no versions to show.
+   */
+  async settle<T>(decide: () => Promise<T>): Promise<T> {
+    this.decided = true;
+    try {
+      await this.asked;
+      return await decide();
+    } finally {
+      this.decided = false;
+      this.wanted = null;
+    }
   }
 
   /**
@@ -66,15 +94,16 @@ export class Flip {
    * last counts: a page that is sent more than it can take shows each of them late.
    */
   private async ask(): Promise<void> {
-    if (this.asking) return;
     this.asking = true;
     const { api, session, tab } = this.editor;
-    while (this.wanted) {
+    while (this.wanted && !this.decided) {
       await session.code.arrived(this.write);
+      if (this.decided) break;
       const { id, number } = this.wanted;
       const answer = await api.showVersion(id, number, tab, session.page).catch(() => null);
       if (answer) {
         this.answered = { id, number: answer.versions?.live ?? 0, at: answer.updatedAt };
+        if (answer.code !== this.write) this.writes++;
         this.write = answer.code;
       }
       if (this.wanted?.id === id && this.wanted.number === number) this.wanted = null;

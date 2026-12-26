@@ -49,8 +49,9 @@ export class Ran implements Part {
     if (nextSays) return nextSays;
     if (!flip.drawn(edit)) return undefined;
     if (session.finder.blockOf(edit)) return '';
-    if (this.threw.at > flip.askedAt) return this.threw.what;
-    return document.body.innerText.trim() ? undefined : 'The page is empty.';
+    // An app that was loaded again with the version in may throw, or show nothing yet, whatever the version is.
+    if (flip.askedAt > 0 && this.threw.at > flip.askedAt) return this.threw.what;
+    return flip.sure(edit) && !document.body.innerText.trim() ? 'The page is empty.' : undefined;
   }
 }
 

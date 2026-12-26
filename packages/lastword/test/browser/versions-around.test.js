@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe } from 'node:test';
-import { until } from '../support.js';
+import { pause, until } from '../support.js';
 import { viteDemo } from './support/demo.js';
-import { click, clickMarker, pinNote, switchOn } from './support/input.js';
-import { markers, typed, ui } from './support/ui.js';
+import { click, clickMarker, pinNote, point, switchOn } from './support/input.js';
+import { cardButton, markers, problemsOf, typed, ui } from './support/ui.js';
 import { askForVersions, inFeatures, tab } from './support/versions.js';
 
 /**
@@ -15,6 +15,7 @@ const demo = viteDemo({ LASTWORD_TEST_WATCH: 'off' });
 const { edits, plan, read, test } = demo;
 
 const source = 'src/App.tsx';
+const styles = 'src/styles.css';
 const GRID = '<div className="grid">';
 const HEADING = '<h2>Everything you need to succeed</h2>';
 const to = (file, from, into) => ({ file, from, to: into });
@@ -27,16 +28,18 @@ const shown = (page, number) =>
     return (versions.live ?? 0) === number && page.evaluate((write) => window.__lastWordCode.has >= write, code);
   }, `version ${number} to be on the page`);
 
-/** Has versions of the features said, and opens their card on the original. */
-async function compare(page, versions) {
+/** Has versions of an element said, and opens their card on the original. */
+async function compare(page, versions, of = 'section.features', title = 'A note') {
   plan({ mode: 'apply', versions });
-  await askForVersions(demo, page, await inFeatures(page), 'Show the features in another way', Math.max(2, versions.length));
+  // In its lower right corner, where nothing else is.
+  const at = of === 'section.features' ? await inFeatures(page) : await point(page.locator(of).first(), 0.95, 0.95);
+  await askForVersions(demo, page, at, 'Show this in another way', Math.max(2, versions.length));
   await until(async () => (await versioned()).status === 'landed', 'the versions to be said', 60_000);
-  await openCard(page);
+  await openCard(page, title, of);
 }
 
-async function openCard(page, title = 'A note') {
-  await clickMarker(page, page.locator('section.features'), title);
+async function openCard(page, title = 'A note', of = 'section.features') {
+  await clickMarker(page, page.locator(of).first(), title);
   await tab(page, '1').waitFor();
 }
 
@@ -44,6 +47,10 @@ async function flip(page, key, number) {
   await page.keyboard.press(key);
   await shown(page, number);
 }
+
+/** What the card says of a version that changes nothing else. */
+const STAYS = 'It is in your code, and stays when you close this card. Leaving the page takes it out.';
+const says = (page, line) => until(async () => (await ui(page, '.popover .versions .fact').textContent()) === line, `the card to say: ${line}`);
 
 const TWO = [
   { says: 'A line above the heading', changes: [to(source, HEADING, `<p className="new">All in one place</p>\n        ${HEADING}`)] },
@@ -100,5 +107,75 @@ describe('around the element whose versions are flipped', () => {
     const { prompt } = await until(() => demo.lines('claude.jsonl').findLast((line) => line.prompt?.includes('Remove this')), 'the agent to get the note');
     const [{ element }] = JSON.parse(prompt.slice(prompt.lastIndexOf('\n{\n') + 1)).edits;
     assert.deepEqual([element.tag, element.at, element.onlyIn], ['p', undefined, 'a version of a note that is not in the code any more']);
+  });
+
+  test('a version of one item of a list says that the others change too', async (page) => {
+    const card = 'src/components/Card.tsx';
+    await compare(
+      page,
+      [
+        { says: 'A bold title', changes: [to(card, '<h3>{title}</h3>', '<h3 data-bold>{title}</h3>')] },
+        { says: 'Only this one', changes: [to(card, 'className="card"', "className={title === 'Fast setup' ? 'card first' : 'card'}")] },
+      ],
+      '.features .card',
+    );
+    const others = (await page.locator('.features .card').count()) - 1;
+    await flip(page, 'ArrowRight', 1);
+    await says(page, `It also changes ${others} other elements on this page.`);
+    await flip(page, 'ArrowRight', 2);
+    await says(page, STAYS);
+  });
+
+  test('a version is not said to change what another note changed', async (page) => {
+    plan({ mode: 'apply', changes: [to(styles, 'padding: 18px 20px; }', 'padding: 30px 20px; }')] });
+    await pinNote(page, page.locator('main h1'), 'More air in the numbers');
+    await click(page, ui(page, '.dock .send'));
+    const air = await until(async () => (await edits()).find((edit) => edit.status === 'landed'), 'the note to be done');
+    await page.keyboard.press('Escape');
+    const heading = to(styles, '.features, .dashboard {', '.features h2 { font-size: 40px; }\n.features, .dashboard {');
+    await compare(page, [TWO[1], { says: 'A larger heading', changes: [heading] }], 'section.features', 'A note. 2 versions');
+    await flip(page, 'ArrowRight', 1);
+    await demo.api('/api/reject', { method: 'POST', body: JSON.stringify({ id: air.id }) });
+    await until(() => !read(styles).includes('30px 20px'), 'the other note to be out of the code');
+    await flip(page, 'ArrowRight', 2);
+    await says(page, STAYS);
+    // Once the original was on show, what the version changes is known again.
+    await flip(page, 'ArrowLeft', 1);
+    await flip(page, 'ArrowLeft', 0);
+    assert.equal(read(styles), demo.original[styles]);
+  });
+
+  test('a decision right after quick keys takes the version on show, and leaves nothing in the console', async (page) => {
+    const problems = problemsOf(page);
+    await compare(page, ['a', 'b', 'c'].map((name) => ({ says: name, changes: [to(source, GRID, `<div className="grid" data-version="${name}">`)] })));
+    const use = await point(cardButton(page, 'Use this one'));
+    await page.mouse.move(use.x, use.y);
+    for (let presses = 0; presses < 3; presses++) await page.keyboard.press('ArrowRight');
+    const on = Number(await ui(page, '.popover .versions .tab.on').textContent());
+    await page.mouse.down();
+    await page.mouse.up();
+    const { versions } = await until(async () => ((await versioned()).versions.chosen ? versioned() : null), 'the version to be kept');
+    assert.deepEqual([versions.chosen, versions.live], [on, undefined]);
+    await until(async () => (await page.locator('.grid').getAttribute('data-version')) === 'abc'[on - 1], 'the page to show it');
+    assert.match(read(source), new RegExp(`data-version="${'abc'[on - 1]}"`));
+    assert.deepEqual(problems, []);
+  });
+
+  test('a page that is loaded again with a version in it, and has nothing to show yet, does not say that the version is broken', async (page) => {
+    await compare(page, TWO);
+    await flip(page, 'ArrowRight', 1);
+    // An app that waits for its data, and throws meanwhile.
+    await page.route('**/src/App.tsx*', async (route) => {
+      await page.evaluate(() => setTimeout(() => { throw new Error('No data yet'); }));
+      await pause(4000);
+      await route.continue();
+    });
+    const broken = [];
+    const heard = (request) => request.url().endsWith('/api/versions/ran') && broken.push(request.postData());
+    page.on('request', heard);
+    await page.reload({ waitUntil: 'commit' });
+    await page.locator('.features .new').waitFor();
+    await tab(page, '1').waitFor();
+    assert.deepEqual([broken, (await versioned()).versions.list.map((version) => version.broken)], [[], [undefined, undefined]]);
   });
 });

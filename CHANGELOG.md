@@ -17,7 +17,7 @@ After an update, restart your dev server.
 - A text you retype, or another note you reject, is written at once while a version is on show. The version steps aside for it. What waits to be sent stays with its element while you flip.
 - A version that does not fit your code is asked for once more by itself. Versions work in files with Windows line ends.
 - **A version that does not run says so.** Its tab gets a red mark, and the card says what went wrong. Flip on, and the page is right again without loading.
-- **A version that changes more than its element says so:** a component that is also used elsewhere, or a style rule that applies to other elements on the page.
+- **A version that changes more than its element says so:** a component that is also used elsewhere, a style rule that applies to other elements on the page, or a list whose other items change with it.
 - While a version is in your code, the agent's card says what waits for it.
 - An editor that you left open is there sooner on the first load after an update. The browser asks for all of its scripts at once.
 - **Hold to see original** no longer stays away from a note's card that you closed and opened again while the picture was on its way.

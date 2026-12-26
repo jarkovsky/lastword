@@ -127,7 +127,7 @@ More rules:
 Code that does not parse is not offered at all. The rest only the page can tell (`Ran` in `src/client/ran.ts`). It tells the hub, which keeps it (`Version.broken`), so the mark outlives the page.
 
 - **It does not compile:** Vite says so to the page (`PageCode.broken`). It counts only if it was said after the version went in. Under Next.js it is read from Next's own dialog.
-- **It breaks the page:** the note's element is gone, and an error that nothing caught came since, or the page is empty. An element that is only gone may be what the version is about, and nothing is said.
+- **It breaks the page:** the note's element is gone, and an error that nothing caught came since, or the page is still empty after the time that `Code.sure` gives. An element that is only gone may be what the version is about, and nothing is said. Nor is it after the page was loaded again with the version in it: an app that waits for its data is empty too, and may throw.
 
 A version that is marked can still be flipped to and used. The mark goes when the page shows the element with it after all.
 
@@ -138,7 +138,10 @@ Vite loads the page again for the change that follows an import it could not fin
 - **Components** (`src/hub/reach.ts`), once the version is said: which components it changes, and where else in the code those are used. A use on the way to the element does not count, nor one inside a component that only the element uses, nor one in a test or a story. The code is read without any version.
   - Nor does a use that shows the same as before. Agents often give a component a new prop that only the element passes. `src/core/drawn.ts` reads the component's code before and after with the props of that use, works out what depends on fixed ones, and compares the two. What it cannot work out counts as a change.
   - In a large project this means parsing hundreds of files. So the version can be compared first, and the files are read a little at a time (`ProjectIndex.warm`). The hub answers meanwhile.
-- **Style rules** (`src/client/reach.ts`), on the page, for a version that changes a style sheet (`Version.styles`): the rules the page has with the version, held against those it had before. The elements outside the note's that the changed rules apply to are counted, in any state such as `:hover`. A rule for the whole page counts as that. Nothing is said when the page was loaded with the version, until the original has been on show.
+- **Style rules** (`src/client/reach.ts`), on the page, for a version that changes a style sheet (`Version.styles`): the rules the page has with the version, held against those it had before. The elements outside the note's that the changed rules apply to are counted, in any state such as `:hover`. A rule for the whole page counts as that.
+- **What the same code draws** (the same file), such as the other items of a list. How those elements were is kept, and held against how they are with the version.
+
+The last two compare the page with the original on show (`PageReach.before`). So nothing is said when the page was loaded with the version, nor once something else was written under it, such as a note that was rejected, until the original has been on show again.
 
 ### What the card says of a version
 
@@ -146,6 +149,6 @@ Under the tabs stand what the agent says of the version, and one fact, the one t
 
 ### Comparing versions
 
-`Flip` in `src/client/flip.ts` knows which version is on show: the one in the code, or the one asked for while the hub has not answered. The next one is asked for only once the page has the one before (`Code.arrived`), and of the keys pressed meanwhile the last counts. So a page never falls behind the keys, and it ends on the same version as the files and the card. <kbd>O</kbd> held puts the original in the code and the version back at the release.
+`Flip` in `src/client/flip.ts` knows which version is on show: the one in the code, or the one asked for while the hub has not answered. The next one is asked for only once the page has the one before (`Code.arrived`), and of the keys pressed meanwhile the last counts. So a page never falls behind the keys, and it ends on the same version as the files and the card. A decision waits for the version on its way and drops the ones behind it (`Flip.settle`): the hub has no versions to show after that. <kbd>O</kbd> held puts the original in the code and the version back at the release.
 
 The card keeps clear of the most room the element has taken so far (`Flip.room`). Where the window has no such room, the card steps back to its tabs while a tab or an arrow key is held (`Peek.hold`), and otherwise [stays where it lies](editor-ui.md#where-things-stand).

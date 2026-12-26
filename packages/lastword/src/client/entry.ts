@@ -115,11 +115,11 @@ export class Entry {
   }
 
   private versions(round: Edit & { versions: Versions }): HTMLElement {
-    const { flip, styleReach, versionsCard } = this.editor;
+    const { flip, pageReach, versionsCard } = this.editor;
     const on = flip.of(round.id);
     const { live, liveIn } = round.versions;
     const elsewhere = !!live && !!liveIn && liveIn !== this.editor.tab;
-    return versionsPart(round, { on, elements: styleReach.of(round, on), elsewhere }, {
+    return versionsPart(round, { on, elements: pageReach.of(round, on), elsewhere }, {
       show: (number, held) => {
         versionsCard.show(round.id, number);
         if (held) versionsCard.makeWay('mouse');

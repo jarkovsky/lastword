@@ -18,7 +18,7 @@ import { Pointing } from './pointing.js';
 import { Popover } from './popover.js';
 import { Rail } from './rail.js';
 import { Ran } from './ran.js';
-import { StyleReach } from './reach.js';
+import { PageReach } from './reach.js';
 import { Session } from './session.js';
 import { Spots } from './spots.js';
 import { Stage } from './stage.js';
@@ -60,7 +60,7 @@ export class Editor {
   readonly wordings: Wordings;
   readonly peek: Peek;
   readonly flip: Flip;
-  readonly styleReach: StyleReach;
+  readonly pageReach: PageReach;
 
   readonly outbox: Outbox;
   readonly clips: Clips;
@@ -95,7 +95,7 @@ export class Editor {
     this.popover = new Popover(this);
     this.peek = new Peek(this);
     this.flip = new Flip(this);
-    this.styleReach = new StyleReach(this);
+    this.pageReach = new PageReach(this);
     this.versionsCard = new VersionsCard(this);
     this.elementCards = new ElementCards(this);
     this.decisions = new Decisions(this);

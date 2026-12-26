@@ -49,9 +49,9 @@ You can go on meanwhile. A text you retype, or another note you reject, is writt
 The card says when the version you look at changes more than its element:
 
 - **A component used elsewhere:** "It also changes Card in 3 other places."
-- **A style rule that applies to other elements too:** "It also changes 5 other elements on this page."
+- **A style rule that applies to other elements too, or a list whose other items change as well:** "It also changes 5 other elements on this page."
 
-It says only what it is certain of, so there can be more. A component is looked up in your code, but one wrapped in a call such as `memo()` is not. Style rules are looked up on the page you are on.
+It says only what it is certain of, so there can be more. A component is looked up in your code, but one wrapped in a call such as `memo()` is not. A place where it looks the same as before is not counted, as when only your element gets a new option. Style rules and lists are looked up on the page you are on.
 
 ### When a version does not fit or does not run
 

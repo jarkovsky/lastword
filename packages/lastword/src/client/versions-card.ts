@@ -31,23 +31,28 @@ export class VersionsCard {
 
   /** Use the version on show, or keep the original. */
   private choice({ id }: Edit & { versions: Versions }): Child[] {
-    const { api, flip, session } = this.editor;
+    const { api, flip } = this.editor;
     const use = titled(button('Use this one', () => this.use(id, flip.of(id)), 'primary'), 'This version stays in the code, as it is on the page now. You can still reject it then');
     use.disabled = !flip.of(id);
-    const original = button('Keep the original', () => void session.edits.ask(api.keepOriginal(id), 'Could not keep the original.'));
+    const original = button('Keep the original', () => this.decide(() => api.keepOriginal(id), 'Could not keep the original.'));
     return [titled(original, 'The code is put back as it was before the note. The note is done and goes'), h('span', { class: 'grow' }), use];
   }
 
   private use(id: string, number: number): void {
-    const { api, session } = this.editor;
-    if (number) void session.edits.ask(api.useVersion(id, number), 'Could not keep it.');
+    const { api } = this.editor;
+    if (number) this.decide(() => api.useVersion(id, number), 'Could not keep it.');
+  }
+
+  private decide(ask: () => Promise<unknown>, failed: string): void {
+    const { flip, session } = this.editor;
+    void session.edits.ask(flip.settle(ask), failed);
   }
 
   /** Puts a version of a note on show, 0 the original, and marks it on the card. */
   show(id: string, number: number): void {
-    const { flip, popover, styleReach, trials } = this.editor;
+    const { flip, pageReach, popover, session, trials } = this.editor;
     if (flip.of(id) !== number) {
-      styleReach.before();
+      pageReach.before(session.edits.get(id)!);
       flip.show(id, number);
     }
     if (number) {
