@@ -26,6 +26,7 @@ In a monorepo it reads the app's own folder. A text written inside a shared pack
 - **The original of an element is a copy, not a screenshot.** Videos and frames are empty boxes in it, animations stand still, and an element with more than a thousand others inside has none.
 - **Versions of an element are as fast as your dev server.** With Vite a flip takes about a twentieth of a second. With Next.js on Turbopack it takes as long as Turbopack needs to notice a changed file, about a seventh of a second where the system tells it in time. See [`LASTWORD_POLL`](configuration.md) for a computer where it does not.
 - **A version that changes a component and a style sheet can show a mix of both for a moment in Next.js**, which sends each on its own.
+- **A style sheet of its own stays on the page in Next.js with webpack** after the version or the note that brought it is gone, until you load the page again. Next.js does the same when you delete such a file by hand. Your code is as it was. Vite and Turbopack take the sheet out.
 - **Everything that reads your files sees the version you look at**, such as a type checker or tests that watch them. It is in your files as if you had saved it.
 - **A clip is a few pictures.** Up to sixty frames a second are looked at, and the agent gets at most eight. <kbd>Esc</kbd> ends the recording, so a clip cannot show what <kbd>Esc</kbd> does in your app.
 - **Input methods.** Next to a hidden word that still takes up room (`visibility: hidden`), Chrome may drop what an input method for Japanese or Chinese composes.
