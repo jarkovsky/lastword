@@ -29,12 +29,14 @@ export class Clips implements Part {
     editor.putAway();
     // Not remembered: a page loaded meanwhile shows the editor as the person left it.
     editor.open = false;
+    editor.launcher.standIn = this.recorder.el;
     editor.launcher.stepAside();
     editor.stage.render();
   }
 
   /** The recording ended: the editor is back, with the box it was recorded for, which `box` opens. */
   comeBack(box: () => void): void {
+    this.editor.launcher.standIn = null;
     this.editor.open = true;
     this.editor.setMode(this.modeBefore);
     box();

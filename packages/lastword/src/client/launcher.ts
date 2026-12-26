@@ -1,7 +1,7 @@
+import type { HubState } from '../shared/protocol.js';
 import { ALT, glyph, h, solid } from './build.js';
+import { cornerNow } from './corner.js';
 import { Drawn } from './drawn.js';
-import type { Editor } from './editor.js';
-import type { Part } from './stage.js';
 import { agentStatus, tally } from './status.js';
 
 /** The button's size, and how far it stands from the edges of the window. */
@@ -13,24 +13,31 @@ const LARGEST_BUTTON = 160;
 const LOOK_AGAIN_MS = 1500;
 
 /** All that is left of the editor while it is hidden: a round button that brings it back, and says how the work stands. */
-export class Launcher implements Part {
-  readonly el = h('button', { class: 'launcher', type: 'button', onclick: () => this.editor.setOpen(true) });
+export class Launcher {
+  readonly el: HTMLButtonElement;
+  /** What stands in its place while the page is recorded: the control that stops it. */
+  standIn: HTMLElement | null = null;
   private readonly drawn = new Drawn();
   /** Where it was last put. */
   private at = '';
 
-  constructor(private readonly editor: Editor) {
+  /** @param host The editor's own element, which is not another tool's button. */
+  constructor(
+    private readonly host: HTMLElement,
+    press: () => void,
+  ) {
+    this.el = h('button', { class: 'launcher', type: 'button', onclick: press });
     window.setInterval(() => this.stepAside(), LOOK_AGAIN_MS);
   }
 
-  update(): void {
-    const { session, open, clips } = this.editor;
-    const { pending, sent, moving, bad, toPick, decide } = tally(session.state);
+  /** @param open Whether the editor is in sight, and the button is not. */
+  update(state: HubState, online: boolean, open: boolean): void {
+    const { pending, sent, moving, bad, toPick, decide } = tally(state);
     const waiting = pending + decide + toPick;
-    const busy = agentStatus(session.state, session.edits.online).state === 'busy' || sent + moving > 0;
-    const hidden = open || clips.recorder.on;
-    if (!this.drawn.changed('button', hidden, waiting, bad, busy)) return;
-    this.el.className = `launcher ${hidden ? '' : 'on'} ${bad ? 'bad' : ''}`;
+    const busy = agentStatus(state, online).state === 'busy' || sent + moving > 0;
+    const on = !open && !this.standIn;
+    if (!this.drawn.changed('button', on, waiting, bad, busy)) return;
+    this.el.className = `launcher ${on ? 'on' : ''} ${bad ? 'bad' : ''}`;
     this.stepAside();
     const says = bad ? `${bad} ${bad === 1 ? 'change' : 'changes'} could not be done` : busy ? 'The agent is working' : waiting ? `${waiting} waiting for you` : '';
     const label = `Show Last Word (${ALT}L)${says ? `. ${says}` : ''}`;
@@ -42,22 +49,21 @@ export class Launcher implements Part {
 
   /**
    * Puts the button where the agent's card is, so that calling the editor moves nothing across the window, and aside
-   * from another tool's button there. While the page is recorded, the control that stops it stands there instead.
+   * from another tool's button there.
    */
   stepAside(): void {
-    const { open, clips, agentCard, stage } = this.editor;
-    if (open) return;
-    const placed = clips.recorder.on ? clips.recorder.el : this.el;
-    const spot = agentCard.spot.at();
-    const fromRight = spot === 'right';
-    let at = spot === 'middle' ? Math.round((document.documentElement.clientWidth - (placed.offsetWidth || SIZE)) / 2) : MARGIN;
+    const placed = this.standIn ?? this.el;
+    if (!placed.offsetWidth) return;
+    const corner = cornerNow();
+    const fromRight = corner === 'right';
+    let at = corner === 'middle' ? Math.round((document.documentElement.clientWidth - placed.offsetWidth) / 2) : MARGIN;
     for (let tries = 0; tries < 3; tries++) {
       const x = fromRight ? window.innerWidth - at - SIZE / 2 : at + SIZE / 2;
-      const other = floatingAt(x, window.innerHeight - MARGIN - SIZE / 2, stage.host);
+      const other = floatingAt(x, window.innerHeight - MARGIN - SIZE / 2, this.host);
       if (!other) break;
       at = Math.round(fromRight ? window.innerWidth - other.left + 8 : other.right + 8);
     }
-    const place = `${placed.className} ${spot} ${at}`;
+    const place = `${placed.className} ${corner} ${at}`;
     if (place === this.at) return;
     this.at = place;
     placed.style.right = fromRight ? `${at}px` : 'auto';

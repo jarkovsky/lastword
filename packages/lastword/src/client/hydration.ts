@@ -21,14 +21,17 @@ export class Hydration {
 
   constructor(private readonly session: Session) {
     const loaded = (): void => {
+      // The editor may come long after the page.
+      const [page] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
+      const ago = performance.now() - (page?.loadEventStart || performance.now());
       window.setTimeout(() => {
         this.settled = true;
         session.pageChanged();
-      }, SETTLE_MS);
+      }, SETTLE_MS - ago);
       window.setTimeout(() => {
         this.patient = true;
         session.pageChanged();
-      }, PATIENT_MS);
+      }, PATIENT_MS - ago);
     };
     if (document.readyState === 'complete') loaded();
     else window.addEventListener('load', loaded, { once: true });

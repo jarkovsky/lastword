@@ -33,13 +33,13 @@ export class Controls {
   }
 
   update(): void {
-    const { outbox, session, stage } = this.editor;
+    const { host, outbox, session } = this.editor;
     const { agent } = session.state;
     const own = startsClaudeCode(agent) ? agent.own : undefined;
     if (!own) this.menuOpen = this.menuDrawn = false;
     if (this.drawn.changed('controls', outbox.live, own?.model, own?.effort, !!own, this.menuOpen)) {
       // Drawn again, the control that has the keyboard is another element: that one gets it back.
-      const focused = stage.root.activeElement;
+      const focused = host.root.activeElement;
       if (focused instanceof HTMLElement && this.el.contains(focused)) this.focusOn ??= focused.dataset.line ?? null;
       this.el.replaceChildren(...solid([own && this.picker(own.model, own.effort ?? ''), this.liveSwitch()]));
     }

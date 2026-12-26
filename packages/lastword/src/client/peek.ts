@@ -86,13 +86,13 @@ export class Peek implements Part {
    */
   hold(held: HTMLElement, by: string, undo: () => void = () => undefined): void {
     if (this.ending) return;
-    const { popover, stage } = this.editor;
+    const { host, popover, stage } = this.editor;
     // The card no longer follows its element, which may take more room or less: it stays where it is now.
     const at = popover.el.getBoundingClientRect();
     if (popover.pin.shown) popover.pin.free(at.left, at.top);
     popover.el.classList.add('peeking');
     held.classList.add('held');
-    stage.host.setAttribute(PEEK_ATTR, '');
+    host.el.setAttribute(PEEK_ATTR, '');
     stage.hold = this;
     const end = (redraw = true): void => {
       if (this.ending !== end) return;
@@ -101,7 +101,7 @@ export class Peek implements Part {
       undo();
       held.classList.remove('held');
       popover.el.classList.remove('peeking');
-      stage.host.removeAttribute(PEEK_ATTR);
+      host.el.removeAttribute(PEEK_ATTR);
       if (redraw) stage.render();
     };
     const stopListening = whenReleased(by, () => end(), held);

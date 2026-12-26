@@ -1,4 +1,5 @@
 import { h } from './build.js';
+import { cornerNow } from './corner.js';
 import type { Editor } from './editor.js';
 
 const SHOWN_MS = 4200;
@@ -14,7 +15,7 @@ export class Toast {
     const { agentCard, launcher, open } = this.editor;
     this.el.textContent = message;
     // Over the agent's card, or the round button, when that is where they are.
-    const under = agentCard.spot.at() === 'middle' ? (open ? agentCard.el : launcher.el).getBoundingClientRect() : null;
+    const under = cornerNow() === 'middle' ? (open ? agentCard.el : launcher.el).getBoundingClientRect() : null;
     this.el.style.bottom = under?.height ? `${Math.round(window.innerHeight - under.top + 8)}px` : '';
     this.el.classList.add('on');
     window.clearTimeout(this.timer);

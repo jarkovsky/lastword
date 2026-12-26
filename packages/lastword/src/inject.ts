@@ -14,7 +14,7 @@ const inert = (json: string): string => json.replace(/</g, '\\u003c');
 /** The script that loads the editor into a page. */
 export function loaderSnippet(info: Pick<HubInfo, 'port' | 'token'>): string {
   const config: ClientConfig = { hub: hubUrl(info), token: info.token };
-  return script(inert(JSON.stringify(config)), inert(JSON.stringify(`${config.hub}/client/editor.js`)));
+  return script(inert(JSON.stringify(config)), inert(JSON.stringify(`${config.hub}/client/start.js`)));
 }
 
 /**
@@ -30,7 +30,7 @@ export function loaderExpression(hubFile: string): string {
     `const h=${JSON.stringify(hub)}+Number(i.port);` +
     `const j=(v)=>JSON.stringify(v).replace(/</g,"\\\\u003c");` +
     `return ${JSON.stringify(head)}+j({hub:h,token:String(i.token)})+` +
-    `${JSON.stringify(middle)}+j(h+"/client/editor.js")+${JSON.stringify(tail)}` +
+    `${JSON.stringify(middle)}+j(h+"/client/start.js")+${JSON.stringify(tail)}` +
     `}catch{return ""}})()`
   );
 }

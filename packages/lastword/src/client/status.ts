@@ -8,6 +8,9 @@ export const inHand = (edit: Edit): boolean => edit.status === 'working' || edit
 /** Whether an edit did not work out. Retyping its text starts it over. */
 export const gaveUp = (edit: Edit): boolean => edit.status === 'failed' || edit.status === 'mismatch';
 
+/** Whether the page has a part in an edit while the editor is hidden: showing it, telling whether it landed, or picturing its versions. */
+export const needsPage = (edit: Edit): boolean => inRound(edit) || (!gaveUp(edit) && (edit.status !== 'landed' || edit.confirmedBy === 'source'));
+
 /** A note whose versions are being made or compared on its card. */
 export const comparing = (edit: Edit): boolean => inRound(edit) && edit.status !== 'pending';
 

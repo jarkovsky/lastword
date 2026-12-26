@@ -1,9 +1,8 @@
 import { PIN_ATTR, PIN_TAG } from './dom.js';
+import { SHEETS } from './host.js';
 
 /** Whether the browser can attach one element to another (CSS anchor positioning). */
 const NATIVE = typeof CSS !== 'undefined' && CSS.supports('anchor-name: --a') && CSS.supports('left: anchor(left)');
-/** Whether a style sheet can be built in a script and shared by several roots. */
-const SHEETS = 'adoptedStyleSheets' in Document.prototype && 'replaceSync' in CSSStyleSheet.prototype;
 
 /**
  * How long after a scroll a pin's own place cannot be trusted. Right after a
@@ -122,12 +121,13 @@ export class Pins {
   /** Where each of them was when a pin was last placed on it, and whether one has moved since the last `sweep`. */
   private readonly boxes = new WeakMap<Element, DOMRect>();
   private moved = false;
+  /** Whether a pin was on an element of the page at the last `sweep`, and whether one is now. */
+  held = false;
+  private holds = false;
   /** Elements the browser would not attach a pin to. */
   private loose = new WeakSet<Element>();
   /** The page's own sheet of rules that give each named element its anchor name. */
   private rules: CSSStyleSheet | null = null;
-  /** The editor's styles, shared by every shadow root. */
-  private readonly sheet: CSSStyleSheet | null = null;
   /**
    * When something last scrolled. Not 0 to start with: a page that loads fast is younger than the time a scroll takes to
    * settle.
@@ -135,32 +135,16 @@ export class Pins {
   private scrolledAt = -Infinity;
 
   /**
-   * `mayName` says whether an element of the page may be given a name yet, and `made` hears of the shadow root of each new
+   * `mayName` says whether an element of the page may be given a name yet, and `made` is given the shadow root of each new
    * pin.
    */
   constructor(
     private readonly host: HTMLElement,
-    private readonly css: string,
     private readonly mayName: (element: Element) => boolean,
     private readonly made: (root: ShadowRoot) => void,
   ) {
-    if (SHEETS) {
-      this.sheet = new CSSStyleSheet();
-      this.sheet.replaceSync(css);
-    }
     // Heard for every scrolling element, not only the page.
     window.addEventListener('scroll', () => (this.scrolledAt = performance.now()), { capture: true, passive: true });
-  }
-
-  /** Gives a shadow root the editor's styles. */
-  style(root: ShadowRoot): void {
-    if (this.sheet) {
-      root.adoptedStyleSheets = [this.sheet];
-      return;
-    }
-    const style = document.createElement('style');
-    style.textContent = this.css;
-    root.prepend(style);
   }
 
   /** Whether nothing has scrolled for a moment, so that what is measured now is what is on screen. */
@@ -173,7 +157,6 @@ export class Pins {
     const el = document.createElement(PIN_TAG);
     el.style.cssText = `z-index:${layer};display:none;${clipped ? `position-visibility:${VISIBLE};` : ''}`;
     const root = el.attachShadow({ mode: 'open' });
-    this.style(root);
     this.made(root);
     this.host.append(el);
     return new Pin(el, root);
@@ -191,6 +174,7 @@ export class Pins {
   /** Shows a pin at a point of the window, attached to `anchor` when the browser can do that. */
   place(pin: Pin, anchor: Element | null, x: number, y: number): void {
     pin.show(true);
+    this.holds ||= !!anchor;
     const name = anchor && !this.loose.has(anchor) ? this.nameOf(anchor) : null;
     if (anchor && name) {
       const box = anchor.getBoundingClientRect();
@@ -218,8 +202,9 @@ export class Pins {
       this.spare.push(number);
     }
     this.used.clear();
-    const { moved } = this;
-    this.moved = false;
+    const { holds, moved } = this;
+    this.held = holds;
+    this.holds = this.moved = false;
     return moved;
   }
 
