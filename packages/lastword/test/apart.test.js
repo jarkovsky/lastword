@@ -148,6 +148,9 @@ test('lines never run together where another note filled the blank line beside w
   // At the end of a file that ends in no line end.
   const last = edit('a', '.b {}', '.b {}\n.c {}');
   assert.equal(left(history('.a {}\n.b {}', [last, edit('b', '.c {}', '.c {}\n')]), 'a'), '.a {}\n.b {}\n');
+  // The note took the last line, and the other took the line end that was the last one then. The line would come back behind ".b {}".
+  const gone = edit('a', '.b {}\n.c {}\n', '.b {}\n');
+  assert.equal(left(history('.a {}\n.b {}\n.c {}\n', [gone, edit('b', '.b {}\n', '.b {}')]), 'a'), 'built-on');
 });
 
 test('a line put just where the note took one away gives no answer, however it was quoted', () => {
