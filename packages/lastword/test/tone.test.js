@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { baseCss } from '../dist/client/base-styles.js';
 import { shadeOf } from '../dist/client/tone.js';
 
 /** A shade with its luminance rounded, so that a test says what it means and not the last digits. */
@@ -38,4 +39,20 @@ test('a colour a browser keeps in another space is read in that space', () => {
 
 test('a colour it cannot read is said to be nothing', () => {
   for (const value of ['', 'transparent', 'currentcolor', 'hsl(0 0% 50%)', 'rgb(a b c)', 'not a colour']) assert.equal(shadeOf(value), null, value);
+});
+
+test('every text on the glass keeps a contrast of 4.5:1, over a black page and over a white one', () => {
+  const [, light, dark] = baseCss.split(/^:host\(.*\{$/m);
+  for (const [tone, css] of [['light', light], ['dark', dark]]) {
+    const valueOf = (name) => new RegExp(`--${name}: ([^;]+);`).exec(css)[1];
+    const [red, green, blue, alpha] = valueOf('glass').match(/[\d.]+/g).map(Number);
+    for (const page of [0, 255]) {
+      const glass = [red, green, blue].map((channel) => channel * alpha + page * (1 - alpha));
+      for (const name of ['text', 'soft', 'muted', 'done', 'bad']) {
+        const text = valueOf(name).match(/[\da-f]{2}/g).map((hex) => parseInt(hex, 16));
+        const [lighter, darker] = [glass, text].map((colour) => shadeOf(`rgb(${colour.join(', ')})`).luminance + 0.05).sort((a, b) => b - a);
+        assert.ok(lighter / darker >= 4.5, `--${name} in the ${tone} tone over ${page ? 'white' : 'black'}: ${(lighter / darker).toFixed(2)}`);
+      }
+    }
+  }
 });

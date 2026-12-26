@@ -37,7 +37,7 @@ export const baseCss = `
   --ink-hover: #36363c;
   --halo: rgba(255, 255, 255, .85);
   --done: #166534;
-  --bad: #b91c1c;
+  --bad: #a51a1a;
   /* The status light of an agent that is there: the one colour that is not about a change. */
   --live: #16a34a;
 }

@@ -25,6 +25,7 @@ In `packages/lastword/src`:
 |---|---|
 | `vite.ts`, `next.ts`, `loader.cts`, `inject.ts` | The plugins: they stamp JSX with its place in the code and put the editor in the page |
 | `follow.ts`, `webpack.ts` | How a dev server hears from the hub of each file that was written |
+| `sheets.ts` | How Vite puts style sheets in the page and takes them out, made to fit changes of components |
 | `core/` | Stamping, and finding and changing the place where a text is written |
 | `hub/` | The local server that a dev server starts. It keeps the changes, writes files and runs Claude Code |
 | `client/` | The editor in the page. A page loads `start.ts`, which brings in the rest |
