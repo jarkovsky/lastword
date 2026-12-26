@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { ProjectIndex } from '../core/project.js';
 import { type Edit, type Made, type MadeLog, type SelfWrite, inRound, lastAsked } from '../shared/protocol.js';
 import { type BackReason, type Refusal, savedRefusal } from '../shared/why.js';
+import type { DevServers } from './devservers.js';
 import { type Edits, asWas, holdsVersion, listOf, pinned, withAgent } from './edits.js';
 import { replaceFile } from './files.js';
 import { type Wrote, incomplete, noSecrets } from './record.js';
@@ -61,10 +62,13 @@ export class Ledger {
     private readonly index: ProjectIndex,
     /** Whether the hub may write into source files by itself. */
     readonly direct: boolean,
+    private readonly devServers: DevServers,
   ) {
     this.dir = join(edits.root, '.lastword', 'wrote');
     edits.on('drop', (edit) => this.forget(edit.id));
     const undone = recover(edits.root);
+    // A dev server that ran on meanwhile hears of them when it listens again.
+    devServers.wrote(undone.map((file) => ({ file })));
     if (undone.length) edits.log('done', `A write into the code was cut short when the dev server stopped: ${listOf(undone)} went back as ${asWas(undone)}.`);
     this.load();
     for (const edit of edits.cutOff) this.markPartial(edit.id);
@@ -198,6 +202,9 @@ export class Ledger {
   write(plan: Plan | Refused, edit: Edit, did: string): Restored {
     const done = writePlan(this.edits.root, plan);
     if (!done.ok || 'why' in plan) return done;
+    // The dev server first: the person waits for the page, and nothing else here is seen.
+    const written = plan.changes.filter(({ from, to }) => from !== to);
+    edit.code = this.devServers.wrote(written.map(({ file, from, to }) => ({ file, ...(from === null ? { event: 'add' as const } : to === null ? { event: 'unlink' as const } : {}) })));
     this.index.refresh(true);
     this.edits.carry(plan.changes);
     const note = lastAsked(edit).slice(0, MAX_SELF_NOTE);

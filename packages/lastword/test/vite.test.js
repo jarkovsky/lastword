@@ -30,6 +30,10 @@ test('only the components of the app are stamped', () => {
   const plugin = lastWord();
   plugin.configResolved({ root: '/app' });
   const code = 'export const A = () => <p>Hi</p>;';
-  assert.match(plugin.transform(code, '/app/src/A.tsx?t=1').code, /<p data-lw="src\/A\.tsx:1:24">/);
-  for (const id of ['/app/src/a.ts', '/app/node_modules/ui/A.jsx', '/elsewhere/A.tsx']) assert.equal(plugin.transform(code, id), null, id);
+  const transform = (id, name = 'client') => plugin.transform.call({ environment: { name } }, code, id);
+  assert.match(transform('/app/src/A.tsx?t=1').code, /<p data-lw="src\/A\.tsx:1:24">/);
+  for (const id of ['/app/src/a.ts', '/app/node_modules/ui/A.jsx', '/elsewhere/A.tsx']) assert.equal(transform(id), null, id);
+  // Only a page has to say which code of a file it ran.
+  assert.match(transform('/app/src/A.tsx').code, /__lastWordRan/);
+  assert.doesNotMatch(transform('/app/src/A.tsx', 'ssr').code, /__lastWordRan/);
 });

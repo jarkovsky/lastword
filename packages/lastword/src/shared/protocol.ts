@@ -300,6 +300,8 @@ export interface Edit {
   versions?: Versions;
   /** For a note: what the person recorded of the page with the request that stands now. Only the hub sets it. */
   clip?: Clip;
+  /** The number of the last write to the code that the hub knows was made for this edit (`CodeState`). Only the hub sets it. */
+  code?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -369,10 +371,62 @@ export interface AgentActivity {
   text: string;
 }
 
+/** One file the hub knows was written, from the project folder, with `/` between its parts. */
+export interface WroteFile {
+  file: string;
+  /** It was not there before, or it is there no longer. Left out, it was changed. */
+  event?: 'add' | 'unlink';
+}
+
+/** What the hub tells a dev server: files that were written just now. The writes are numbered from 1. */
+export interface WroteEvent {
+  number: number;
+  files: WroteFile[];
+  /** Told once more because a page did not get it: to be handed on whatever was handed on before. */
+  again?: true;
+  /** Someone else wrote, the hub does not know what: the dev server looks at the files it has read. */
+  look?: true;
+}
+
+/**
+ * How far the code that the hub knows was written has reached the dev server. A page has a write once it has taken
+ * what the dev server made of it, or was loaded after the dev server took it.
+ */
+export interface CodeState {
+  /** Names the hub that counts: one that was started again counts from 1 again. */
+  run: string;
+  /** The number of the last write. */
+  written: number;
+  /** The last write a dev server said it took, and when. From then on, a page that asks gets it. */
+  taken: number;
+  takenAt: number;
+  /** How long ago that was when this was sent, in ms: a page's clock may not be the hub's. */
+  ago: number;
+  /** The dev server that listens: "vite", "webpack" or "turbopack". Left out, none does, and the system's watcher is all there is. */
+  by?: string;
+}
+
+/**
+ * What a page knows of the code it runs, from the dev server that serves it, on `window.__lastWordCode`. The event
+ * named `CODE_EVENT` is sent on `window` when it changes.
+ */
+export interface PageCode {
+  /** The hub whose writes are counted (`CodeState.run`). */
+  run: string;
+  /** The last write the page has: it was loaded after the dev server took it, or it has taken the update for it. */
+  has: number;
+  /** The code does not compile now: what the dev server said of it. */
+  broken?: string;
+}
+
+export const CODE_EVENT = 'lastword:code';
+
 export interface HubState {
   edits: Edit[];
   variations: VariationRequest[];
   agent: AgentPresence;
+  /** Left out by an older hub, which tells no dev server of a write. */
+  code?: CodeState;
   /** Whether the hub writes a plain change of words itself. Left out by an older hub, which does. */
   writes?: boolean;
   /** The latest lines of what the agent did, oldest first. */

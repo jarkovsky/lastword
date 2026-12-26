@@ -2,6 +2,7 @@ import type { ProjectIndex } from '../core/project.js';
 import { type AgentWork, type Edit, type EditResult, type MadeLog, type Reported, type VariationRequest, aboutPage, inRound, newRound } from '../shared/protocol.js';
 import type { TextReason } from '../shared/why.js';
 import { OWN_AGENT } from './agents.js';
+import type { DevServers } from './devservers.js';
 import { type Edits, holdsVersion, inCode, pinned, withAgent } from './edits.js';
 import type { Ledger } from './ledger.js';
 import type { Notes } from './notes.js';
@@ -33,6 +34,7 @@ export class Work {
     private readonly texts: Texts,
     private readonly notes: Notes,
     private readonly rounds: Rounds,
+    private readonly devServers: DevServers,
   ) {
     edits.on('drop', ({ id }) => this.taken.delete(id));
   }
@@ -287,6 +289,14 @@ export class Work {
     return [...this.taken].filter(([, holder]) => holder === agent).map(([id]) => id);
   }
 
+  /** An agent wrote into the code while it had these edits. `number` is that of the write: which of them it was for is not known. */
+  wrote(agent: string, number: number): void {
+    for (const id of this.heldBy(agent)) {
+      const edit = this.edits.get(id);
+      if (edit) edit.code = number;
+    }
+  }
+
   /** Looks in the code for the texts an agent has in hand, while it is still at work. */
   confirm(agent: string): void {
     const texts = this.heldBy(agent).map((id) => this.edits.get(id)).filter((edit) => edit?.kind === 'text' && edit.status === 'working') as Edit[];
@@ -302,10 +312,13 @@ export class Work {
    * watched it work, as it does its own agent: what it replaced is then on record.
    */
   report(results: EditResult[], seen = false): Reported[] {
+    // What an agent session of the person's own wrote, no one has told the dev server of.
+    const write = seen ? undefined : this.devServers.look();
     if (results.some((result) => this.edits.get(result.id)?.kind === 'text')) this.index.refresh(true);
     const reported = results.map((result): Reported => {
       const edit = this.edits.get(result.id);
       if (!edit) return { id: result.id, status: 'unknown' };
+      if (write) edit.code = write;
       const version = this.reportOne(edit, result, seen);
       return { id: edit.id, status: edit.status, ...(version ? { version } : {}) };
     });

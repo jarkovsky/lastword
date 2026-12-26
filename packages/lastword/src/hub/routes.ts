@@ -55,7 +55,7 @@ const said = (value: unknown, most = Infinity): string => (typeof value === 'str
 
 /** All that the hub answers, by method and path. */
 export function routesOf(parts: Parts, runner: Runner | null, options: HubOptions): Record<string, Route | Route['answer']> {
-  const { root, agents, index, edits, texts, notes, trial, rounds, work, state } = parts;
+  const { root, agents, index, edits, devServers, texts, notes, trial, rounds, work, state } = parts;
   const tickets = new Keys<true>(TICKET_MS, TICKETS_KEPT);
   const films = new Keys<{ dir: string; name: string }>(FILM_ADDRESS_MS);
   const scripts = new Scripts();
@@ -146,6 +146,22 @@ export function routesOf(parts: Parts, runner: Runner | null, options: HubOption
       runner?.set({ ...(typeof model === 'string' ? { model } : {}), ...(typeof effort === 'string' ? { effort } : {}) });
       return { ok: true, agent: agents.presence() };
     },
+
+    // ---- The dev server ----
+    // It hears of each file the hub knows was written, and says when it has taken the write.
+    'GET /dev/events': ({ request, response, url }) => {
+      const since = url.searchParams.get('since');
+      const tell = openEvents(request, response, 20_000, () => undefined, () => stop());
+      tell(JSON.stringify({ hello: devServers.state() }));
+      const stop = devServers.listen((event) => tell(JSON.stringify(event)), said(url.searchParams.get('by'), 20) || 'dev server', said(url.searchParams.get('run'), 20), since === null ? undefined : Number(since));
+      return HELD;
+    },
+    'POST /dev/took': ({ body }) => ok(devServers.took(Number(body.number), Number(body.at) || undefined)),
+    // A page that did not get a write asks for it to be told again.
+    'POST /api/again': ({ body }) => ({ number: devServers.again(Number(body.since) || 0) }),
+
+    // The person came to a page whose dev server looks at its files only when it is told to.
+    'POST /api/look': () => ({ number: devServers.look() }),
 
     // ---- The agent's bridge ----
     'GET /agent/events': (asked) => held(tellAgent(parts, asked)),

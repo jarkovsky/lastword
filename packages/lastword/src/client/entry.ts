@@ -251,10 +251,17 @@ export class Entry {
     const state = this.was?.state;
     if (this.edit.status !== 'landed') return false;
     const say = (line: string): void => void this.remarks.push(h('span', null, line));
+    const { code } = this.editor.session;
+    if (code.broken) {
+      say('The code does not compile now, so the page still shows what it had.');
+      return false;
+    }
+    // A page that is known to run the code of the note needs no loading again: what it shows is what the code gives.
+    const has = code.has(this.edit.code);
     if (this.isBack) {
       if (state !== 'changed') return false;
-      say('This still looks different from before the note. The page may not have the old code yet.');
-      return true;
+      say(has ? 'The code of this note is put back, and the page has it. What still looks different comes from something else.' : 'This still looks different from before the note. The page may not have the old code yet.');
+      return !has;
     }
     if (state !== 'same' && state !== 'moved') return false;
     // A change of how the element moves does not show at rest, so loading the page again would show nothing new.
@@ -262,8 +269,8 @@ export class Entry {
       say('This looks the same at rest. What changed may be in how it moves.');
       return false;
     }
-    say('This looks the same as when the note was sent. The page may not have the new code yet.');
-    return true;
+    say(has ? 'The page has the new code, and this looks the same as when the note was sent.' : 'This looks the same as when the note was sent. The page may not have the new code yet.');
+    return !has;
   }
 
   private discard(): HTMLButtonElement {

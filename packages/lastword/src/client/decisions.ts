@@ -190,8 +190,8 @@ export class Decisions implements Part {
     );
   }
 
-  /** Whether a field of the page holds something the person typed, which going to another page would lose. */
-  private get typing(): boolean {
+  /** Whether a field of the page holds something the person typed, which another page, or this one loaded again, would lose. */
+  get typing(): boolean {
     return [...this.typedInto].some((field) => field.isConnected && !!((field as HTMLInputElement).value ?? field.textContent)?.trim());
   }
 

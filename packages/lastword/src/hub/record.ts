@@ -27,6 +27,8 @@ export interface Call {
   input: Record<string, unknown>;
   /** True when the tool said it was done, false when it failed, left out when the run ended before it said. */
   done?: boolean;
+  /** The call made a file that was not there. */
+  made?: boolean;
 }
 
 /** How many files one run may change and still be kept. */
@@ -113,7 +115,7 @@ function explains(before: string | null, after: string | null, calls: Call[]): b
 }
 
 /** What a file may hold after one call, as Claude Code's Edit and Write make each change. */
-function replayed({ tool, input }: Call, text: string | null, lf: boolean): (string | null)[] {
+export function replayed({ tool, input }: Call, text: string | null, lf: boolean): (string | null)[] {
   const plain = (value: unknown): string | null => (typeof value !== 'string' ? null : lf ? value.replaceAll('\r\n', '\n') : value);
   if (tool === 'Write') {
     const content = plain(input.content);
