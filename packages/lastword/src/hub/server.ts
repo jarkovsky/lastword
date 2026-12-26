@@ -43,6 +43,7 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
   const token = options.token ?? randomBytes(24).toString('hex');
 
   const parts = openProject(root, !!options.direct);
+  void parts.index.warm();
   const runner = options.agent ? new Runner(parts, options.agent) : null;
   const find = finder(routesOf(parts, runner, options));
 

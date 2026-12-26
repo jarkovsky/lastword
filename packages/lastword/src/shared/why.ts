@@ -11,6 +11,8 @@ const TEXT = {
   mixed: 'the code puts this text together from words and data',
   'not-found': 'these words were not found as they are in the code',
   'in-package': 'these words are also written in a package the app uses',
+  'in-json': 'these words are also written in a JSON file, where the page may get them',
+  unread: 'one of the files this text comes through could not be read',
   'in-test': 'these words are written only in a test or a story',
   'not-this-element': 'the one place that holds these words is not where this element gets its text',
   'code-changed': 'the code has changed since the page was loaded',

@@ -7,7 +7,7 @@ const file = 'src/Hero.tsx';
 test('stamps host elements with file, line and column', () => {
   const code = ['export function Hero() {', '  return (', '    <section>', '      <h1 className="big">Hello</h1>', '    </section>', '  );', '}'].join('\n');
   const result = stampSource(code, { file });
-  assert.equal(result.count, 2);
+  assert.equal(result.code.match(/ data-lw=/g).length, 2);
   assert.match(result.code, /<section data-lw="src\/Hero\.tsx:3:5">/);
   assert.match(result.code, /<h1 data-lw="src\/Hero\.tsx:4:7" className="big">Hello<\/h1>/);
 });
@@ -15,7 +15,7 @@ test('stamps host elements with file, line and column', () => {
 test('stamps components and member expressions at their call site, and leaves fragments alone', () => {
   const code = 'const a = <><Card title="x" /><ui.Button>Go</ui.Button><Fragment><p>Text</p></Fragment></>;';
   const result = stampSource(code, { file });
-  assert.equal(result.count, 3);
+  assert.equal(result.code.match(/ data-lw=/g).length, 3);
   assert.match(result.code, /<Card data-lw="src\/Hero\.tsx:1:13" title="x" \/>/);
   assert.match(result.code, /<ui\.Button data-lw="[^"]+">Go<\/ui\.Button>/);
   assert.match(result.code, /<Fragment><p data-lw="[^"]+">Text<\/p><\/Fragment>/);
@@ -47,6 +47,13 @@ test('leaves a component alone that is told to render a fragment: it would hand 
   assert.match(result.code, /<Row data-lw="src\/Answer\.tsx:12:\d+" \/> \?\? <Cell data-lw="src\/Answer\.tsx:12:\d+" \/>/);
 });
 
+test('knows the fragment under the name a file imports it by', () => {
+  const code = "import { Fragment as F, Suspense as Wait } from 'react';\nexport const a = <F><p>one</p></F>;\nexport const b = <Menu as={F}><Row /></Menu>;";
+  const { code: stamped } = stampSource(code, { file });
+  assert.match(stamped, /<F><p data-lw="[^"]+">one<\/p><\/F>/);
+  assert.match(stamped, /<Menu as=\{F\}><Row data-lw=/);
+});
+
 test('stamps a generic component after its type arguments', () => {
   const result = stampSource('const a = <Select<Option> value={v} />;', { file });
   assert.match(result.code, /<Select<Option> data-lw="[^"]+" value=\{v\} \/>/);
@@ -75,7 +82,7 @@ test('does not stamp twice', () => {
 test('handles TypeScript generics and type assertions', () => {
   const code = 'const id = <T,>(value: T) => value;\nconst n = id<number>(1) as number;\nexport const A = () => <span>{n}</span>;';
   const result = stampSource(code, { file });
-  assert.equal(result.count, 1);
+  assert.equal(result.code.match(/ data-lw=/g).length, 1);
   assert.match(result.code, /<span data-lw="src\/Hero\.tsx:3:24">/);
 });
 

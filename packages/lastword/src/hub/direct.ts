@@ -48,23 +48,22 @@ export function placeFor(
   // A file changed since the page named the place may hold other code there.
   const prop = found.confidence === 'exact' && found.attribute !== undefined;
   const fromStamps = found.confidence === 'traced' || prop;
-  if (fromStamps) {
-    const stamps = [edit.target.parent, ...edit.target.callers].map((stamp) => (stamp ? parseStamp(stamp) : null));
-    if (stamps.some((stamp) => stamp && Math.floor(index.modifiedAt(stamp.file) ?? 0) > stampsFrom)) {
-      return { why: 'code-changed' };
-    }
-  }
+  const named = [edit.target.parent, ...edit.target.callers].flatMap((stamp) => parseStamp(stamp ?? '')?.file ?? []);
+  if (fromStamps && named.some((file) => Math.floor(index.modifiedAt(file) ?? 0) > stampsFrom)) return { why: 'code-changed' };
   // A component that shows a prop may be a shared package's, which can show words of its own.
-  if (prop && around?.().some((other) => other.count(edit.before) > 0)) return { why: 'in-package' };
+  const inPackage = (): boolean => !!around?.().some((other) => other.count(edit.before) > 0 || other.inJson(edit.before));
+  if (prop && inPackage()) return { why: 'in-package' };
   // Found through the element that shows it: what else holds the same words does not matter.
   if (found.confidence === 'exact' || found.confidence === 'traced') return { source: found.source, guessed: false, fromStamps };
 
-  // Found by its words alone: the one place in the project that holds them.
+  // Found by its words alone: the one place in the project that holds them, as far as its files could be read.
+  if (!named.every((file) => index.knows(file))) return { why: 'unread' };
   if (NOT_THE_SOURCE.test(found.source.file)) return { why: 'in-test' };
   // An element whose text is all written out, none of it matching, did not get this text from a variable.
   if (parent && !parent.children.some((child) => child.kind === 'expression')) return { why: 'not-this-element' };
+  if (index.inJson(edit.before)) return { why: 'in-json' };
   // A shared component's own words reach the page as well, and they are written in its package, not here.
-  if (around?.().some((other) => other.count(edit.before) > 0)) return { why: 'in-package' };
+  if (inPackage()) return { why: 'in-package' };
   return { source: found.source, guessed: true };
 }
 

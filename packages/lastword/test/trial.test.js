@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { startHub } from '../dist/hub/server.js';
 import { TRIAL_GONE_MS } from '../dist/hub/trial.js';
 import { CLIP_FRAMES } from '../dist/shared/protocol.js';
-import { describeEdit, workMessage } from '../dist/mcp/describe.js';
+import { describeEdit } from '../dist/agent/describe.js';
+import { stepsFor } from '../dist/agent/steps.js';
 import { agentWhy, tryWhy } from '../dist/shared/why.js';
 import { FILM, clipOf, folder, openStream, talkTo, writeFiles } from './support.js';
 
@@ -565,12 +566,12 @@ test('a note that asks for versions with a clip: each turn that builds has the c
 
 test('a turn of a note with a clip that puts a version back is handed neither the request nor the clip, and is not told what a clip is', async () => {
   const bridge = (method, path, body) => call(method, `${path}${path.includes('?') ? '&' : '?'}agent=bridge`, body);
-  /** What an agent of the person's own reads for its next work: the bridge's own message. */
+  /** What an agent of the person's own reads for its next work: as the bridge describes it. */
   const work = async () => {
     await until(async () => (await bridge('POST', '/agent/waiting', { waiting: true })).work, 'work for the agent');
     const got = await bridge('GET', '/agent/work');
     const edits = got.edits.map((edit) => describeEdit(edit, root, root, got.made?.[edit.id]));
-    return { edit: edits[0], told: workMessage({ edits, variations: [] }, 0).split('\n{')[0] };
+    return { edit: edits[0], told: stepsFor(got.edits, { bridge: true }).join(' ') };
   };
   const report = (result) => bridge('POST', '/agent/results', { results: [result] });
   const first = work();

@@ -1,13 +1,6 @@
-import type { Readable, Writable } from 'node:stream';
-
 /**
- * The part of MCP the bridge speaks, over stdin and stdout: JSON-RPC, one message a line.
- * It answers `initialize`, `ping`, `tools/list` and `tools/call`, stops a call the client
- * cancels, and sends notifications. It is written out here because the published SDK brings
- * a web server and some fifty packages with it, for transports the bridge never uses, and
- * a dev tool should not put those into the project it is installed in.
- *
- * Nothing here may print to stdout but the messages themselves.
+ * The part of MCP the bridge speaks, over stdin and stdout: JSON-RPC, one message a line. It is written out
+ * here because the published SDK would bring a web server and some fifty packages into the app.
  */
 
 /** The protocol versions it can speak, newest first. They do not differ in the few messages used here. */
@@ -48,16 +41,12 @@ export class StdioServer {
   private rest = '';
   private gone = false;
 
-  constructor(
-    private readonly options: StdioServerOptions,
-    private readonly input: Readable = process.stdin,
-    private readonly output: Writable = process.stdout,
-  ) {}
+  constructor(private readonly options: StdioServerOptions) {}
 
   /** Starts reading what the client sends. */
   start(): void {
-    this.input.setEncoding('utf8');
-    this.input.on('data', (chunk: string) => {
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk: string) => {
       this.rest += chunk;
       for (let end = this.rest.indexOf('\n'); end >= 0; end = this.rest.indexOf('\n')) {
         const line = this.rest.slice(0, end).trim();
@@ -65,10 +54,10 @@ export class StdioServer {
         if (line) this.receive(line);
       }
     });
-    this.input.on('end', () => this.leave());
-    this.input.on('close', () => this.leave());
+    process.stdin.on('end', () => this.leave());
+    process.stdin.on('close', () => this.leave());
     // A client that is gone no longer reads: writing to it fails, and must not end the process with an error.
-    this.output.on('error', () => this.leave());
+    process.stdout.on('error', () => this.leave());
   }
 
   /** Sends the client a message that needs no answer. */
@@ -78,7 +67,7 @@ export class StdioServer {
 
   private send(message: Record<string, unknown>): void {
     if (this.gone) return;
-    this.output.write(`${JSON.stringify(message)}\n`);
+    process.stdout.write(`${JSON.stringify(message)}\n`);
   }
 
   private leave(): void {

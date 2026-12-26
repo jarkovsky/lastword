@@ -9,10 +9,7 @@ const MAX_DEPTH = 4;
 const MAX_FOLDERS = 3000;
 const FOLDERS_TTL_MS = 30_000;
 
-/**
- * Folders that could be the root of a dev server: the starting folder, the
- * folders above it, and every folder below it that has a package.json.
- */
+/** Folders that could be the root of a dev server: this one, those above it, and every one below it that has a package.json. */
 function candidateRoots(start: string): string[] {
   const found = new Set<string>([start]);
   for (let dir = dirname(start), steps = 0; steps < 6 && dir !== dirname(dir); dir = dirname(dir), steps++) found.add(dir);
@@ -35,6 +32,21 @@ function candidateRoots(start: string): string[] {
   };
   visit(start, 0);
   return [...found];
+}
+
+/** What the hub files of these folders name: hubs that run, or ran once. */
+function namedHubs(folders: string[]): HubInfo[] {
+  return folders.flatMap((folder) => {
+    const info = readHubFile(folder);
+    return info?.port && info.token && info.root ? [info] : [];
+  });
+}
+
+/** The hubs of the dev servers running in and around a folder. */
+export async function runningHubs(root: string): Promise<HubInfo[]> {
+  const named = namedHubs(candidateRoots(root));
+  const answers = await Promise.all(named.map((info) => hubAnswers(info, info.root)));
+  return named.filter((_, i) => answers[i]);
 }
 
 /** One connection to the hub of a running dev server. */
@@ -111,16 +123,13 @@ export class HubLink {
     return work;
   }
 
-  /** Says whether the agent is waiting for work. A hub that hears "waiting" answers whether it has any, counting what this agent left unreported. */
+  /** Says whether the agent is waiting. The hub answers whether it has work, counting what this agent left unreported. */
   async setWaiting(waiting: boolean): Promise<void> {
     const answer = await this.call<{ work?: boolean }>('POST', '/agent/waiting', { waiting }).catch(() => undefined);
     if (waiting && answer?.work) this.hasWork = true;
   }
 
-  /**
-   * Reports what the agent did. For a version of a note, the dev server answers once the page has taken its
-   * picture, which it waits up to 20 seconds for.
-   */
+  /** The hub answers for a version of a note once the page has taken its picture, which it waits up to 20 seconds for. */
   report(results: EditResult[]): Promise<{ results: Reported[] }> {
     return this.call('POST', '/agent/results', { results }, 30);
   }
@@ -158,11 +167,7 @@ export class Hubs {
     return [...this.links.values()].filter((link) => link.alive);
   }
 
-  /**
-   * Looks for dev servers that started or stopped since the last call. A call that
-   * comes while a look is under way shares it: two looks at once would each open a
-   * link to a new hub, and the one replaced would keep its stream open.
-   */
+  /** Looks for dev servers that started or stopped. Two looks at once would each open a link to a new hub: they share one. */
   discover(): Promise<HubLink[]> {
     this.looking ??= this.look().finally(() => {
       this.looking = null;
@@ -177,9 +182,7 @@ export class Hubs {
       this.foldersAt = now;
     }
     const seen = new Set<string>();
-    for (const folder of this.folders) {
-      const info = readHubFile(folder);
-      if (!info?.port || !info.token || !info.root) continue;
+    for (const info of namedHubs(this.folders)) {
       const key = `${info.root}\n${info.port}\n${info.token}`;
       seen.add(key);
       if (this.links.get(key)?.alive) continue;

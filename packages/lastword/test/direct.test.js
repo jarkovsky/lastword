@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
-import { linkedPackages } from '../dist/core/project.js';
+import { linkedPackages } from '../dist/core/packages.js';
 import { hubArguments } from '../dist/hub/ensure.js';
 import { startHub } from '../dist/hub/server.js';
 import { BEFORE_AFTER, folder, linkPackage, stampOf, talkTo, writeFiles } from './support.js';
@@ -371,6 +371,39 @@ test('words that a shared package of a monorepo holds as well are not a certain 
     assert.equal(got('apps/site/src/Sync.tsx'), 'export const Sync = () => <p><button>Conceal</button><button>Close</button></p>;\n');
   } finally {
     await other.close();
+  }
+});
+
+test('words found only by a search are not a certain place when a file the page names was not read, or a JSON file holds them', async () => {
+  const title = 'export const Title = ({ words }) => <h1>{words}</h1>;\n';
+  const nav = "export const nav = [{ label: 'Pricing' }];\n";
+  // A generated file, too large to be read. The page gets its heading there.
+  const huge = `${title}export const more = { heading: 'Pricing' };\n${'// generated\n'.repeat(50_000)}`;
+  const root = writeFiles(folder('unread'), { 'src/title.tsx': huge, 'src/nav.ts': nav });
+  const own = await startHub(root, { direct: true });
+  const ask = talkTo(own);
+  const got = (file) => readFileSync(join(root, file), 'utf8');
+  const shown = { parent: stampOf(title, 'src/title.tsx', '<h1>'), tag: 'h1' };
+  /** Sends the heading retyped, and gives why it was not written, or null when it was. */
+  const retyped = async (before, after) => {
+    const change = edit(before, after, shown);
+    await ask('POST', '/api/edits', change);
+    await ask('POST', '/api/send', { ids: [change.id] });
+    const now = (await ask('GET', '/api/state')).edits.find((one) => one.id === change.id);
+    return now.status === 'landed' ? null : now.notWritten;
+  };
+  try {
+    assert.deepEqual(await retyped('Pricing', 'Plans'), { code: 'unread' });
+    // Read, the file holds the words nowhere: but the app's messages do, and the page may show those.
+    writeFiles(root, { 'src/title.tsx': title, 'public/locales/en.json': { nav: { title: ['Pricing'] } } });
+    assert.deepEqual(await retyped('Pricing', 'Plans'), { code: 'in-json' });
+    assert.equal(got('src/nav.ts'), nav);
+    // With neither, the one place left is certain.
+    writeFiles(root, { 'public/locales/en.json': { nav: { title: ['Pricing plans'] } } });
+    assert.equal(await retyped('Pricing', 'Plans'), null);
+    assert.equal(got('src/nav.ts'), nav.replace('Pricing', 'Plans'));
+  } finally {
+    await own.close();
   }
 });
 
@@ -775,7 +808,7 @@ test('other wordings are kept until they are picked from or turned down, across 
 
 test('a project can keep the hub from writing, and pick the agent’s model and effort', () => {
   const saved = { ...process.env };
-  for (const name of ['LASTWORD_AGENT', 'LASTWORD_MODEL', 'LASTWORD_EFFORT', 'LASTWORD_DIRECT']) delete process.env[name];
+  for (const name of Object.keys(saved)) if (name.startsWith('LASTWORD_')) delete process.env[name];
   try {
     assert.deepEqual(hubArguments(), []);
     assert.deepEqual(hubArguments({ direct: false }), ['--direct', 'off']);
@@ -783,6 +816,12 @@ test('a project can keep the hub from writing, and pick the agent’s model and 
     process.env.LASTWORD_DIRECT = 'off';
     process.env.LASTWORD_EFFORT = 'low';
     assert.deepEqual(hubArguments(), ['--effort', 'low', '--direct', 'off']);
+    // The environment is for one run, so it wins over what the config says.
+    Object.assign(process.env, { LASTWORD_MODEL: 'haiku', LASTWORD_CLAUDE: '/one/claude', LASTWORD_EDITOR: 'zed' });
+    assert.deepEqual(
+      hubArguments({ agent: { model: 'fable', effort: 'high', command: '/other/claude' }, direct: true, editor: 'code' }),
+      ['--model', 'haiku', '--effort', 'low', '--direct', 'off', '--claude', '/one/claude', '--editor', 'zed'],
+    );
   } finally {
     process.env = saved;
   }

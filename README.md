@@ -62,6 +62,7 @@ Both take options, as the argument of `lastWord(...)` and the second argument of
 | `direct: false` | Last Word writes nothing into your source files itself. Every change, a plain change of words too, goes to the agent, and so does putting back a note you reject. |
 | `agent: { command: '/path/to/claude' }` | The command that starts Claude Code, if it is not `claude` on your `PATH`. |
 | `editor: 'cursor'` | The command that opens a file in your code editor. Left out, a running editor is found by itself. |
+| `root: 'apps/web'` | Next.js only: the folder of the app, when `next dev` is started in another one. |
 
 The same can be set for one run with `LASTWORD_AGENT=off`, `LASTWORD_DIRECT=off`, `LASTWORD_MODEL`, `LASTWORD_EFFORT`, `LASTWORD_CLAUDE` and `LASTWORD_EDITOR`.
 
@@ -234,7 +235,7 @@ A retyped text is written into its file by the dev server, with no agent, when a
     - words that your code does more with than show them: compares them, builds a link from them, hands them to a function, makes a type of them;
     - a component of which the page may be showing another copy than the one Last Word found: one that takes `children`, renders itself, or is handed to something that reads its props.
 
-    These are examples. Every stop, and the reason for it, is in `packages/lastword/src/core/trace.ts`.
+    These are examples. Every stop, and the reason for it, is in `trace.ts`, `uses.ts` and `rendering.ts` in `packages/lastword/src/core`.
   - It is the only place in your project that holds those words and the element takes its text from a variable. In a monorepo, no shared package that your app uses may hold those words either: the page may get them from there. A match that is only in a test or a story does not count, nor does a string that stands where the program uses it, such as in a comparison or as an argument of a call.
 - The file still says what the page showed when you made the change. For a text found by following your code, or in a prop, none of the files the page named has changed since, and the new words leave every element in the file where it was: the change keeps the places the page named, to put the old words back with.
 - The new words can be written there without touching anything else. The changed file is read back before it is saved: it must still parse, have the same structure as before, and carry your words, character for character, where the old ones were.
@@ -324,8 +325,9 @@ pnpm test:browser   # compile, then drive both demos in a real browser
 | `packages/lastword/src/core` | Marks JSX with source locations; finds where a rendered text is written. |
 | `packages/lastword/src/hub` | The local server a dev server starts. It keeps the changes and their status, runs Claude Code for them, and opens places in the code editor. |
 | `packages/lastword/src/client` | The editor that runs in the page. |
-| `packages/lastword/src/mcp` | The bridge an agent session of your own starts, and the guidance every agent reads. |
-| `packages/lastword/src/setup`, `src/cli.ts` | The `lastword` command. |
+| `packages/lastword/src/agent` | What every agent is handed and told. |
+| `packages/lastword/src/mcp` | The bridge an agent session of your own starts. |
+| `packages/lastword/src/cli.ts`, `src/commands` | The `lastword` command. |
 | `examples` | A Vite app and a Next.js app to try it on. |
 | `docs` | The product spec and the research on earlier tools. |
 

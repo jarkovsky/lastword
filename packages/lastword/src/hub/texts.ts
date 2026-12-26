@@ -1,5 +1,7 @@
+import { normalizeText } from '../core/ast.js';
 import { foldTypography } from '../core/markdown.js';
-import { ProjectIndex, linkedPackages, normalizeText } from '../core/project.js';
+import { linkedPackages } from '../core/packages.js';
+import { ProjectIndex } from '../core/project.js';
 import type { Edit } from '../shared/protocol.js';
 import type { TextReason } from '../shared/why.js';
 import type { FileChange } from './carry.js';

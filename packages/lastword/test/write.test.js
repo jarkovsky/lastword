@@ -72,10 +72,15 @@ test('what JSX would read as code is written so that it is text', () => {
   assert.equal(analyzeSource(next, 'a.tsx').literals[0].value, 'Use {curly} and <b> & more &amp; so on');
 });
 
-test('entities in the old text do not get in the way, and a non-breaking space is kept as one', () => {
+test('a character the text wrote as an entity is written as one again', () => {
   const code = 'const a = <p>Fish &amp; chips&nbsp;now</p>;';
-  const next = changed(code, 'a.tsx', 'Fish & chips now', 'Fish & chips later');
-  assert.match(next, /Fish & chips&nbsp;later/);
+  assert.equal(changed(code, 'a.tsx', 'Fish & chips\u00a0now', 'Fish & chips\u00a0later'), 'const a = <p>Fish &amp; chips&nbsp;later</p>;');
+  // As `react/no-unescaped-entities` asks for it, by name or by number, in a text and in an attribute.
+  assert.equal(changed('const a = <p>Don&apos;t wait</p>;', 'a.tsx', "Don't wait", "Don't you dare, it's 5 > 4"), 'const a = <p>Don&apos;t you dare, it&apos;s 5 &gt; 4</p>;');
+  assert.equal(changed('const a = <p>\n  He said &#8220;hi&rdquo;\n  and left\n</p>;', 'a.tsx', 'He said “hi” and left', 'She said “no” and stayed'), 'const a = <p>\n  She said\n  &#8220;no&rdquo; and stayed\n</p>;');
+  assert.equal(changed('const a = <Card title="Don&apos;t" />;', 'a.tsx', "Don't", `Don't "ask"`), 'const a = <Card title="Don&apos;t &quot;ask&quot;" />;');
+  // A text without them, or with something that only looks like one, gets none.
+  assert.equal(changed('const a = <p>Plain &so; so</p>;', 'a.tsx', 'Plain &so; so', "It's & that"), "const a = <p>It's & that</p>;");
 });
 
 test('words in any script are counted right', () => {

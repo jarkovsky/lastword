@@ -1,9 +1,10 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { noteOf, wordingsOf } from '../mcp/answers.js';
-import { describeEdit, describeSelfWrites, describeVariation, selfWriteSteps, threadSteps, versionSteps } from '../mcp/describe.js';
-import { runPrompt, wordingsPrompt } from '../mcp/guide.js';
+import { noteOf, wordingsOf } from '../agent/answers.js';
+import { describeEdit, describeSelfWrites, describeVariation } from '../agent/describe.js';
+import { runPrompt, wordingsPrompt } from '../agent/guide.js';
+import { stepsFor } from '../agent/steps.js';
 import { type AgentActivity, type Edit, type EditResult, type SelfWrite, type VariationRequest, aboutPage } from '../shared/protocol.js';
 import { OWN_AGENT } from './agents.js';
 import { Census } from './census.js';
@@ -219,7 +220,7 @@ export class Runner {
     const described = edits.map((edit) => describeEdit(edit, root, root, ledger.madeFor(edit.id)));
     const changed = describeSelfWrites(lastWord, root, root);
     const work = JSON.stringify({ ...(changed.length ? { lastWordChanged: changed } : {}), edits: described }, null, 1);
-    const steps = [...selfWriteSteps(changed), ...threadSteps(described), ...versionSteps(described)];
+    const steps = stepsFor(edits, { changed: changed.length > 0 });
 
     const before = this.session && this.session.turns < MAX_TURNS ? this.session : null;
     const run = await this.claude(runPrompt(work, !!before, steps), before);

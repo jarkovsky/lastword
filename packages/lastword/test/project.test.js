@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { ProjectIndex, matchTemplate } from '../dist/core/project.js';
+import { setImmediate } from 'node:timers/promises';
+import { ProjectIndex } from '../dist/core/project.js';
+import { matchTemplate } from '../dist/core/templates.js';
 import { BEFORE_AFTER, folder, stampOf, writeFiles } from './support.js';
 
 /** The index of a project of these files, on disk. */
 const project = (files) => new ProjectIndex(writeFiles(folder('project'), files));
+/** What the code holds at a place that was found. */
+const written = (index, { file, start, end }) => readFileSync(join(index.root, file), 'utf8').slice(start, end);
 
 const files = {
   'src/App.tsx': [
@@ -35,7 +41,7 @@ test('finds text written between the tags of the element that shows it', () => {
   assert.equal(found.confidence, 'exact');
   assert.equal(found.source.file, 'src/App.tsx');
   assert.equal(found.source.line, 6);
-  assert.equal(index.read(found.source), 'Get paid faster');
+  assert.equal(written(index, found.source), 'Get paid faster');
 });
 
 test('follows text passed to a component back to where the component is used', () => {
@@ -49,7 +55,7 @@ test('follows text passed to a component back to where the component is used', (
   assert.equal(prop.kind, 'literal');
   assert.equal(prop.attribute, 'label');
   // The place of a string is the whole string as written, quotes included.
-  assert.equal(index.read(prop.source), '"Read the docs"');
+  assert.equal(written(index, prop.source), '"Read the docs"');
 });
 
 test('finds text that lives in a plain string elsewhere', () => {
@@ -86,6 +92,19 @@ test('calls text that is written nowhere data', () => {
 test('does not look inside node_modules', () => {
   const index = project(files);
   assert.equal(index.count('Get paid faster'), 1);
+});
+
+test('reads a page in a folder named build or public, and no output folder of a package', () => {
+  const index = project({
+    'app/build/page.tsx': 'export default () => <h1>Build it</h1>;\n',
+    'app/public/page.tsx': 'export default () => <h1>Open to all</h1>;\n',
+    'dist/page.js': "export const title = 'Build it';\n",
+    'packages/ui/package.json': { name: 'ui' },
+    'packages/ui/build/index.js': "export const title = 'Build it';\n",
+    'app/.next/page.js': "export const title = 'Build it';\n",
+  });
+  assert.equal(index.resolve({ text: 'Build it', parent: 'app/build/page.tsx:1:22' }).confidence, 'exact');
+  assert.deepEqual([index.count('Build it'), index.count('Open to all')], [1, 1]);
 });
 
 // ---- Following the code from the element to the string ----
@@ -147,7 +166,7 @@ test('follows the text a component shows back to the list its caller wrote out a
   assert.equal(found.confidence, 'traced');
   assert.equal(found.source.file, 'src/home-page.tsx');
   assert.equal(found.source.line, 3);
-  assert.equal(index.read(found.source), "'Data that updates automatically.'");
+  assert.equal(written(index, found.source), "'Data that updates automatically.'");
   // The other row is found the same way, in its own place.
   assert.equal(index.resolve(row(traced, 'Numbers you can trust.', 'src/home-page.tsx', '<BeforeAfter')).source.line, 4);
 });
@@ -156,9 +175,9 @@ test('follows a list mapped where it is written, an object read by its keys, and
   const index = project(traced);
   const at = (file, opening) => stampIn(traced, file, opening);
   const item = index.resolve({ text: 'Works offline', parent: at('src/features.tsx', '<li '), callers: [at('src/features.tsx', '<ul>'), at('src/features.tsx', '<section')] });
-  assert.deepEqual([item.confidence, index.read(item.source)], ['traced', "'Works offline'"]);
+  assert.deepEqual([item.confidence, written(index, item.source)], ['traced', "'Works offline'"]);
   const title = index.resolve({ text: 'Everything in one place', parent: at('src/features.tsx', '<h2>'), callers: [at('src/features.tsx', '<section')] });
-  assert.deepEqual([title.confidence, index.read(title.source)], ['traced', '`Everything in one place`']);
+  assert.deepEqual([title.confidence, written(index, title.source)], ['traced', '`Everything in one place`']);
 
   // `@/plan-card` is `src/plan-card.tsx` by the project's tsconfig.json, and `props.plan` is what `<PlanCard plan={plan}>` gave.
   const plan = index.resolve({
@@ -166,7 +185,7 @@ test('follows a list mapped where it is written, an object read by its keys, and
     parent: at('src/plan-card.tsx', '<h3>'),
     callers: [at('src/plan-card.tsx', '<div>'), at('src/pricing.tsx', '<PlanCard'), at('src/pricing.tsx', '<section>')],
   });
-  assert.deepEqual([plan.confidence, plan.source.file, index.read(plan.source)], ['traced', 'src/pricing.tsx', "'Team plan'"]);
+  assert.deepEqual([plan.confidence, plan.source.file, written(index, plan.source)], ['traced', 'src/pricing.tsx', "'Team plan'"]);
 });
 
 /** Asserts that a text was not traced: it is left to the search, which finds what it finds. */
@@ -486,7 +505,7 @@ test('does not follow words that the code uses for more than showing them', () =
   const shown = project({ ...source, ...shownOnly });
   assert.equal(shown.resolve(tab).confidence, 'traced');
   const link = shown.resolve({ ...words('Pricing', '<a ', '<nav>') });
-  assert.deepEqual([link.confidence, shown.read(link.source)], ['traced', "'Pricing'"]);
+  assert.deepEqual([link.confidence, written(shown, link.source)], ['traced', "'Pricing'"]);
   const titled = project({ ...source, 'src/card.tsx': source['src/card.tsx'].replace('<h2>{title}</h2><Mark on={active === title} />', '<h2 title={title}>{title}</h2><Mark on={active} />') });
   assert.equal(titled.resolve(card).confidence, 'traced');
 });
@@ -556,7 +575,8 @@ test('does not follow a prop when the text may be in another of the component, m
   const page = (extra) =>
     ["import { Card } from './card';", "const OUTER = 'Details';", "const INNER = 'Details';", 'export function Page() {', `  return <main><Card title={OUTER} ${extra} /></main>;`, '}', ''].join('\n');
   const check = (cardBody, extra, why, more = {}) => {
-    const source = { 'src/card.tsx': card(cardBody), 'src/page.tsx': page(extra), ...more };
+    const source = { 'src/card.tsx': card(cardBody), 'src/page.tsx': (more.imports ?? '') + page(extra), ...more };
+    delete source.imports;
     // The inner card's heading. The page drops a stamp it has already named, so the inner card's own
     // elements and the outer one's read as one, and an inner card made without a stamp leaves none.
     const between = more.between ? [stampIn(source, 'src/card.tsx', more.between)] : [];
@@ -570,6 +590,9 @@ test('does not follow a prop when the text may be in another of the component, m
   check(slot, 'extra={createElement(Card, { title: INNER })}', 'a slot holding a card made by a call');
   check(slot, 'extra={Card({ title: INNER })}', 'a slot holding a card called as a function');
   check(slot, 'extra={<Card title={INNER} as={Fragment} />}', 'a slot holding a card that is not stamped');
+  check(slot, 'extra={<Card title={INNER} as={F} />}', 'a slot holding a card that is not stamped, under another name', {
+    imports: "import { Fragment as F } from 'react';\n",
+  });
   check('<div><h2>{title}</h2>{Inner ? <Inner title={NESTED} /> : null}</div>', 'Inner={Card}', 'the card handed itself under another name', { between: '<Inner' });
   check(
     '<div><h2>{title}</h2>{Inner ? null : <Wrap as={Fragment} />}</div>',
@@ -915,4 +938,20 @@ test('matchTemplate needs some written words to hold on to', () => {
     { text: 'Sam', fixed: false },
     { text: '!', fixed: true },
   ]);
+});
+
+test('the project is read ahead of the first question, and leaves room for others meanwhile', async () => {
+  const words = (page) => Array.from({ length: 200 }, (_, i) => `<p>Text ${i} of page ${page}</p>`).join('');
+  const pages = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`src/Page${i}.tsx`, `export const Page = () => <main>${words(i)}</main>;`]));
+  const index = project(pages);
+  let done = false;
+  const warming = index.warm().then(() => (done = true));
+  let turns = 0;
+  while (!done) {
+    await setImmediate();
+    turns++;
+  }
+  await warming;
+  assert.ok(Object.keys(pages).every((file) => index.knows(file)));
+  assert.ok(turns > 3, `others had ${turns} turns`);
 });

@@ -1,16 +1,9 @@
 import { type Node, cleanJsxText, normalizeText, parseStrict, stringValue, walk } from './ast.js';
-import { MARKDOWN_FILE, analyzeMarkdown } from './markdown.js';
 import type { TextReason } from '../shared/why.js';
+import { holdsCopy } from './copy.js';
+import { MARKDOWN_FILE, analyzeMarkdown, frontMatterEnd } from './markdown.js';
 
-/**
- * Puts new words where a piece of fixed text is written in a source file.
- *
- * It changes that one piece of text and nothing else, and it says no whenever
- * it is not sure: the caller then hands the change to an agent, which can read
- * around the place. Every answer is checked before it is given: the changed
- * file must still parse, hold the same structure as before, and carry the new
- * words at that place.
- */
+/** One piece of text of a file replaced, or why it was not. The result is parsed and compared with what was there before it is given. */
 export type Rewrite =
   /** `moved`: an element of the file now starts on another line or column, where the page's stamps no longer find it. */
   { ok: true; code: string; moved: boolean } | { ok: false; why: TextReason };
@@ -47,31 +40,6 @@ export function rewriteText(code: string, file: string, place: Place, before: st
 }
 
 // ---- JavaScript and TypeScript ----
-
-/** Where a string may sit and still be taken for words a reader sees, when only a search found it. */
-function holdsCopy(parent: Node | null, key: string | null): boolean {
-  switch (parent?.type) {
-    case 'JSXAttribute':
-    case 'JSXExpressionContainer':
-    case 'ArrayExpression':
-    case 'ReturnStatement':
-      return true;
-    case 'ObjectProperty':
-    case 'ClassProperty':
-      return key === 'value';
-    case 'VariableDeclarator':
-      return key === 'init';
-    case 'ArrowFunctionExpression':
-      return key === 'body';
-    case 'ConditionalExpression':
-      return key === 'consequent' || key === 'alternate';
-    case 'LogicalExpression':
-    case 'AssignmentPattern':
-      return key === 'right';
-    default:
-      return false;
-  }
-}
 
 interface Found {
   node: Node;
@@ -125,7 +93,7 @@ function inSource(code: string, file: string, place: Place, before: string, afte
     const old = fixedText(node)!;
     const words = leadOf(old) + tidy(after) + trailOf(old);
     if (node.type === 'TemplateLiteral') written = `\`${escapeString(words, '`')}\``;
-    else if (parent?.type === 'JSXAttribute') written = attributeString(words, raw[0] === "'" ? "'" : '"');
+    else if (parent?.type === 'JSXAttribute') written = attributeString(raw, words);
     else written = `${raw[0]}${escapeString(words, raw[0])}${raw[0]}`;
   }
 
@@ -139,12 +107,24 @@ function inSource(code: string, file: string, place: Place, before: string, afte
   return { ok: true, code: next, moved: elementsOf(again) !== elementsOf(tree) };
 }
 
-const NBSP = ' ';
+const NBSP = '\u00a0';
+/** What cannot stand as itself between tags. */
+const BETWEEN_TAGS: Record<string, string> = { '{': '&#123;', '}': '&#125;', '<': '&lt;', '>': '&gt;', [NBSP]: '&nbsp;' };
 
-function escapeJsx(text: string): string {
-  return text
-    .replace(/&(?=#?\w+;)/g, '&amp;')
-    .replace(/[{}<> ]/g, (char) => ({ '{': '&#123;', '}': '&#125;', '<': '&lt;', '>': '&gt;', [NBSP]: '&nbsp;' })[char]!);
+/** Text as JSX writes it. A character the old text wrote as an entity is written so again: a linter may ask for `Don&apos;t`. */
+function escapeJsx(text: string, escapes: Record<string, string>, entities: Map<string, string>): string {
+  return text.replace(/&(?=(#?\w+;)?)|./gsu, (char, opensEntity) => entities.get(char) ?? (opensEntity ? '&amp;' : (escapes[char] ?? char)));
+}
+
+/** The entities a piece of JSX is written with, by the character each stands for. */
+function entitiesIn(raw: string): Map<string, string> {
+  const entities = new Map<string, string>();
+  for (const entity of raw.match(/&#?\w+;/g) ?? []) {
+    // The parser knows every name. The text starts after `<a>`.
+    const char = fixedText(findText(parseStrict(`<a>${entity}</a>`, 'a.jsx')!, 3)!.node)!;
+    if (char !== ' ' && !entities.has(char)) entities.set(char, entity);
+  }
+  return entities;
 }
 
 /**
@@ -158,7 +138,8 @@ function jsxText(raw: string, after: string): string {
   // A file keeps the line ends it has.
   const lineEnd = raw.includes('\r\n') ? '\r\n' : '\n';
   const lines = raw.slice(lead.length, raw.length - trail.length).split(/\r?\n/);
-  const words = tidy(after).split(' ').map(escapeJsx);
+  const entities = entitiesIn(raw);
+  const words = tidy(after).split(' ').map((word) => escapeJsx(word, BETWEEN_TAGS, entities));
   if (lines.length === 1 || words.length < lines.length) return lead + words.join(' ') + trail;
 
   const indent = /^[ \t]*/.exec(lines[1])![0];
@@ -193,21 +174,18 @@ function escapeString(text: string, quote: string): string {
     else if (char === '\r') out += '\\r';
     else if (char === '\t') out += '\\t';
     else if (char === NBSP) out += '\\u00a0';
-    else if (char === ' ') out += '\\u2028';
-    else if (char === ' ') out += '\\u2029';
+    else if (char === '\u2028') out += '\\u2028';
+    else if (char === '\u2029') out += '\\u2029';
     else out += char;
   }
   return out;
 }
 
 /** The value of a JSX attribute: it knows entities and no backslashes. */
-function attributeString(text: string, quote: string): string {
-  const body = tidy(text)
-    .replace(/&(?=#?\w+;)/g, '&amp;')
-    .replace(/ /g, '&nbsp;')
-    .split(quote)
-    .join(quote === '"' ? '&quot;' : '&#39;');
-  return quote + leadOf(text) + body + trailOf(text) + quote;
+function attributeString(raw: string, text: string): string {
+  const quote = raw[0] === "'" ? "'" : '"';
+  const escapes = { [NBSP]: '&nbsp;', [quote]: quote === '"' ? '&quot;' : '&#39;' };
+  return quote + leadOf(text) + escapeJsx(tidy(text), escapes, entitiesIn(raw)) + trailOf(text) + quote;
 }
 
 // ---- Markdown and MDX ----
@@ -217,23 +195,12 @@ const PLAIN_VALUE = /^[\p{L}][\p{L}\p{N} .,!?()\-–—/&%+’“”]*$/u;
 /** Words that would start a list, a heading, a quote, a rule or a table where they stand. */
 const BLOCK_START = /^(#{1,6}(\s|$)|[-+*>|=]|\d{1,9}[.)](\s|$))/;
 
-function frontMatterEnd(code: string): number {
-  const lines = code.split('\n');
-  if (!/^---\s*$/.test(lines[0] ?? '')) return 0;
-  let at = lines[0].length + 1;
-  for (let i = 1; i < lines.length; i++) {
-    if (/^(---|\.\.\.)\s*$/.test(lines[i])) return at;
-    at += lines[i].length + 1;
-  }
-  return 0;
-}
-
 function escapeMarkdown(text: string): string {
   return text
     .replace(/&(?=#?\w+;)/g, '&amp;')
     .replace(/[\\*_`[\]<{}|]/g, '\\$&')
     .replace(/~(?=~)|(?<=~)~/g, '\\~')
-    .replace(/ /g, '&nbsp;');
+    .replace(/\u00a0/g, '&nbsp;');
 }
 
 function inMarkdown(code: string, file: string, place: Place, before: string, after: string): Rewrite {

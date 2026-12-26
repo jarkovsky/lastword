@@ -77,21 +77,19 @@ export interface HubChoices {
 
 const OFF = /^(off|false|0|no)$/i;
 
-/** The arguments that carry those choices to the hub's process. */
-export function hubArguments(choices: HubChoices = {}): string[] {
-  const args: string[] = [];
-  const agent = choices.agent;
-  const off = agent === false || OFF.test(process.env.LASTWORD_AGENT ?? '');
-  if (off) args.push('--agent', 'off');
-  const model = (typeof agent === 'object' ? agent.model : undefined) ?? process.env.LASTWORD_MODEL;
-  if (model) args.push('--model', model);
-  const effort = (typeof agent === 'object' ? agent.effort : undefined) ?? process.env.LASTWORD_EFFORT;
-  if (effort) args.push('--effort', effort);
-  if (choices.direct === false || OFF.test(process.env.LASTWORD_DIRECT ?? '')) args.push('--direct', 'off');
-  const command = typeof agent === 'object' ? agent.command : undefined;
-  if (command) args.push('--claude', command);
-  if (choices.editor) args.push('--editor', choices.editor);
-  return args;
+/** The arguments that carry those choices to the hub's process. The environment is for one run, so it wins over the config. */
+export function hubArguments({ agent, direct, editor }: HubChoices = {}): string[] {
+  const { env } = process;
+  const chosen = typeof agent === 'object' ? agent : {};
+  const values = {
+    '--agent': agent === false || OFF.test(env.LASTWORD_AGENT ?? '') ? 'off' : '',
+    '--model': env.LASTWORD_MODEL || chosen.model,
+    '--effort': env.LASTWORD_EFFORT || chosen.effort,
+    '--direct': direct === false || OFF.test(env.LASTWORD_DIRECT ?? '') ? 'off' : '',
+    '--claude': env.LASTWORD_CLAUDE || chosen.command,
+    '--editor': env.LASTWORD_EDITOR || editor,
+  };
+  return Object.entries(values).flatMap(([name, value]) => (value ? [name, value] : []));
 }
 
 /** The hub of a project, started when none is running. It stops by itself once every process that asked for it is gone. */

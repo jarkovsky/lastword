@@ -53,6 +53,20 @@ test('the root layout the loader compiles holds nothing of the run it was compil
   assert.ok(code.includes(loaderExpression(hubFile(root))), 'the layout reads the hub file when it renders');
 });
 
+test('every root layout gets the editor, wherever Next.js lets an app keep one, and nothing else does', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'lw-layouts-'));
+  const layout = 'export default function Layout({ children }) {\n  return <html><body>{children}</body></html>;\n}\n';
+  const editor = loaderExpression(hubFile(root));
+  for (const file of ['app/layout.js', 'app/layout.tsx', 'src/app/layout.jsx', 'app/[lang]/layout.js', 'app/(shop)/layout.tsx', 'src/app/(site)/[lang]/layout.js']) {
+    assert.ok((await compile(root, file, layout)).includes(editor), file);
+  }
+  for (const file of ['app/page.js', 'components/layout.js', 'app/print-layout.js']) {
+    assert.ok(!(await compile(root, file, layout)).includes(editor), file);
+  }
+  // A layout inside another has no body of its own.
+  assert.ok(!(await compile(root, 'app/shop/layout.js', 'export default ({ children }) => <main>{children}</main>;\n')).includes(editor));
+});
+
 test('nothing in the hub file can end the script tag early', () => {
   const file = join(mkdtempSync(join(tmpdir(), 'lw-inject-')), 'hub.json');
   const token = '</script><script>alert(1)//';
