@@ -4,7 +4,7 @@ import { until } from '../support.js';
 import { keepsData } from './checks/keeps-data.js';
 import { viteDemo } from './support/demo.js';
 import { click } from './support/input.js';
-import { typed, ui } from './support/ui.js';
+import { scriptOf, typed, ui } from './support/ui.js';
 
 /** Words that the eye does not see, and data among the words: neither is ever typed over. */
 
@@ -138,8 +138,8 @@ describe('words a person did not mean to change', () => {
   });
 
   test('clipped or moved away is hidden; faint, small or aria-hidden is not', { mode: 'off' }, async (page) => {
-    const found = await page.evaluate(async () => {
-      const { hiddenFromEye } = await import(`${window.__lastWord.hub}/client/unseen.js`);
+    const found = await page.evaluate(async (script) => {
+      const { hiddenFromEye } = await import(script);
       const cases = {
         hidden: [
           '<span class="sr-only">screen readers only</span>',
@@ -170,7 +170,7 @@ describe('words a person did not mean to change', () => {
       }
       box.remove();
       return result;
-    });
+    }, await scriptOf(page, 'unseen.js'));
     for (const [words, hidden] of found.hidden) assert.equal(hidden, true, words);
     for (const [words, hidden] of found.seen) assert.equal(hidden, false, words);
   });

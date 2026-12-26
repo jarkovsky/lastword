@@ -5,7 +5,7 @@ import { explainedAcross } from './checks/explained-across.js';
 import { goRound, wentRound } from './checks/go-round.js';
 import { viteDemo } from './support/demo.js';
 import { click, clickMarker, holdDown, point, retype, switchOn } from './support/input.js';
-import { atRest, cardButton, markerOn, noteField, tool, typed, ui } from './support/ui.js';
+import { atRest, cardButton, markerOn, noteField, scriptOf, tool, typed, ui } from './support/ui.js';
 import { showing } from './support/versions.js';
 
 /** Who has the keyboard and hears the pointer: the editor, the text being typed, or the page. */
@@ -17,8 +17,8 @@ const HEADING = 'Unlock the power of seamless invoicing';
 describe('the keyboard and the pointer', () => {
   test('a button is explained whatever its explanation is named', { hidden: true }, async (page) => {
     // A button of its own, named with the characters that end a quoted name in a selector.
-    await page.evaluate(async () => {
-      const { Tips } = await import(`${window.__lastWord.hub}/client/tip.js`);
+    await page.evaluate(async (script) => {
+      const { Tips } = await import(script);
       const host = document.createElement('div');
       host.id = 'tip-probe';
       host.style.cssText = 'position:fixed;left:240px;top:320px;z-index:2147483647';
@@ -29,7 +29,7 @@ describe('the keyboard and the pointer', () => {
       button.setAttribute('data-explain', 'say "this" \\ that');
       const tips = new Tips(root, (name) => document.createTextNode(`Explained: ${name}`));
       root.append(button, tips.el);
-    });
+    }, await scriptOf(page, 'tip.js'));
     const { x, y } = await point(page.locator('#tip-probe button'));
     await page.mouse.move(x, y);
     const said = await until(() => page.locator('#tip-probe .tip').evaluate((tip) => !tip.hidden && tip.textContent), 'the button to be explained', 5000);

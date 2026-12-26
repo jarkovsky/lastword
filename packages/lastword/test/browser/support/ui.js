@@ -2,6 +2,12 @@ import { until } from '../../support.js';
 
 /** Something the editor draws. Its parts are in shadow roots, which these selectors see through. */
 export const ui = (page, selector) => page.locator(`last-word-root ${selector}`);
+/** The address of a script of the editor, as the page loads it: a copy at another address would be another module. */
+export const scriptOf = (page, name) =>
+  page.evaluate((name) => {
+    const start = performance.getEntriesByType('resource').find((entry) => /\/build\/\w+\/client\/start\.js$/.test(entry.name));
+    return new URL(name, start.name).href;
+  }, name);
 /** The copy of a text that a person types into while it is retyped. */
 export const typed = (page) => page.locator('[data-lw-clone][contenteditable="true"]');
 /** Something to press on the card beside the text that is being retyped, by the words on it. */
