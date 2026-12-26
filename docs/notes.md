@@ -22,7 +22,7 @@ Closing the card decides nothing.
 
 Hold **Hold to see original**, or the <kbd>O</kbd> key, to see the element as it looked when you sent the note. It is a picture laid over the element; your page is not changed.
 
-If the element looks the same as before, the card says so and offers **Reload the page**.
+If the element looks the same as before, the card says so. It offers **Reload the page** only when the page may not have the new code yet. With Vite the page is known to have it, and one that missed a change is loaded again by itself.
 
 ## Show the agent what happens
 

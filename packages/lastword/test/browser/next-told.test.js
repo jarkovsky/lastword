@@ -53,6 +53,9 @@ describe('webpack with its watcher off', () => {
     await page.reload();
     assert.equal(await page.locator('h1').textContent(), 'Get paid sooner');
     console.log(`      a retyped text was on the page ${took} ms after it was sent`);
+    // Put back by the hub, which tells webpack: the files a test leaves are put back behind the dev server.
+    await post('/api/revert', { id: edit.id, newId: 'r1' });
+    await until(async () => read(source).includes(HEADING) && (({ written, taken }) => written === taken)((await api('/api/state')).code), 'the heading to be put back');
   });
 
   test('what the agent changes for a note shows, and Reject brings the old look back', async (page) => {

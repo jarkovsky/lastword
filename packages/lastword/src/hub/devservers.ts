@@ -75,6 +75,6 @@ export class DevServers extends EventEmitter<{ change: [] }> {
   /** What a page is told. */
   state(): CodeState {
     const by = [...this.listening].map((one) => one.by);
-    return { run: this.run, written: this.number, taken: this.taken, takenAt: this.takenAt, ago: Math.max(0, Date.now() - this.takenAt), ...(by.length ? { by: by[0] } : {}) };
+    return { run: this.run, written: this.number, taken: this.taken, takenAt: this.takenAt, ago: this.taken ? Math.max(0, Date.now() - this.takenAt) : 0, ...(by.length ? { by: by[0] } : {}) };
   }
 }

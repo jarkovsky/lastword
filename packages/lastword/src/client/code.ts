@@ -9,7 +9,7 @@ declare global {
 }
 
 /** How long a framework is given to draw the code a page has just taken. */
-const DRAWN_MS = 150;
+const DRAWN_MS = 250;
 /** How long a page is given to take a write its dev server took, before the dev server is asked to send it once more. */
 const AGAIN_MS = 600;
 /** How long after that until the page is loaded again. */
@@ -71,10 +71,17 @@ export class Code {
 
   /** Whether what the page shows is what write `number` made: the page has it, and the framework had the time to draw it. */
   shows(number: number | undefined): boolean {
-    if (!this.has(number) || this.broken) return false;
-    const left = DRAWN_MS - (performance.now() - this.since.get(number!)!);
-    if (left > 0) this.session.later(left);
+    const left = this.drawnAt(number) - performance.now();
+    if (left > 0 && left < Infinity) this.session.later(left);
     return left <= 0;
+  }
+
+  /** From when on, by `performance.now()`, the page shows what write `number` made. Never, while it does not have it. */
+  drawnAt(number: number | undefined): number {
+    if (!this.has(number) || this.broken) return Infinity;
+    const since = this.since.get(number!)!;
+    // A page that was loaded with the write drew it as it loaded.
+    return since ? since + DRAWN_MS : 0;
   }
 
   /**

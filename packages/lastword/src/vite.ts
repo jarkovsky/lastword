@@ -102,10 +102,15 @@ export default function lastWord(options: HubChoices = {}): Plugin {
               if (changes.waits(event.number)) server.config.logger.warn(`Last Word: Vite did not hand on a change it was told of (${event.files.map((one) => one.file).join(', ')}).`);
             }, HANDS_ON_MS).unref();
           });
-          server.httpServer?.once('close', () => following?.stop());
         },
         () => undefined,
       );
+    },
+
+    // In a dev server this runs when the server closes, also when Vite starts it again for a changed config.
+    buildEnd() {
+      following?.stop();
+      following = null;
     },
 
     resolveId(id) {

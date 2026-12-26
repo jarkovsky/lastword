@@ -133,22 +133,23 @@ export class Looks {
   before(edit: Edit): Before | null {
     const pictured = this.finished(edit);
     if (!pictured) return null;
-    const { like, moved, wait } = this.compare(edit, pictured);
-    const age = Date.now() - edit.updatedAt;
     const { code } = this.session;
     // A page that is known to run the code of the note shows what that code gives. One that is known not to is waited for.
     const known = code.shows(edit.code);
     const coming = !known && code.bring(edit.code);
+    // What was compared before the page drew that code says nothing of it.
+    const { like, moved, wait } = this.compare(edit, pictured, known ? code.drawnAt(edit.code) : 0);
+    const age = Date.now() - edit.updatedAt;
     // Without that, code that was just changed, or just put back, is given a time to show.
     const settling = !known && (coming || age < GRACE_MS) && (like || !!edit.undo);
     if (like || age < GRACE_MS * 2) this.session.later(wait);
     return { ...pictured, state: settling ? 'settling' : !like ? 'changed' : moved ? 'moved' : 'same' };
   }
 
-  private compare(edit: Edit, { look, block }: Pictured): Compared {
+  private compare(edit: Edit, { look, block }: Pictured, since: number): Compared {
     const started = performance.now();
     const known = this.compared.get(edit.id);
-    if (known?.edit === edit.updatedAt && started - known.at <= known.wait / 2) return known;
+    if (known?.edit === edit.updatedAt && started - known.at <= known.wait / 2 && known.at >= since) return known;
     const result = compareLook(block, look);
     // The page stands still while a large element is compared: that one is compared less often.
     const compared = { at: started, edit: edit.updatedAt, ...result, wait: Math.max(COMPARE_AGAIN_MS, (performance.now() - started) * 20) };

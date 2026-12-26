@@ -33,6 +33,15 @@ async function retyped(after, before = HEADING) {
   return edit;
 }
 
+/**
+ * Has the hub put the heading back. A test's files are put back behind the dev server when it ends, and with the
+ * watcher off the dev server would go on serving what the test wrote. What the hub writes, it tells.
+ */
+async function putBack(edit) {
+  await post('/api/revert', { id: edit.id, newId: `r${edit.id}` });
+  await until(async () => read(source).includes(HEADING) && (({ written, taken }) => written === taken)((await api('/api/state')).code), 'the heading to be put back');
+}
+
 /** What the page says it has of the code. */
 const codeOf = (page) => page.evaluate(() => window.__lastWordCode);
 
@@ -51,7 +60,7 @@ describe('with the watcher off', () => {
     const loads = [];
     page.on('load', () => loads.push(1));
     const began = Date.now();
-    await retyped('Invoices that send themselves');
+    const edit = await retyped('Invoices that send themselves');
     await page.locator('h1', { hasText: 'Invoices that send themselves' }).waitFor({ timeout: 3000 });
     const took = Date.now() - began;
     assert.equal(loads.length, 0, 'the page took the change without being loaded again');
@@ -63,6 +72,7 @@ describe('with the watcher off', () => {
     assert.equal((await codeOf(page)).has, code.written);
     assert.ok(took < 1500, `it took ${took} ms from sending to the page`);
     console.log(`      a retyped text was on the page ${took} ms after it was sent`);
+    await putBack(edit);
   });
 
   test('what the agent changes for a note shows as it is made, and Reject brings the old look back in a moment', async (page) => {
@@ -122,6 +132,7 @@ describe('with the watcher off', () => {
     assert.equal(loads.length, 1, 'the page was loaded again once');
     assert.equal(await page.locator('h1').textContent(), 'Paid on time, every time');
     console.log(`      a page that heard of no update was loaded again ${loads[0] - began} ms after the text was sent`);
+    await putBack(edit);
   });
 
   test('code that does not compile is said to be so, and the page takes the code again once it does', async (page) => {

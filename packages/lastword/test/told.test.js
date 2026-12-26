@@ -18,7 +18,7 @@ test('each write has a number, and a dev server that was away hears what it miss
   assert.deepEqual(heard, [{ number: 1, files: [{ file: 'a.tsx' }] }]);
   assert.equal(servers.wrote([{ file: 'b.css', event: 'add' }]), 2);
   assert.equal(heard.length, 2);
-  assert.deepEqual({ ...servers.state(), run: '', takenAt: 0 }, { run: '', written: 2, taken: 0, takenAt: 0, by: 'vite' });
+  assert.deepEqual({ ...servers.state(), run: '' }, { run: '', written: 2, taken: 0, takenAt: 0, ago: 0, by: 'vite' });
   servers.took(2, 5);
   servers.took(1, 9);
   servers.took(7, 9);
