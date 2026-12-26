@@ -67,7 +67,7 @@ export class Texts {
       // The dev server first: the person waits for the page.
       const number = this.devServers.wrote([...changes.keys()].map((file) => ({ file })));
       for (const edit of written) edit.code = number;
-      this.index.refresh(true);
+      this.index.reread([...changes.keys()]);
       this.edits.carry([...changes.values()]);
     }
     return refused;
@@ -82,7 +82,7 @@ export class Texts {
     const back = this.writeOne(reverse, placeFor(this.index, reverse));
     if (back.written) {
       edit.code = this.devServers.wrote([{ file: back.change.file }]);
-      this.index.refresh(true);
+      this.index.reread([back.change.file]);
       this.edits.carry([back.change]);
     }
     edit.result = back.written
@@ -114,7 +114,9 @@ export class Texts {
 
   /** An agent is to change this text: `landed` is told by how the code reads now. */
   expect(edit: Edit): void {
-    if (edit.kind === 'text') this.counts.set(edit.id, { before: this.index.count(edit.before), after: this.index.count(edit.after) });
+    if (edit.kind !== 'text') return;
+    this.index.refresh();
+    this.counts.set(edit.id, { before: this.index.count(edit.before), after: this.index.count(edit.after) });
   }
 
   /** The edit is no longer with an agent. */

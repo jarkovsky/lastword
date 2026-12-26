@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { secretLike } from '../hub/secrets.js';
@@ -67,6 +67,16 @@ export class ProjectIndex implements Files {
     for (const file of this.files.keys()) if (!seen.has(file)) this.files.delete(file);
   }
 
+  /**
+   * Reads these files again and looks at no other: for whoever wrote them just now, in a project that may have
+   * thousands. A source file that is not known yet has all looked at, since that tells whether it is one of the project's.
+   */
+  reread(files: string[]): void {
+    const sources = files.filter((file) => SOURCES.files.test(file));
+    if (sources.some((file) => !this.files.has(file) && existsSync(join(this.root, file)))) return this.refresh(true);
+    for (const file of sources) this.update(file);
+  }
+
   /** Reads the project ahead of the first question, a little at a time. It does not keep a hub that closes from ending. */
   async warm(): Promise<void> {
     let since = performance.now();
@@ -98,13 +108,14 @@ export class ProjectIndex implements Files {
     }
   }
 
-  /** Reads a source file again if it changed. */
+  /** Reads a source file again if it changed, and forgets one that is gone. */
   private update(file: string): void {
     const path = join(this.root, file);
     let stat;
     try {
       stat = statSync(path);
     } catch {
+      this.files.delete(file);
       return;
     }
     const cached = this.files.get(file);
@@ -184,9 +195,8 @@ export class ProjectIndex implements Files {
     return [];
   }
 
-  /** How many places in source hold exactly this text. */
+  /** How many places in source hold exactly this text, as of the last look at the files. */
   count(text: string): number {
-    this.refresh();
     return text.trim() ? this.showing(text).length : 0;
   }
 

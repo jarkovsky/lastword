@@ -205,7 +205,7 @@ export class Ledger {
     // The dev server first: the person waits for the page, and nothing else here is seen.
     const written = plan.changes.filter(({ from, to }) => from !== to);
     edit.code = this.devServers.wrote(written.map(({ file, from, to }) => ({ file, ...(from === null ? { event: 'add' as const } : to === null ? { event: 'unlink' as const } : {}) })));
-    this.index.refresh(true);
+    this.index.reread(done.files);
     this.edits.carry(plan.changes);
     const note = lastAsked(edit).slice(0, MAX_SELF_NOTE);
     this.selfWrites.push(...done.files.map((file) => ({ number: ++this.written, file, did, note })));

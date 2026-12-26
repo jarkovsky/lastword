@@ -544,7 +544,14 @@ describe('a note that is rejected', () => {
     assert.doesNotMatch(JSON.stringify(await state()), /card warm/);
 
     const before = runs().length;
+    // Only what was written is read again, not the whole project: the person waits.
+    const { index } = agent.hub;
+    const refresh = index.refresh;
+    let looks = 0;
+    index.refresh = (force) => (looks++, refresh.call(index, force));
     const rejected = await call('POST', '/api/reject', { id: 'p1' });
+    index.refresh = refresh;
+    assert.equal(looks, 0);
     assert.equal(rejected.status, 'landed');
     assert.equal(rejected.undo, true);
     assert.equal(rejected.direct, true);

@@ -289,7 +289,7 @@ export class Work {
     return [...this.taken].filter(([, holder]) => holder === agent).map(([id]) => id);
   }
 
-  /** An agent wrote into the code while it had these edits. `number` is that of the write: which of them it was for is not known. */
+  /** An agent wrote into the code while it had these edits. `number` is that of the write. */
   wrote(agent: string, number: number): void {
     for (const id of this.heldBy(agent)) {
       const edit = this.edits.get(id);
@@ -297,11 +297,11 @@ export class Work {
     }
   }
 
-  /** Looks in the code for the texts an agent has in hand, while it is still at work. */
-  confirm(agent: string): void {
+  /** Looks in the code for the texts an agent has in hand, while it is still at work: it wrote these files just now. */
+  confirm(agent: string, files: string[]): void {
     const texts = this.heldBy(agent).map((id) => this.edits.get(id)).filter((edit) => edit?.kind === 'text' && edit.status === 'working') as Edit[];
     if (!texts.length) return;
-    this.index.refresh(true);
+    this.index.reread(files);
     const landed = texts.filter((edit) => this.texts.landed(edit));
     for (const edit of landed) Object.assign(edit, { status: 'landed', confirmedBy: 'source', updatedAt: Date.now() } satisfies Partial<Edit>);
     if (landed.length) this.edits.changed();

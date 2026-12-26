@@ -241,7 +241,7 @@ export class Runner {
           return file === null ? [] : [{ file, ...(made ? { event: 'add' as const } : {}) }];
         });
         work.wrote(OWN_AGENT, this.hub.devServers.wrote(files));
-        work.confirm(OWN_AGENT);
+        work.confirm(OWN_AGENT, files.map((one) => one.file));
       },
     });
     const args = [
