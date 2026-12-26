@@ -1,9 +1,9 @@
 import { type Edit, type Look, inRound } from '../shared/protocol.js';
+import type { BackReason, Refusal } from '../shared/why.js';
 import { Clips, type Recorded, fewerClips, forgetClips } from './clips.js';
 import { type Edits, asWas, listOf, pinned } from './edits.js';
 import type { Ledger } from './ledger.js';
 import { Looks } from './looks.js';
-import { planBack } from './restore.js';
 
 /** How many turns of a note's conversation are kept, and how long a request may be. */
 const MAX_TURNS = 40;
@@ -86,15 +86,30 @@ export class Notes {
     if (!edit || edit.undo || inRound(edit) || (edit.status === 'failed' && !edit.thread?.length)) return null;
     this.turnOver(edit);
     edit.undo = true;
-    const back = this.ledger.direct ? this.ledger.write(planBack(this.ledger.of(id)), edit, 'put the code back as it was before a note, which the person rejected') : null;
-    if (back?.ok) {
-      const { files } = back;
-      this.atBefore(edit);
-      this.done(edit, files.length ? `Last Word put the code back as it was before this note: ${listOf(files)}.` : 'Nothing in the code was changed for this note, so there was nothing to put back.');
-      this.edits.log('done', files.length ? `Put back ${listOf(files)} as ${asWas(files)} before the note.` : 'Nothing in the code was changed for the note.');
-    } else this.edits.handOver(edit, back?.why);
+    const why = this.ledger.direct ? this.putBack(edit) : undefined;
+    if (edit.status !== 'landed') this.edits.handOver(edit, why);
     this.edits.changed();
     return edit;
+  }
+
+  /** The hub puts the code of a rejected note back itself. Gives why not when it is not certain that it can. */
+  putBack(edit: Edit): Refusal<BackReason> | undefined {
+    const back = this.ledger.putBack(edit, 'put the code back as it was before a note, which the person rejected');
+    if (!back.ok) return back.why;
+    const { files, others } = back;
+    forgetClips(edit);
+    const list = listOf(files);
+    if (!files.length) {
+      this.done(edit, 'Nothing in the code was changed for this note, so there was nothing to put back.');
+      this.edits.log('done', 'Nothing in the code was changed for the note.');
+    } else if (others) {
+      this.done(edit, `Last Word took what was changed for this note out of the code: ${list}. Your other changes there stay.`);
+      this.edits.log('done', `Took what was changed for the note out of ${list}. Other changes there stay.`);
+    } else {
+      this.done(edit, `Last Word put the code back as it was before this note: ${list}.`);
+      this.edits.log('done', `Put back ${list} as ${asWas(files)} before the note.`);
+    }
+    return undefined;
   }
 
   /** The code is as it was before the note: nothing is left to put back, and what was recorded for it shows what is gone. */
@@ -106,7 +121,7 @@ export class Notes {
   /** Last Word did what was asked of a note itself. */
   done(edit: Edit, result: string): void {
     this.settled(edit.id);
-    Object.assign(edit, { status: 'landed', confirmedBy: 'source', direct: true, stopped: undefined, previous: undefined, result, updatedAt: Date.now() } satisfies Partial<Edit>);
+    Object.assign(edit, { status: 'landed', confirmedBy: 'source', direct: true, stopped: undefined, previous: undefined, notWritten: undefined, result, updatedAt: Date.now() } satisfies Partial<Edit>);
   }
 
   /** The person stopped the agent after it had changed the code for a note: the note stands answered, so that the change stays in sight. */

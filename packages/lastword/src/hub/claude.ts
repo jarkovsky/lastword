@@ -76,14 +76,18 @@ export class Told {
   session: string | null = null;
   /** The conversation got under way. One that cannot be picked up again prints an error and nothing else. */
   began = false;
-  /** Every call that changes a file, in order. */
-  readonly calls: Call[] = [];
   /** The line it ends with: its answer. */
   result: Record<string, unknown> | null = null;
   private readonly named = new Map<unknown, Call>();
 
-  /** `hears` is told what it says, each tool it uses, and each time the calls that changed files, once they are carried out. */
-  constructor(private readonly hears: { says(text: string): void; uses(tool: string, input: Record<string, unknown>): void; changed(calls: Call[]): void }) {}
+  /**
+   * `hears` is told what it says, each tool it uses, and each time the calls that changed files, once they are carried
+   * out. Every call that changes a file is added to `calls`, in order.
+   */
+  constructor(
+    private readonly hears: { says(text: string): void; uses(tool: string, input: Record<string, unknown>): void; changed(calls: Call[]): void },
+    readonly calls: Call[] = [],
+  ) {}
 
   read(line: string): void {
     let event: Record<string, unknown>;

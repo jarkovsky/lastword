@@ -75,6 +75,7 @@ export function statusLine(edit: Edit, agent: HubState['agent']): string {
       // A retyped text may yet be written by the dev server itself: it is the agent's once the hub says why.
       if (edit.kind === 'text' && !edit.notWritten) return 'Sent';
       if (agent.waiting) return 'Sent. Your agent is picking it up';
+      if (agent.own?.running) return 'Sent. Waits for its turn';
       if (agent.own?.enabled && agent.own.available) return 'Sent. Claude Code is starting';
       return agent.connected ? 'Sent. Waiting for your agent' : 'Sent. No agent is there to take it';
     case 'working':

@@ -97,7 +97,11 @@ export class Texts {
       const number = versions?.live ?? versions?.waiting;
       return number && this.ledger.version(id, number)?.wrote.files.some((one) => one.file === place.source.file);
     });
-    return held ? { written: false, why: 'holds-version' } : writeDirect(this.index.root, edit, place);
+    if (held) return { written: false, why: 'holds-version' };
+    this.ledger.settle(place.source.file);
+    const done = writeDirect(this.index.root, edit, place);
+    if (done.written) this.ledger.retyped(done.change);
+    return done;
   }
 
   /** The local packages the project uses, as they are now. */

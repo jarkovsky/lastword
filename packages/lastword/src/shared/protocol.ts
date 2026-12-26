@@ -187,8 +187,6 @@ export interface Made {
   to?: string;
   /** Every place that held it was replaced, not one. */
   all?: boolean;
-  /** The run that made it handled other edits as well, so it may not be this note's. */
-  shared?: boolean;
 }
 
 /** What the hub knows of what was replaced in the code for one note, oldest first. */

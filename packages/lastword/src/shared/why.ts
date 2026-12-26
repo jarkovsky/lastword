@@ -34,7 +34,6 @@ const TEXT = {
 const BACK = {
   'no-record': 'Last Word has no record of what was changed for this note',
   'own-agent': 'an agent of your own worked on this note, and Last Word keeps only what its own Claude Code writes',
-  'other-changes': 'the agent made this change in one run together with other changes',
   'too-much': 'more was changed for this note than Last Word keeps',
   'let-go': 'Last Word keeps whole files for the latest notes only',
   'not-kept': '{file} is not a file Last Word keeps whole',
@@ -43,8 +42,10 @@ const BACK = {
   'cut-off': 'the agent was stopped before it had said everything it changed, and a file it did not name has changed',
   killed: 'the dev server stopped while the agent was at work, so Last Word does not know all that was changed',
   'changed-meanwhile': '{file} was also changed by something besides the agent while it worked',
-  'changed-between': "{file} was changed between the agent's turns",
   'changed-since': '{file} has changed since the agent wrote it',
+  'built-on': '{file} was changed for something else since, on top of what this note changed',
+  unsure: 'what was changed in {file} for this note could not be told for certain from what was changed there since',
+  'being-changed': 'the agent was changing {file} at that moment',
   'in-the-way': 'something is already at {file}',
   'not-allowed': '{file} is not a file Last Word may write',
   'write-failed': '{file} could not be written',
@@ -159,7 +160,8 @@ export function handedLine(edit: Edit): string {
   return `“${firstWords(edit.before)}” goes to the agent: ${plainWhy(edit.notWritten ?? { code: 'unknown' })}.`;
 }
 
-function firstWords(text: string): string {
+/** The first words of a text, to tell which one is meant. */
+export function firstWords(text: string): string {
   const words = text.replace(/\s+/g, ' ').trim();
   const cut = words.slice(0, 48);
   return words.length > 48 ? `${(cut.includes(' ') ? cut.slice(0, cut.lastIndexOf(' ')) : cut).replace(/[\s,.;:]+$/, '')}…` : words;

@@ -13,6 +13,7 @@
 //                   For a note that asks for versions: "versions": [{ "says", "changes" }], one for each version it
 //                   builds, and "breakAt" or "hangAt": the version it makes its changes for and then fails or hangs on.
 //                   "failBack": true fails to put a version back.
+//                   "notes": { "<the words of a note>": { ... } } is what differs from all of this in the run for that note.
 //                   "options": [...] are the versions of a text it answers with, in place of its own.
 //                   "hangAfter": true makes the changes for a note and then hangs, as an agent that is stopped half way.
 //                   "stubborn": true does not end when it is asked to while it hangs, but after 15 seconds.
@@ -43,8 +44,9 @@ try {
 } catch {
   // No plan: do the work.
 }
-const delay = plan.delay ?? 0;
 const data = JSON.parse(prompt.slice(prompt.lastIndexOf('\n{\n') + 1));
+Object.assign(plan, plan.notes?.[data.edits?.[0]?.note]);
+const delay = plan.delay ?? 0;
 
 if (plan.mode === 'fail') {
   process.stderr.write('Invalid API key · Please run /login\n');

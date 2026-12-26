@@ -25,21 +25,15 @@ export interface Plan {
 export type Refused = { ok: false; why: Refusal<BackReason> };
 export type Restored = { ok: true; files: string[] } | Refused;
 
-const refused = (code: BackReason, file?: string): Refused => ({ ok: false, why: { code, ...(file === undefined ? {} : { file }) } });
+export const refused = (code: BackReason, file?: string): Refused => ({ ok: false, why: { code, ...(file === undefined ? {} : { file }) } });
 
-/** What takes the files from how the last of these runs left them to how the first found them. */
-export function planBack(turns: Wrote[]): Plan | Refused {
-  if (!turns.length) return refused('no-record');
-  const missing = turns.find((turn) => turn.incomplete);
-  if (missing) return { ok: false, why: missing.incomplete! };
-  const states = new Map<string, FileChange>();
-  for (const { file, before, after } of turns.flatMap((turn) => turn.files)) {
-    const last = states.get(file);
-    if (last && last.from !== before) return refused('changed-between', file);
-    states.set(file, { file, from: after, to: last ? last.to : before });
-  }
-  const clear = [...new Set(turns.flatMap((turn) => turn.dirs ?? []))].sort((a, b) => b.split('/').length - a.split('/').length);
-  return { changes: [...states.values()], make: [], clear };
+/** Folders to take away, innermost first. */
+export const clearing = (dirs: string[]): string[] => [...new Set(dirs)].sort((a, b) => b.split('/').length - a.split('/').length);
+
+/** What takes the files from how a run left them to how it found them. */
+export function planBack(turn: Wrote): Plan | Refused {
+  if (turn.incomplete) return { ok: false, why: turn.incomplete };
+  return { changes: turn.files.map(({ file, before, after }) => ({ file, from: after, to: before })), make: [], clear: clearing(turn.dirs ?? []) };
 }
 
 /** What takes the files from how a run found them to how it left them. */

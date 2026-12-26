@@ -1,17 +1,17 @@
 # Writing source files
 
-Read this before you change `src/core`, or `direct.ts`, `texts.ts`, `restore.ts`, `record.ts`, `census.ts`, `ledger.ts` or `carry.ts` in `src/hub`. Paths are in `packages/lastword`. What a user is promised is in [What Last Word writes](../what-it-writes.md).
+Read this before you change `src/core`, or `direct.ts`, `texts.ts`, `restore.ts`, `record.ts`, `census.ts`, `ledger.ts`, `histories.ts`, `apart.ts`, `needed.ts` or `carry.ts` in `src/hub`. Paths are in `packages/lastword`. What a user is promised is in [What Last Word writes](../what-it-writes.md).
 
 ## Write two things, and only when certain
 
 Nothing the dev server runs writes a source file, but for:
 
 - **the words of a retyped text.** `placeFor` in `src/hub/direct.ts` decides whether the place is certain; `rewriteText` in `src/core/write.ts` makes the change;
-- **code that the hub's own agent wrote for a note**, put back or put in again exactly as it was, by `src/hub/restore.ts`.
+- **code that the hub's own agent wrote for a note**, taken out again, by `Ledger.putBack` in `src/hub/ledger.ts`. A version of a note is also put in again, exactly as it was.
 
 Each says no when it is not sure. The change then goes to the agent, which can read around the place.
 
-To widen either, add a test for the new case and one for its nearest refusal: in `test/write.test.js` or `test/direct.test.js` for words, in `test/restore.test.js` or `test/trial.test.js` for code. In the same commit, change [What Last Word writes](../what-it-writes.md) and [Safety](../safety.md).
+To widen either, add a test for the new case and one for its nearest refusal: in `test/write.test.js` or `test/direct.test.js` for words, in `test/apart.test.js`, `test/one-note.test.js`, `test/restore.test.js` or `test/trial.test.js` for code. In the same commit, change [What Last Word writes](../what-it-writes.md) and [Safety](../safety.md).
 
 (`lastword setup` writes your app's config, once, when you run it.)
 
@@ -44,15 +44,17 @@ An edit written directly is `landed` as soon as the file is saved, with `confirm
 
 ## Put code back only from a complete record
 
-The hub's own agent changes files. To undo that, the hub needs to know every file as it was before and after.
+The hub's own agent changes files. To undo that, the hub needs to know every file as it was before and after, and which note each change was for.
 
-1. Before a run on a note, it reads the project's files (`Census.gather` in `src/hub/census.ts`), a few at a time so that it goes on answering the page. A file that changes meanwhile is not known to the census. The agent starts once it is done.
-2. One run of the hub's own agent on edits goes at a time (`Runner` in `src/hub/runner.ts`), so no census is taken over another run's work.
-3. After the run, `recordTurn` in `src/hub/record.ts` plays the agent's tool calls on each file it named. The file is kept, whole, only if that gives exactly what the file holds now.
+1. **One note, one run** (`Work.takeRun`), so all that a run changes is for that note. [One note at a time](agent-and-safety.md#give-the-hubs-own-agent-one-note-at-a-time) says what else goes together.
+2. Before the run, the hub reads the project's files (`Census.gather` in `src/hub/census.ts`), a few at a time so that it goes on answering the page. A file that changes meanwhile is not known to the census. The agent starts once it is done. A run on texts gets a census only while there is a note that can be turned down (`Ledger.follows`).
+3. After the run, `Turn.end` in `src/hub/record.ts` plays the agent's tool calls on each file it named. The change of a file is kept, with its calls, only if that gives exactly what the file holds now.
+
+Last Word may write a file that the run has changed already: the person rejects another note, or retypes a text. What the run made of the file so far goes on record first (`Ledger.settle`).
 
 The record is marked `incomplete`, and never written from, when:
 
-- something else changed one of the files, or the run carried other edits;
+- something else changed one of the files during the run;
 - a file is outside the project, behind a link, not text, or larger than is kept;
 - a file may hold secrets;
 - the run was stopped before it had said all it changed, and a file it did not name has changed;
@@ -61,7 +63,25 @@ The record is marked `incomplete`, and never written from, when:
 
 Never repair such a record. The agent puts the code back instead.
 
-`.lastword/wrote` holds one file for each note, and at most 32 MB in all. The oldest notes are let go first, but not one that an agent has in hand or whose version is in the code.
+`.lastword/wrote` holds one file for each note, with what is known of its runs. `.lastword/files` holds one for each file, with its history. Together they take at most 32 MB. The oldest notes are let go first, but not one that an agent has in hand or whose version is in the code.
+
+## Take out one note's changes, and leave all others
+
+A file's history (`src/hub/histories.ts`) is what was made of it since the oldest note that can still be turned down, one change after another: for that note, for another, for a retyped text, or by someone who saved the file themselves. That last one is only found, when the file does not hold what its history says. It has no calls.
+
+When nothing else was changed in the file since the note, the file goes back to what it was, whole. Otherwise `without` in `src/hub/apart.ts` works out the file without the note. It gives an answer only when all of this holds:
+
+- The calls of every change, replayed on what the file held before it, give what it held after it.
+- The other changes replay without the note's, and each finds the text it replaced exactly once.
+- The note's calls, replayed on that, give what the file holds now. So neither was made in what the other wrote.
+- A change that was only found lies clear of the note's: between the two is a line that stands once in the file. Without such a line, equal lines can pass for one another.
+- Every way to read the changes leads to the same text.
+
+A change can need a note without touching its lines: it uses a class, an import or a file that only the note brought. `leftWanting` in `src/hub/needed.ts` looks for that in every file that was changed since. It says no too often rather than too seldom.
+
+One such file is enough, and nothing is written for the note at all. After a rejection the histories hold the files without that note, so the others can still be rejected, in any order. A note that is resolved keeps its changes in the histories while an older note is open.
+
+When you change `without`, try it on many made-up files as well: make a file, let several notes change it, take one out, and compare with the same changes made without that note.
 
 ## Check every file before writing any
 
@@ -79,10 +99,10 @@ Never repair such a record. The agent puts the code back instead.
 
 The hub keeps two records of its own agent's work on a note. Neither is ever told to a page.
 
-- **Whole files** (`Wrote`), for the hub itself. `Notes.reject` in `src/hub/notes.ts` writes back from them at once. The note is then marked `direct`, its thread gets a turn `by: 'lastword'`, and no agent is called.
+- **The histories of the files**, for the hub itself. `Notes.reject` in `src/hub/notes.ts` takes the note's changes out at once. The note is then marked `direct`, its thread gets a turn `by: 'lastword'`, and no agent is called. When the hub could not, it tries once more when the agent would take the note: what stood in the way, such as a version in the code, may be gone.
 - **Replacements** (`Made`), for an agent. They are read from the tool calls (`src/hub/claude.ts`), in order, including those of runs that were stopped or that put things back. Undone last first, they lead back to the original code. A list with a gap says so (`MadeLog.partial`), and the agent is told.
 
-A note that an agent of the person's own took (`Work.takeEdits`) or reported on is always put back by an agent, whatever is kept. With `direct` off, the hub puts nothing back.
+A note that an agent of the person's own took (`Work.take`) or reported on is always put back by an agent, whatever is kept. With `direct` off, the hub puts nothing back.
 
 ## Give each refusal a code
 

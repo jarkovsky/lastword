@@ -170,7 +170,7 @@ export class Work {
   /** Hands an agent all that waits for it, and what it took before and never reported: it would not ask if it were still on it. */
   take(agent: string): AgentWork {
     const again = [...this.offered(agent), ...this.askedFor(agent)].filter((item) => this.leftBy(agent, item)).map((item) => item.id);
-    const edits = this.takeEdits(agent, true);
+    const edits = this.begin(this.offered(agent), agent);
     const variations = this.takeVariations(agent, Infinity, true);
     const made = Object.fromEntries(edits.map((edit) => [edit.id, this.ledger.madeFor(edit.id)] as const).filter((one): one is [string, MadeLog] => !!one[1]));
     const lastWord = edits.length ? this.ledger.since(agent) : [];
@@ -184,9 +184,21 @@ export class Work {
     };
   }
 
-  /** Marks the edits that wait as worked on by an agent. `left` includes what it took before and never reported. */
-  takeEdits(agent: string, left = false): Edit[] {
-    const edits = this.offered(left ? agent : undefined);
+  /**
+   * What the hub's own agent does in its next run: one note alone, so that all the run changes is known to be for that
+   * note, or every other edit that waits, as none of those is turned down. A note that is to be put back goes first.
+   */
+  takeRun(): Edit[] {
+    // What kept Last Word from putting a note back itself may be over by now, as when a version was in the code.
+    const undone = this.ledger.direct ? this.offered().filter((edit) => edit.undo && !this.notes.putBack(edit)) : [];
+    if (undone.length) this.edits.changed();
+    const ready = this.offered();
+    const first = ready.find((edit) => edit.undo) ?? ready[0];
+    return this.begin(first?.kind === 'note' ? [first] : ready.filter((edit) => edit.kind !== 'note'), OWN_AGENT);
+  }
+
+  /** Marks edits as worked on by an agent, but for those it has in hand already. */
+  private begin(edits: Edit[], agent: string): Edit[] {
     const fresh = edits.filter((edit) => edit.status === 'sent');
     for (const edit of fresh) {
       edit.status = 'working';
@@ -269,20 +281,30 @@ export class Work {
       this.taken.delete(id);
       const edit = this.edits.get(id);
       if (edit?.status !== 'working') continue;
-      this.texts.settled(id);
-      if (messageOnPage(edit)) this.edits.drop(id);
-      else if (inRound(edit)) this.rounds.stop(edit);
-      else if (wrote.length && pinned(edit)) {
+      if (wrote.length && pinned(edit) && !inRound(edit)) {
         this.notes.stopped(edit, wrote);
         kept++;
-      } else {
-        this.notes.backOff(edit);
-        // A note stands as it was answered before, and does not wait.
-        if (this.edits.get(id)?.status === 'pending') back++;
-      }
+      } else if (this.unsend(edit)) back++;
     }
     this.edits.changed();
     return { back, kept };
+  }
+
+  /** The person stopped the hub's own agent: what it had not begun waits on the page again as well. Says how many edits do. */
+  stopWaiting(): number {
+    const back = this.edits.all().filter((edit) => edit.status === 'sent' && this.unsend(edit)).length;
+    this.edits.changed();
+    return back;
+  }
+
+  /** Takes an edit from an agent, or from those that wait for one. Says whether it waits to be sent again. */
+  private unsend(edit: Edit): boolean {
+    this.texts.settled(edit.id);
+    if (messageOnPage(edit)) this.edits.drop(edit.id);
+    else if (inRound(edit)) this.rounds.stop(edit);
+    else this.notes.backOff(edit);
+    // A note that was answered before stands as it was then, and does not wait.
+    return this.edits.get(edit.id)?.status === 'pending';
   }
 
   private heldBy(agent: string): string[] {

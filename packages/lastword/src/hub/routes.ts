@@ -120,8 +120,8 @@ export function routesOf(parts: Parts, runner: Runner | null, options: HubOption
     'POST /api/revert': ({ body }) => work.revert(said(body.id), said(body.newId)) ?? refuse(409, 'Only a finished edit can be reverted.'),
     'POST /api/recall': ({ body }) => {
       const id = said(body.id);
-      // A turn of a note's versions is the whole of a run of the hub's own agent: the run is stopped.
-      if (work.roundHolder(id) === OWN_AGENT) runner?.stop();
+      // No more versions are to be made: the run that builds one is stopped, and what else waits goes ahead.
+      if (work.roundHolder(id) === OWN_AGENT) runner?.end();
       return work.recall(id) ?? refuse(404, 'No such edit.');
     },
     'POST /api/dismiss': ({ body }) => ok(edits.dismiss((body.ids ?? []) as string[])),
