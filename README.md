@@ -6,6 +6,8 @@ Click a text and retype it. If Last Word is certain where the text is written, i
 
 It runs only in development, with Vite or the Next.js App Router.
 
+![A heading retyped on a page, with a card that shows the words before and after, and a Send button.](docs/images/editor.png)
+
 ## Try it
 
 You need Node.js 22.18 or newer in the 22 line, or 24.11 and newer, and [pnpm](https://pnpm.io).
