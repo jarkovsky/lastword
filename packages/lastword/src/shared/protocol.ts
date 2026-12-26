@@ -67,6 +67,8 @@ export interface EditTarget {
   parent?: string;
   /** Stamps of the enclosing components and elements, nearest first. */
   callers: string[];
+  /** The edit was made on what a version of a note put on the page, and the code has no such element while that version is out. */
+  gone?: true;
   /** Tag name of the element, lowercase. */
   tag: string;
   /** Nearby text that helps a reader place the element, such as the closest heading. */

@@ -1,10 +1,9 @@
 import { type Edit, inRound, offered } from '../shared/protocol.js';
+import { UNTOLD_MS } from './code.js';
 import type { Editor } from './editor.js';
 
 /** How long a page is given to draw the version that was put in the code. */
 const SETTLE_MS = 3000;
-/** The same when nothing tells that it has, as under Turbopack: after that long, what it shows is taken for the version. */
-const DRAWN_MS = 1500;
 
 /**
  * Which version of a note is on show: the one its code holds, so the page itself shows it, to hover, click and
@@ -49,7 +48,7 @@ export class Flip {
     const { session } = this.editor;
     if (session.code.shows(write)) return true;
     if (session.code.told) return false;
-    const left = this.askedAt + DRAWN_MS - performance.now();
+    const left = this.askedAt + UNTOLD_MS - performance.now();
     if (left > 0) session.later(left);
     return left <= 0;
   }

@@ -49,7 +49,8 @@ export class Finder {
     return normalize(this.session.overlay.wordsOf(element)).slice(0, most);
   }
 
-  candidates({ parent, callers, tag }: EditTarget): Candidates {
+  candidates({ parent, callers, tag, gone }: EditTarget): Candidates {
+    if (gone) return { elements: [] };
     if (!parent) return { elements: unstamped(tag, callers), loose: true };
     const stamped = elementsWithStamp(parent);
     const exact = stamped.filter((element) => renderedBy(element, [parent, ...callers]));
@@ -78,15 +79,20 @@ export class Finder {
   }
 
   private textsFor(edit: Edit): Text[] {
-    const { mirrors, overlay } = this.session;
+    const { code, mirrors, overlay } = this.session;
     const words = [normalize(edit.before), normalize(edit.after)];
     const fits = (node: Text): boolean => {
       const shows = overlay.editOn(node);
       return shows ? shows === edit.id : words.includes(normalize(node.data));
     };
-    const stamped = this.candidates(edit.target).elements.flatMap(directTextNodes);
-    const mirrored = mirrors.of(edit.id).filter((node) => node.isConnected);
-    return [...new Set([...overlay.textsOf(edit.id), ...[...stamped, ...mirrored].filter(fits)])];
+    const mirrored = mirrors.of(edit.id).filter((node) => node.isConnected && fits(node));
+    const shown = [...overlay.textsOf(edit.id), ...mirrored];
+    // The hub moves the places of an edit with the code. A page that has yet to take that code may have another element there.
+    if (code.behind) return [...new Set(shown)];
+    const { elements, exact } = this.candidates(edit.target);
+    const stamped = elements.flatMap(directTextNodes).filter(fits);
+    // Found at its own place, it is nowhere else but where the same words of the code are shown.
+    return [...new Set([...(exact && stamped.length ? mirrored : shown), ...stamped])];
   }
 
   /** How many places on this page an edit changes. */

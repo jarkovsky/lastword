@@ -42,7 +42,7 @@ What your code was is saved before a version goes in. If that cannot be done, fo
 
 Last Word swaps or takes out a version only if every file it changed is still exactly as it put it in. If you saved one of them meanwhile, it writes nothing, and the card names the file. **Use this one** then keeps the code as it is, and **Put the code back** asks the agent to undo the version. If you undid the version yourself, for example with `git checkout`, it is out.
 
-You can go on meanwhile. A text you retype, or another note you reject, is written into your code without the version, and the version is put in again. If it no longer fits, it stays out and its tab says why. The agent gets nothing while a version is in your code: what you send goes out once the version is out or you have chosen it. The agent's card then says "1 waiting for version 2".
+You can go on meanwhile. A text you retype, or another note you reject, is written into your code without the version, and the version is put in again. What you make on something that only a version has goes with that version: it is marked on the page again when you flip back. If it no longer fits, it stays out and its tab says why. The agent gets nothing while a version is in your code: what you send goes out once the version is out or you have chosen it. The agent's card then says "1 waiting for version 2".
 
 ### What else a version changes
 

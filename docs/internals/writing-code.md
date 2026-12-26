@@ -94,7 +94,7 @@ The reason is kept on the edit as `notWritten`. Never show the dev server's own 
 
 When code around a note's element changes, the note must follow it or say it is lost. There are three ways to follow, tried in this order. None of them guesses.
 
-1. **The hub carries the place across the change** (`carryPlaces` in `src/hub/carry.ts`). It needs the whole file before and after, so it works for what its own agent was seen to write and for what Last Word wrote itself.
+1. **The hub carries the place across the change** (`carryPlaces` in `src/hub/carry.ts`). It needs the whole file before and after, so it works for what its own agent was seen to write and for what Last Word wrote itself. Retyped texts are carried in the same way, with the place of their words.
 2. **The page counts elements of the same tag in the file** (`EditTarget.among`, read by `Finder.placed` in `src/client/finder.ts`). There must be as many as before, and every other one must read as it did.
 3. **The page counts elements written at the same place** (`Look.index`), such as the cards of a list. There must be as many as when the picture was taken.
 

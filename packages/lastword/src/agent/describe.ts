@@ -117,6 +117,7 @@ function describePlace({ kind, target, resolution }: Pick<Edit, 'kind' | 'target
   else if (kind !== 'text' && resolution?.kind === 'literal') element.firstWordsAt = placeOf(seen, resolution.source);
   if (target.callers.length) element.inside = target.callers.slice(0, MAX_CALLERS).map((stamp) => stampOf(seen, stamp));
   if (target.context) element.near = cut(target.context, 120);
+  if (target.gone) element.onlyIn = 'a version of a note that is not in the code any more';
   return { ...(kind === 'text' ? describeSource(resolution, seen) : {}), element };
 }
 

@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { OWN_AGENT } from '../dist/hub/agents.js';
+import { describeEdit } from '../dist/agent/describe.js';
 import { openProject } from '../dist/hub/project.js';
 import { replaceOnce } from '../dist/hub/replace.js';
 import { filesOf } from '../dist/hub/said.js';
@@ -404,6 +405,90 @@ test('a text from a list that a version changed elsewhere is written where the p
   assert.deepEqual(it.note('t3').notWritten, { code: 'holds-version' });
   it.show('title', 0);
   it.asOriginal();
+});
+
+test('what was made on an element that only a version has is given no other place once that version is out', () => {
+  const it = project();
+  ask(it, 'title', 'h1', HEADINGS);
+  it.show('title', 1);
+  const there = stampOf(it.read('src/App.tsx'), 'src/App.tsx', '<b>');
+  it.hub.work.save(pinned('line', 'b', there, { before: 'New', target: { parent: there, callers: ['src/App.tsx:5:5', 'src/main.tsx:4:3'], tag: 'b' } }));
+  it.hub.work.save(typed(it, 't1', 'b', 'New', 'Fresh'));
+  const places = () => ['line', 't1'].map((id) => [it.note(id).target.parent, it.note(id).target.gone]);
+
+  // Its line now holds the heading, which nobody said anything of.
+  it.show('title', 0);
+  assert.deepEqual(places(), [[undefined, true], [undefined, true]]);
+  assert.deepEqual(it.note('line').target.callers, ['src/App.tsx:5:5', 'src/main.tsx:4:3'], 'what is around it is there');
+  it.show('title', 2);
+  assert.deepEqual(places(), [[undefined, true], [undefined, true]]);
+  it.show('title', 1);
+  assert.deepEqual(places(), [[there, undefined], [there, undefined]], 'the version has them again');
+  // The version steps aside for another text, and comes back.
+  it.hub.work.save(typed(it, 't2', 'footer', 'Made with care', 'Made by hand'));
+  it.hub.work.send(['t2']);
+  assert.equal(it.note('t2').status, 'landed');
+  assert.deepEqual(places(), [[there, undefined], [there, undefined]]);
+  const { target } = it.note('t2');
+  it.show('title', 0);
+  assert.deepEqual([it.note('t2').target.parent, it.note('t2').target.gone], [stampOf(it.read('src/App.tsx'), 'src/App.tsx', '<footer'), undefined], 'one that landed is followed by its element alone');
+  it.show('title', 1);
+  assert.deepEqual(it.note('t2').target, target);
+
+  // The hub is killed, and takes the version out as it starts again.
+  it.hub.edits.save();
+  it.open();
+  assert.equal(it.read('src/App.tsx'), APP.replace('Made with care', 'Made by hand'));
+  assert.deepEqual(places(), [[undefined, true], [undefined, true]]);
+  it.hub.work.send(['line', 't1']);
+  assert.deepEqual(it.note('t1').notWritten, { code: 'version-gone' });
+  const [line] = it.hub.work.take('mine').edits;
+  const { element } = describeEdit(line, it.root, it.root);
+  assert.deepEqual([element.at, element.inside, element.onlyIn], [undefined, ['src/App.tsx:5:5', 'src/main.tsx:4:3'], 'a version of a note that is not in the code any more']);
+});
+
+test('a text that was typed and not sent stays with its element while versions are flipped', () => {
+  const app = APP.replace('<Plans />', '<ul>\n        <li>Paid in full</li>\n        <li>Paid in full</li>\n        <li>Paid in full</li>\n      </ul>');
+  const link = 'export const Join = () => <a href="/signup">Create an account</a>;\n';
+  const it = project({ 'src/App.tsx': app, 'src/styles.css': CSS, 'src/Join.tsx': link });
+  ask(it, 'title', 'h1', [HEADINGS[0], { says: 'A label', changes: [to('src/App.tsx', "import { Plans } from './Plans';", "const label = 'Create an account';"), to('src/App.tsx', 'Plans for every team', '{label}')] }], app);
+  const second = (what) => stampOf(it.read('src/App.tsx'), 'src/App.tsx', '<li', 1) === it.note('t1').target.parent || assert.fail(what);
+  it.hub.work.save({ ...typed(it, 't1', 'li', 'Paid in full', 'Paid'), target: { parent: stampOf(app, 'src/App.tsx', '<li', 1), callers: [], tag: 'li' } });
+  const { source } = it.note('t1').resolution;
+  it.show('title', 1);
+  second('a line came in above it');
+  assert.equal(it.note('t1').resolution.source.line, source.line + 1);
+  it.show('title', 2);
+  second('and went');
+  it.show('title', 0);
+  assert.deepEqual(it.note('t1').resolution.source, source);
+  it.show('title', 1);
+  it.hub.work.send(['t1']);
+  it.show('title', 0);
+  assert.deepEqual(it.read('src/App.tsx').match(/<li>.*<\/li>/g), ['<li>Paid in full</li>', '<li>Paid</li>', '<li>Paid in full</li>']);
+
+  // Its own element and its words are certain, and what is around them is not: that is enough to write it.
+  it.show('title', 2);
+  const text = typed(it, 't3', 'footer', 'Made with care', 'Made by hand');
+  it.hub.work.save({ ...text, target: { ...text.target, callers: ['src/App.tsx:1:1'] } });
+  it.show('title', 0);
+  assert.deepEqual(it.note('t3').target, { parent: stampOf(it.read('src/App.tsx'), 'src/App.tsx', '<footer'), callers: [], tag: 'footer' });
+  it.hub.work.send(['t3']);
+  assert.equal(it.note('t3').status, 'landed');
+  it.show('title', 2);
+  const back = typed(it, 't4', 'footer', 'Made by hand', 'Made with care');
+  it.hub.work.save({ ...back, target: { ...back.target, callers: ['src/App.tsx:1:1'] } });
+  it.hub.work.send(['t4']);
+  assert.equal(it.note('t4').status, 'landed', 'also under the version');
+  it.show('title', 0);
+
+  // The words of this one are only in the version. Without it, the one place that has them is another element's.
+  it.show('title', 2);
+  it.hub.work.save(typed(it, 't2', 'h1', 'Create an account', 'Join us'));
+  it.show('title', 0);
+  it.hub.work.send(['t2']);
+  assert.deepEqual([it.note('t2').status, it.note('t2').notWritten], ['sent', { code: 'version-gone' }]);
+  assert.equal(it.read('src/Join.tsx'), link);
 });
 
 test('a file with Windows line ends and a byte-order mark takes a version of several lines, and keeps both', () => {

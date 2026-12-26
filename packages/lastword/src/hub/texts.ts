@@ -76,7 +76,10 @@ export class Texts {
     if (!edits.length) return done;
     this.index.refresh(true);
     // All are placed before any is written: a write moves what the page's stamps name.
-    const placed = edits.map((edit): Placed => ({ edit, place: placeFor(this.index, edit, packages, stampsFrom) }));
+    const placed = edits.map((edit): Placed => {
+      const { gone } = edit.target;
+      return { edit, place: gone ? { why: this.trial.live() ? 'holds-version' : 'version-gone' } : placeFor(this.index, edit, packages, stampsFrom) };
+    });
     const under = (place: Placed['place']): place is Place => !('why' in place) && this.trial.holds(place.source.file);
     this.writeAll(placed.filter(({ place }) => !under(place)), done);
     // The page shows the version that is in the code, and the words are to outlast it: they go where they stand without it.

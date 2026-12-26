@@ -1,9 +1,11 @@
+import { isDeepStrictEqual } from 'node:util';
 import { parseStamp } from '../core/stamp.js';
-import type { Edit, SourceRange } from '../shared/protocol.js';
+import type { Edit, Resolution, SourceRange } from '../shared/protocol.js';
+import type { FileTurn } from './record.js';
 
 /**
- * Follows an element through a change of its file, from the whole text before and after. Edits hold the places of
- * their elements (`file:line:column`), which a change above an element moves.
+ * Follows an element, and words of the code, through a change of their file, from the whole text before and after. Edits
+ * hold the places of their elements (`file:line:column`) and of their words, which a change above them moves.
  */
 
 /** A file as it was and as it is: null for no file. */
@@ -42,70 +44,133 @@ function sidesOf(change: FileChange, from: string, to: string): Sides {
   return sides;
 }
 
-/** Where the element of a note is written: its own place, and those of what is around it, nearest first. */
-export type Places = Pick<Edit['target'], 'parent' | 'callers'>;
+/** Where the element of an edit is written, by its own place and those of what is around it, nearest first, and where its words are. */
+export type Places = Pick<Edit['target'], 'parent' | 'callers' | 'gone'> & Pick<Edit, 'resolution'>;
 
-const placesOf = ({ target: { parent, callers } }: Edit): Places => ({ ...(parent ? { parent } : {}), callers });
+/** The words an edit starts from stand in the code until they are changed for it. */
+const wordsStand = ({ status }: Edit): boolean => status !== 'applied' && status !== 'landed';
 
-const same = (one: Places, other: Places): boolean => one.parent === other.parent && one.callers.length === other.callers.length && one.callers.every((stamp, index) => stamp === other.callers[index]);
+const placesOf = (edit: Edit): Places => {
+  const { parent, callers, gone } = edit.target;
+  return { ...(parent ? { parent } : {}), callers, ...(gone ? { gone } : {}), ...(edit.resolution && wordsStand(edit) ? { resolution: edit.resolution } : {}) };
+};
 
-/** Where places are after the changes, by file, or null when one of them is not certain. */
-function carried({ parent, callers }: Places, changed: Map<string, FileChange>): Places | null {
-  const moved = carryStamps(parent ? [parent, ...callers] : callers, changed);
-  return moved && (parent ? { parent: moved[0], callers: moved.slice(1) } : { callers: moved });
-}
+const sameElement = (one: Places, other: Places): boolean => isDeepStrictEqual({ ...one, resolution: 0 }, { ...other, resolution: 0 });
 
-const byFile = (changes: FileChange[]): Map<string, FileChange> => new Map(changes.filter((change) => change.from !== change.to).map((change) => [change.file, change]));
+type Changed = Map<string, FileChange>;
+const byFile = (changes: FileChange[]): Changed => new Map(changes.filter((change) => change.from !== change.to).map((change) => [change.file, change]));
 const backward = (changes: FileChange[]): FileChange[] => changes.map(({ file, from, to }) => ({ file, from: to, to: from }));
 
-/** Pins a note to other places, and says whether they are other. */
-function pinTo(note: Edit, places: Places): boolean {
-  if (same(placesOf(note), places)) return false;
-  note.target = { ...note.target, parent: places.parent, callers: places.callers };
+/** Where places are after the changes, or null when one of them is not certain. */
+function carried({ parent, callers, gone, resolution }: Places, changed: Changed): Places | null {
+  if (gone) return { callers: certain(callers, changed), gone };
+  const own = parent && carryStamps([parent], changed);
+  const around = carryStamps(callers, changed);
+  const words = resolution && carryWords(resolution, changed);
+  if ((parent && !own) || !around || (resolution && !words)) return null;
+  return { ...(own ? { parent: own[0] } : {}), callers: around, ...(words ? { resolution: words } : {}) };
+}
+
+const certain = (stamps: string[], changed: Changed): string[] => stamps.flatMap((stamp) => carryStamps([stamp], changed) ?? []);
+
+/**
+ * What is left of an edit's places when one of them is not certain. Its element says enough by itself. A text that is not
+ * written yet needs its words too, and only those in the element itself are found without what is around it.
+ */
+function rest(edit: Edit, { parent, callers, resolution }: Places, changed: Changed): Places {
+  const [own] = parent ? certain([parent], changed) : [];
+  const words = resolution && carryWords(resolution, changed);
+  const inside = words?.kind === 'literal' && words.confidence === 'exact' && !words.attribute;
+  const around = certain(callers, changed);
+  if (!own || (edit.kind === 'text' && wordsStand(edit) && !inside)) return { callers: around, gone: true };
+  return { parent: own, callers: around, ...(words ? { resolution: words } : {}) };
+}
+
+/** Where the words of an edit are after the changes, or null when one place is not certain. */
+function carryWords(resolution: Resolution, changed: Changed): Resolution | null {
+  const carry = (range: SourceRange): SourceRange | null => {
+    const change = changed.get(range.file);
+    return change ? carryRange(range, change) : range;
+  };
+  if (resolution.kind === 'data') return resolution;
+  if (resolution.kind === 'ambiguous') {
+    const candidates = resolution.candidates.flatMap((range) => carry(range) ?? []);
+    return candidates.length === resolution.candidates.length ? { ...resolution, candidates } : null;
+  }
+  const source = carry(resolution.source);
+  return source && { ...resolution, source };
+}
+
+/** Gives an edit other places, and says whether they are other. */
+function pinTo(edit: Edit, places: Places): boolean {
+  const words = wordsStand(edit);
+  if (sameElement(placesOf(edit), places) && (!words || isDeepStrictEqual(edit.resolution, places.resolution))) return false;
+  const { gone: _, ...target } = edit.target;
+  edit.target = { ...target, parent: places.parent, callers: places.callers, ...(places.gone ? { gone: true } : {}) };
+  if (words) edit.resolution = places.resolution;
   return true;
 }
 
-/** Moves the places of each note along with the changes, and says whether one moved. A note not certain in full keeps its places. */
-export function carryPlaces(notes: Edit[], changes: FileChange[]): boolean {
+/** Moves the places of each edit along with the changes, and says whether one moved. One not certain in full keeps its places. */
+export function carryPlaces(edits: Edit[], changes: FileChange[]): boolean {
   const changed = byFile(changes);
-  return notes.map((note) => pinTo(note, carried(placesOf(note), changed) ?? placesOf(note))).includes(true);
+  return edits.map((edit) => pinTo(edit, carried(placesOf(edit), changed) ?? placesOf(edit))).includes(true);
 }
 
-/** Where the element of an edit was before the changes, or null when that is not certain. */
-export const placesBefore = (edit: Edit, changes: FileChange[]): Places | null => carried(placesOf(edit), byFile(backward(changes)));
+/** Where an edit was before the changes, or null when that is not certain. A text that is written in its own element needs no more than that. */
+export function placesBefore(edit: Edit, changes: FileChange[]): Places | null {
+  const back = byFile(backward(changes));
+  const places = carried(placesOf(edit), back) ?? (edit.kind === 'text' ? rest(edit, placesOf(edit), back) : null);
+  return places?.gone ? null : places;
+}
 
 /** Where a text of a file started before the changes, or null when that is not certain. */
-export function textBefore({ file, start, end }: SourceRange, changes: FileChange[]): number | null {
-  const change = byFile(backward(changes)).get(file);
-  if (!change) return start;
-  const { from, to } = change;
-  if (from === null || to === null) return null;
-  const text = from.slice(start, end);
-  return carryOffset(from, to, sidesOf(change, from, to), start, text, (one, at) => one.startsWith(text, at));
+export function textBefore(source: SourceRange, changes: FileChange[]): number | null {
+  const change = byFile(backward(changes)).get(source.file);
+  return change ? (carryRange(source, change)?.start ?? null) : source.start;
+}
+
+/** Where an edit is in a version that `changed` puts in. A note that is not certain keeps its places, for the page to find it by its kind and its words. */
+const within = (edit: Edit, places: Places, changed: Changed): Places => carried(places, changed) ?? (edit.kind === 'note' ? places : rest(edit, places, changed));
+
+/** What was made on something only a version has: where that was, with the files as the version left them. */
+export interface Lost {
+  on: FileTurn[];
+  places: Places;
+}
+
+/** Remembers where an edit is in a version. */
+export const lostWith = (edit: Edit, on: FileTurn[]): Lost => ({ on, places: placesOf(edit) });
+
+/** Gives an edit the place it had in a version, which is in the code again and now leaves the files as in `files`. */
+export function findAgain(edit: Edit, { on, places }: Lost, files: FileTurn[]): void {
+  const changes = on.map(({ file, after }): FileChange => ({ file, from: after, to: files.find((one) => one.file === file)?.after ?? null }));
+  const now = carried(places, byFile(changes));
+  if (now) pinTo(edit, now);
 }
 
 /**
- * Where each note is pinned in the code without the version `changes` puts in. `before` holds where they were when it
- * went in: they go back to exactly that. A note made since is followed back out of the version.
+ * Where each edit is in the code without the version `changes` puts in. `before` holds where they were when it went in:
+ * they go back to exactly that. One made since is followed back out of the version.
  */
-export function placesWithout(notes: Edit[], before: Record<string, Places>, changes: FileChange[]): Record<string, Places> {
+export function placesWithout(edits: Edit[], before: Record<string, Places>, changes: FileChange[]): Record<string, Places> {
   const there = byFile(changes);
   const back = byFile(backward(changes));
   return Object.fromEntries(
-    notes.map((note) => {
-      const now = placesOf(note);
-      const was = before[note.id];
+    edits.map((edit) => {
+      const now = placesOf(edit);
+      const was = before[edit.id];
       // One that was sent again meanwhile has places of its own.
-      const kept = was && (same(now, was) || same(now, carried(was, there) ?? was));
-      return [note.id, kept ? was : (carried(now, back) ?? now)];
+      const kept = was && (sameElement(now, was) || sameElement(now, within(edit, was, there)));
+      return [edit.id, kept ? was : (carried(now, back) ?? rest(edit, now, back))];
     }),
   );
 }
 
-/** Pins each note to where `before` says it is in the code without a version, as `changes` moves it. */
-export function pinNotes(notes: Edit[], before: Record<string, Places>, changes: FileChange[]): void {
+/** Pins each edit to where `before` says it is in the code without a version, as `changes` moves it. */
+export function pinEdits(edits: Edit[], before: Record<string, Places>, changes: FileChange[]): void {
   const changed = byFile(changes);
-  for (const note of notes) if (before[note.id]) pinTo(note, carried(before[note.id], changed) ?? before[note.id]);
+  for (const edit of edits) if (before[edit.id]) pinTo(edit, within(edit, before[edit.id], changed));
 }
 
 /**
@@ -131,6 +196,20 @@ export function carryStamps(stamps: string[], changes: Map<string, FileChange>):
     carried.push(`${place.file}:${line + 1}:${moved - sides.toStarts[line] + 1}`);
   }
   return carried;
+}
+
+/** Where a stretch of a file is after a change of it, or null when that is not certain. */
+function carryRange(range: SourceRange, change: FileChange): SourceRange | null {
+  const { from, to } = change;
+  if (from === null || to === null) return null;
+  const sides = sidesOf(change, from, to);
+  const text = from.slice(range.start, range.end);
+  const start = carryOffset(from, to, sides, range.start, text, (one, at) => one.startsWith(text, at));
+  if (start === null) return null;
+  const end = start + text.length;
+  const line = lineAt(sides.toStarts, start);
+  const endLine = lineAt(sides.toStarts, end);
+  return { file: range.file, start, end, line: line + 1, column: start - sides.toStarts[line] + 1, endLine: endLine + 1, endColumn: end - sides.toStarts[endLine] + 1 };
 }
 
 /**

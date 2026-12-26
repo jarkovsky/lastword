@@ -23,6 +23,8 @@ const RELOAD_MS = 1500;
 const RELOAD_AGAIN_MS = 1000;
 /** How long a dev server is given to take a write. After that nothing is known of the write, as without a dev server that listens. */
 const TAKEN_MS = 4000;
+/** How long a page is given to take a write when nothing tells that it has, as under Turbopack. */
+export const UNTOLD_MS = 1500;
 /** How long the next version waits, at most, for the page to have the one before. */
 const ARRIVES_MS = 1000;
 
@@ -121,6 +123,17 @@ export class Code {
     if (!loadedAfter && !(page && page.run === state.run && page.has >= number)) return false;
     if (!this.since.has(number)) this.since.set(number, loadedAfter ? 0 : performance.now());
     return true;
+  }
+
+  /** Whether the page may still run code from before the last write. */
+  get behind(): boolean {
+    const { state } = this;
+    if (!state?.written || this.has(state.written)) return false;
+    if (this.told) return true;
+    // Nothing tells when the page has it: it is given the time that takes.
+    const left = this.takenAt + UNTOLD_MS - performance.now();
+    if (left > 0) this.session.later(left);
+    return left > 0;
   }
 
   /** Whether what the page shows is what write `number` made: the page has it, and the framework had the time to draw it. */

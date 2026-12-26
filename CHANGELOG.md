@@ -14,7 +14,7 @@ After an update, restart your dev server.
 - **Versions of an element are the real thing.** Flipping puts each version into your code, and your running page shows it: hover it, click it, resize it. No pictures are taken, and no page has to stay open while versions are made. The agent says all of them in one run and changes no file. **Try it** is gone, since flipping is trying. An agent session of your own makes versions the same way.
 - **Flipping keeps up with the arrow keys**, and with Vite no frame shows half of a version. The same goes for any change of a component together with its style sheet that Last Word or the agent writes at once.
 - **Your code is safe under a version.** One version is in your code at a time, in the whole project. What was there is on disk before it goes in, and comes back byte for byte, also after a crash.
-- A text you retype, or another note you reject, is written at once while a version is on show. The version steps aside for it.
+- A text you retype, or another note you reject, is written at once while a version is on show. The version steps aside for it. What waits to be sent stays with its element while you flip.
 - A version that does not fit your code is asked for once more by itself. Versions work in files with Windows line ends.
 - **A version that does not run says so.** Its tab gets a red mark, and the card says what went wrong. Flip on, and the page is right again without loading.
 - **A version that changes more than its element says so:** a component that is also used elsewhere, or a style rule that applies to other elements on the page.

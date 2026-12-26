@@ -25,6 +25,7 @@ const TEXT = {
   'unsafe-file': 'the file they are in could not be changed safely',
   'across-texts': 'the words changed across more than one part of the element',
   'holds-version': 'these words are part of a version of a note that is in the code just now',
+  'version-gone': 'these words were part of a version of a note, and that version is not in the code any more',
   'writes-nothing': 'the dev server is set to write nothing itself',
   'not-shown': 'the page did not show the words written into the code',
   unknown: 'Last Word was not sure where these words are written',

@@ -106,9 +106,14 @@ export class Edits extends EventEmitter<{ change: []; drop: [Edit] }> {
     if (edit.kind === 'note' && aboutPage(edit)) this.log('person', edit.note ?? '');
   }
 
-  /** Moves the places that notes are pinned to along with a change of their files, so that each element is found again. */
+  /** The edits made on an element of the page, which have places in the code. */
+  placed(): Edit[] {
+    return this.all().filter((edit) => !aboutPage(edit));
+  }
+
+  /** Moves the places of edits along with a change of their files, so that each element is found again. */
   carry(changes: FileChange[]): void {
-    if (carryPlaces(this.all().filter(pinned), changes)) this.changed();
+    if (carryPlaces(this.placed(), changes)) this.changed();
   }
 
   /** Adds a line to what the person can follow of the agent's work. */

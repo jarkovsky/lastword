@@ -52,7 +52,11 @@ export class Work {
     // Only the hub says which clips there are: an agent is pointed at their files.
     saved.clip = existing?.clip;
     saved.thread = edit.thread?.map(({ clip: _, ...turn }) => turn);
-    if (saved.kind !== 'text' && !saved.target.parent && !saved.resolution) {
+    if (saved.kind === 'text') {
+      // The page may have asked before the code last changed. A version that goes in or out moves this place along.
+      const found = this.index.resolve({ text: saved.before, parent: saved.target.parent, callers: saved.target.callers });
+      saved.resolution = found.kind === 'data' ? undefined : found;
+    } else if (!saved.target.parent && !saved.resolution) {
       // An element with no place of its own, as a Markdown file renders them: it is found by its first words.
       const words = firstWords(saved.beforeHtml ?? '') || saved.before;
       const found = words ? this.index.resolve({ text: words, callers: saved.target.callers }) : undefined;

@@ -1,8 +1,8 @@
 import { type Change, type Edit, type SourceRange, type Versions, inRound, offered } from '../shared/protocol.js';
 import type { BackReason, Refusal } from '../shared/why.js';
-import { type FileChange, pinNotes, placesBefore, placesWithout, textBefore } from './carry.js';
+import { type FileChange, type Lost, type Places, findAgain, lostWith, pinEdits, placesBefore, placesWithout, textBefore } from './carry.js';
 import type { DevServers } from './devservers.js';
-import { type Edits, type InRound, holdsVersion, pinned } from './edits.js';
+import { type Edits, type InRound, holdsVersion } from './edits.js';
 import type { Ledger } from './ledger.js';
 import { type InCode, LIVE_FILE, type LiveRecord, dropLive, readLive, saveLive } from './live.js';
 import { type Wrote, incomplete } from './record.js';
@@ -41,6 +41,8 @@ export class Trial {
   goneMs = 8_000;
   /** Notes whose versions an agent says that reads the files itself, as one of the person's own does. */
   readonly readFor = new Set<string>();
+  /** Where edits were that were made on what only a version has, by their ids. The code without it has no place for them. */
+  private readonly lost = new Map<string, { id: string; number: number } & Lost>();
   /** The version in the code, with what puts the code back. */
   private held: LiveRecord | null = null;
   /** The page that shows it, and the wait for it to come back once it is gone. */
@@ -110,8 +112,8 @@ export class Trial {
       into = { id, number, wrote };
     }
 
-    const notes = this.edits.all().filter(pinned);
-    const places = placesWithout(notes, held?.places ?? {}, changesOf(held?.into));
+    const edits = this.edits.placed();
+    const places = this.placesWithout(edits);
     if (into && !saveLive(root, { into, ...(held ? { out: held.into } : {}), places })) return this.refuse(edit, { code: 'write-failed', file: LIVE_FILE });
     const done = this.ledger.put(planSwap(out as Wrote | undefined, into?.wrote), edit);
     if (!done.ok) {
@@ -122,7 +124,8 @@ export class Trial {
     }
 
     this.held = into ? { into, places } : null;
-    pinNotes(notes, places, changesOf(into));
+    pinEdits(edits, places, changesOf(into));
+    if (into) this.foundAgain(into);
     if (held) this.isOut(held.into);
     if (into) {
       Object.assign(versions, { live: number, refused: undefined });
@@ -147,6 +150,23 @@ export class Trial {
     if (!changes) return { why: { code: 'no-record' } };
     const atWork = this.edits.all().some((edit) => edit.status === 'working' && (edit.versions?.turn !== 'make' || this.readFor.has(edit.id)));
     return atWork ? { why: { code: 'agent-at-work' } } : { changes };
+  }
+
+  /** Where each edit is in the code without the version that is in it. One made on what only the version has is remembered, for when it goes in again. */
+  private placesWithout(edits: Edit[]): Record<string, Places> {
+    const { into, places: before = {} } = this.held ?? {};
+    const places = placesWithout(edits, before, changesOf(into));
+    if (into) for (const edit of edits) if (places[edit.id].gone && !edit.target.gone) this.lost.set(edit.id, { ...into, ...lostWith(edit, into.wrote.files) });
+    return places;
+  }
+
+  /** What was made on something only this version has is on the page again. */
+  private foundAgain({ id, number, wrote }: InCode): void {
+    for (const [of, lost] of this.lost) {
+      const edit = this.edits.get(of);
+      if (!edit?.target.gone) this.lost.delete(of);
+      else if (lost.id === id && lost.number === number) findAgain(edit, lost, wrote.files);
+    }
   }
 
   /** Takes the version the code holds out, and says whether none is in. When that is not certain, nothing is written. */
@@ -201,7 +221,7 @@ export class Trial {
   /** An edit made on the page as the version shows it, with the places it has in the code without that, or null when they are not certain. */
   without(edit: Edit): Edit | null {
     const places = placesBefore(edit, changesOf(this.held?.into));
-    return places && { ...edit, target: { ...edit.target, ...places } };
+    return places && { ...edit, target: { ...edit.target, parent: places.parent, callers: places.callers } };
   }
 
   /** Where a text that the code holds now starts in its file without the version, or null when that is not certain. */
@@ -230,7 +250,9 @@ export class Trial {
   putBack(): void {
     const held = this.held;
     if (!held) return;
-    pinNotes(this.edits.all().filter(pinned), held.places, []);
+    const edits = this.edits.placed();
+    // A hub that was killed may have left the places of another version in the state: those on record stand.
+    pinEdits(edits, { ...this.placesWithout(edits), ...held.places }, []);
     this.held = null;
     this.isOut(held.into);
     this.edits.save();

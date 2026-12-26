@@ -111,6 +111,20 @@ export class Overlay {
     );
   }
 
+  /** Has only these texts show an edit: any other goes back to what the framework rendered. */
+  keepOn(id: string, nodes: Text[]): void {
+    const others = this.textsOf(id).filter((node) => !nodes.includes(node));
+    if (others.length) this.writing(() => others.forEach((node) => this.giveBack(node)));
+  }
+
+  private giveBack(node: Text): void {
+    const { truth } = this.overrides.get(node)!;
+    // A text that shows something for a moment goes back to the framework's words once that moment is over.
+    if (this.trial.has(node)) this.trial.set(node, truth);
+    else if (node.isConnected) node.data = truth;
+    this.overrides.delete(node);
+  }
+
   /** Has a block edit shown by a copy in the block's place. */
   cover(edit: Edit, block: HTMLElement): void {
     const clone = copyOf(block);
@@ -124,10 +138,8 @@ export class Overlay {
     this.writing(() => {
       for (const [node, override] of this.overrides) {
         if (override.editId !== id) continue;
-        // A text that shows something for a moment goes back to the framework's words once that moment is over.
-        if (restore && this.trial.has(node)) this.trial.set(node, override.truth);
-        else if (restore && node.isConnected) node.data = override.truth;
-        this.overrides.delete(node);
+        if (restore) this.giveBack(node);
+        else this.overrides.delete(node);
       }
     });
     this.session.mirrors.forget(id);
