@@ -54,7 +54,7 @@ No test starts the real Claude Code or a real code editor. Please keep it that w
 - **One thing in each pull request.** A fix and a refactoring are two.
 - **A test for every bug.** It fails before the fix and passes after.
 - **A real browser for anything in the editor.** Try both demos, and add a browser test for what only real input shows.
-- **Docs in the same pull request.** If a user would notice the change, add a line to [CHANGELOG.md](CHANGELOG.md) under "Unreleased".
+- **Docs in the same pull request.** If a user would notice the change, add a line to [CHANGELOG.md](CHANGELOG.md) under "Unreleased", at the top. Add that heading when the last version is there.
 - **A plain description.** Say what was wrong, what you did, and how you checked it. A screenshot helps for anything you can see.
 
 Keep comments for the why, in a line or two.
