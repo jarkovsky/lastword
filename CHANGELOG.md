@@ -10,6 +10,7 @@ After an update, restart your dev server.
 - **Reject is back at once** when Last Word puts the code back itself: the page has the old code in a fraction of a second.
 - **A file you save yourself is there too.** When you load the page or come back to it, Last Word looks for files that were saved without Vite hearing of it: in your code editor, by git, or by an agent session of your own.
 - A page that missed a change is brought up to date by itself. So is one that ran an older code last, which can happen when a file changes twice within a moment. The card no longer says that the page "may not have the code" when it is known to have it.
+- A note's card no longer says that an element looks the same when the change moved it.
 - With Next.js on Turbopack, on a computer that tells of saved files late, Turbopack is set to look at the files itself. It says so when the dev server starts. `LASTWORD_POLL=off` turns that off.
 - An editor that you left open is there sooner on the first load after an update. The browser asks for all of its scripts at once.
 - **Hold to see original** no longer stays away from a note's card that you closed and opened again while the picture was on its way.
