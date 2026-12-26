@@ -31,11 +31,7 @@ interface Picking {
   toggle: () => void;
 }
 
-/**
- * One button for the model and how hard it thinks, and the menu it opens, with a column for each.
- * The menu stays open while both are picked, and goes on Escape or a press anywhere else.
- * Each button names its line with `data-line`: `choice` for the button, `model:<name>` and `effort:<name>` for the lines.
- */
+/** One button for the model and how hard it thinks, and the menu it opens. The menu stays open while both are picked. */
 export function modelPicker({ model, effort, open, fresh, pick, toggle }: Picking): HTMLElement {
   const name = (all: [string, string][], value: string): string => all.find(([known]) => known === value)?.[1] ?? value;
   const column = (title: string, key: 'model' | 'effort', all: [string, string][], now: string): HTMLElement => {

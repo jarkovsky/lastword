@@ -1,92 +1,45 @@
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join, posix, relative, sep } from 'node:path';
-import type { ResolveQuery, Resolution, SourceRange, TextPart } from '../shared/protocol.js';
-import { type ElementInfo, type FileAnalysis, type Literal, analyzeSource, rangeOf } from './analyze.js';
-import { type Node, normalizeText, parseStrict, stringValue } from './ast.js';
-import type { Alias, Files } from './components.js';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
+import { secretLike } from '../hub/secrets.js';
+import type { Resolution, ResolveQuery } from '../shared/protocol.js';
+import { type Alias, readAliases } from './aliases.js';
+import { type ElementInfo, type FileAnalysis, type Literal, analyzeSource } from './analyze.js';
+import { normalizeText, parseStrict } from './ast.js';
+import type { Files } from './components.js';
 import { MARKDOWN_FILE, analyzeMarkdown, foldTypography } from './markdown.js';
-import { parseStamp, stampableName } from './stamp.js';
+import { pathWithin } from './paths.js';
+import { propShown } from './props.js';
+import { parseStamp } from './stamp.js';
+import { matchTemplate } from './templates.js';
 import { traceText } from './trace.js';
-import { type Tree, attributeName, hostElement, nameOf, treeOf } from './tree.js';
+import { type Tree, treeOf } from './tree.js';
 
-const IGNORED_DIRS = new Set([
-  'node_modules', '.git', '.next', 'dist', 'build', 'out', 'coverage', 'public',
-  '.lastword', '.turbo', '.vercel', '.cache', '.output', '.svelte-kit',
-]);
-const SOURCE_FILE = /\.([cm]?[jt]sx?|mdx?|markdown)$/;
+const IGNORED_DIRS = new Set(['node_modules', '.git', '.next', '.lastword', '.turbo', '.vercel', '.cache', '.output', '.svelte-kit']);
+/**
+ * The files looked for by their names, and the folders left out where they stand beside a package.json: further in,
+ * such a name may be a page's, as in `app/build/page.tsx`. Code in `public` is served as it is; translations are often kept there.
+ */
+const OUTPUT = ['dist', 'build', 'out', 'coverage'];
+const SOURCES = { files: /(?<!\.d)\.([cm]?[jt]sx?|mdx?|markdown)$/, leaveOut: [...OUTPUT, 'public'] };
+const JSON_FILES = { files: /\.json$/, leaveOut: OUTPUT };
 const MAX_FILE_SIZE = 512 * 1024;
 const REFRESH_INTERVAL_MS = 300;
+/** How long reading ahead may keep the hub from answering. */
+const WARM_SLICE_MS = 10;
 
 interface CachedFile {
   mtimeMs: number;
   size: number;
   analysis: FileAnalysis | null;
-  /**
-   * How each of the analysis's literals is compared with a text of the page, worked out once per version
-   * of the file rather than for every text asked about: `normalizeText` of its value, and that folded
-   * as a Markdown renderer would (`foldTypography`) for Markdown, null for code.
-   */
-  reads: { plain: string; folded: string | null }[];
+  /** The file's literals by how a search compares them, worked out once per version of the file. */
+  literals: Map<string, Literal[]>;
   /** The parsed code, read the first time a text is traced through the file. */
   tree?: Tree | null;
 }
 
-export type { ResolveQuery, Resolution, TextPart };
-export { normalizeText };
-
-function readsOf(analysis: FileAnalysis | null): CachedFile['reads'] {
-  return (analysis?.literals ?? []).map((literal) => {
-    const plain = normalizeText(literal.value);
-    // A Markdown renderer may curl quotes and join dashes on the way to the page.
-    return { plain, folded: literal.kind === 'markdown' ? foldTypography(plain) : null };
-  });
-}
-
-/**
- * The folders of the local packages a project uses: the packages its package.json
- * names that are linked into node_modules and not installed there, and the ones
- * those use in turn. This is how a monorepo shares code between its packages. A page
- * of the project may show words that such a package holds, and no stamp points there.
- */
-export function linkedPackages(root: string): string[] {
-  let project: string;
-  try {
-    project = realpathSync(root);
-  } catch {
-    return [];
-  }
-  const found = new Set<string>();
-  const visit = (folder: string): void => {
-    let names: string[];
-    try {
-      const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
-      names = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies });
-    } catch {
-      return;
-    }
-    for (const name of names) {
-      const linked = installedAt(folder, name);
-      // An installed package lies in a node_modules folder. One that holds the project, or lies in it, is read with the project.
-      if (!linked || found.has(linked) || linked.split(sep).includes('node_modules')) continue;
-      if (linked === project || project.startsWith(linked + sep) || linked.startsWith(project + sep)) continue;
-      found.add(linked);
-      visit(linked);
-    }
-  };
-  visit(project);
-  return [...found];
-}
-
-/** Where a package is found from a folder, the way Node looks for it, with links followed. */
-function installedAt(from: string, name: string): string | null {
-  for (let folder = from; ; folder = dirname(folder)) {
-    try {
-      return realpathSync(join(folder, 'node_modules', name));
-    } catch {
-      if (folder === dirname(folder)) return null;
-    }
-  }
-}
+/** Text as a search compares it. A Markdown renderer may curl quotes and join dashes on the way to the page. */
+const compared = (text: string, file: string): string => (MARKDOWN_FILE.test(file) ? foldTypography(normalizeText(text)) : normalizeText(text));
 
 /** Reads a project's source files and answers where a rendered text was written. */
 export class ProjectIndex implements Files {
@@ -107,45 +60,66 @@ export class ProjectIndex implements Files {
     this.lastRefresh = now;
 
     const seen = new Set<string>();
-    const visit = (dir: string): void => {
-      let entries;
-      try {
-        entries = readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const entry of entries) {
-        if (entry.isDirectory()) {
-          if (!IGNORED_DIRS.has(entry.name)) visit(join(dir, entry.name));
-          continue;
-        }
-        if (!entry.isFile() || !SOURCE_FILE.test(entry.name) || entry.name.endsWith('.d.ts')) continue;
-        const absolute = join(dir, entry.name);
-        const file = relative(this.root, absolute).split(sep).join('/');
-        if (this.skip?.test(file)) continue;
-        seen.add(file);
-        let stat;
-        try {
-          stat = statSync(absolute);
-        } catch {
-          continue;
-        }
-        const cached = this.files.get(file);
-        if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) continue;
-        let analysis: FileAnalysis | null = null;
-        if (stat.size <= MAX_FILE_SIZE) {
-          try {
-            const code = readFileSync(absolute, 'utf8');
-            analysis = MARKDOWN_FILE.test(file) ? analyzeMarkdown(code, file) : analyzeSource(code, file);
-          } catch {
-            analysis = null;
-          }
-        }
-        this.files.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, analysis, reads: readsOf(analysis) });
-      }
-    };
-    visit(this.root);
+    for (const file of this.walk(SOURCES)) {
+      seen.add(file);
+      this.update(file);
+    }
     for (const file of this.files.keys()) if (!seen.has(file)) this.files.delete(file);
+  }
+
+  /** Reads the project ahead of the first question, a little at a time. It does not keep a hub that closes from ending. */
+  async warm(): Promise<void> {
+    let since = performance.now();
+    for (const file of this.walk(SOURCES)) {
+      this.update(file);
+      if (performance.now() - since < WARM_SLICE_MS) continue;
+      await setImmediate(undefined, { ref: false });
+      since = performance.now();
+    }
+  }
+
+  /** The project's files of a kind, by their path from the root. */
+  private *walk(kind: typeof SOURCES, dir = this.root): Generator<string> {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const ofPackage = dir === this.root || entries.some((entry) => entry.name === 'package.json');
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!IGNORED_DIRS.has(entry.name) && !(ofPackage && kind.leaveOut.includes(entry.name))) yield* this.walk(kind, path);
+      } else if (entry.isFile() && kind.files.test(entry.name)) {
+        const file = pathWithin(this.root, path)!;
+        if (!this.skip?.test(file)) yield file;
+      }
+    }
+  }
+
+  /** Reads a source file again if it changed. */
+  private update(file: string): void {
+    const path = join(this.root, file);
+    let stat;
+    try {
+      stat = statSync(path);
+    } catch {
+      return;
+    }
+    const cached = this.files.get(file);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return;
+    let analysis: FileAnalysis | null = null;
+    if (stat.size <= MAX_FILE_SIZE) {
+      try {
+        const code = readFileSync(path, 'utf8');
+        analysis = MARKDOWN_FILE.test(file) ? analyzeMarkdown(code, file) : analyzeSource(code, file);
+      } catch {
+        analysis = null;
+      }
+    }
+    const literals = Map.groupBy(analysis?.literals ?? [], (literal) => compared(literal.value, file));
+    this.files.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, analysis, literals });
   }
 
   /** The element a stamp points at, or null when the source has moved on. */
@@ -183,6 +157,11 @@ export class ProjectIndex implements Files {
     return this.files.has(file);
   }
 
+  /** Whether what a file holds is known. It is not when the file is too large, does not parse, or is in an output folder. */
+  knows(file: string): boolean {
+    return !!this.files.get(file)?.analysis;
+  }
+
   /** When a source file last changed, as of the last refresh, or undefined when it is no such file. */
   modifiedAt(file: string): number | undefined {
     return this.files.get(file)?.mtimeMs;
@@ -205,33 +184,22 @@ export class ProjectIndex implements Files {
     return [];
   }
 
-  /** The current source text of a range, or null when the file is gone. */
-  read(range: Pick<SourceRange, 'file' | 'start' | 'end'>): string | null {
-    try {
-      return readFileSync(join(this.root, range.file), 'utf8').slice(range.start, range.end);
-    } catch {
-      return null;
-    }
-  }
-
   /** How many places in source hold exactly this text. */
   count(text: string): number {
     this.refresh();
-    const wanted = normalizeText(text);
-    return wanted ? this.showing(wanted).length : 0;
+    return text.trim() ? this.showing(text).length : 0;
   }
 
-  /** Every piece of fixed text in the project that reads as `wanted`, which is already normalized. */
-  private showing(wanted: string): Literal[] {
-    const folded = foldTypography(wanted);
-    const found: Literal[] = [];
-    for (const cached of this.files.values()) {
-      cached.analysis?.literals.forEach((literal, i) => {
-        const { plain, folded: shown } = cached.reads[i];
-        if (plain === wanted || shown === folded) found.push(literal);
-      });
-    }
-    return found;
+  /** Whether a JSON file of the project, such as a translation, holds this text. A page may show it, and no place in one is looked for. */
+  inJson(text: string): boolean {
+    const wanted = normalizeText(text);
+    for (const file of this.walk(JSON_FILES)) if (!secretLike(file) && jsonHolds(join(this.root, file), wanted)) return true;
+    return false;
+  }
+
+  /** Every piece of fixed text in the project that reads as this. */
+  private showing(text: string): Literal[] {
+    return [...this.files].flatMap(([file, cached]) => cached.literals.get(compared(text, file)) ?? []);
   }
 
   resolve(query: ResolveQuery): Resolution {
@@ -252,9 +220,10 @@ export class ProjectIndex implements Files {
       // A fixed prop only of the element the page names first. The others are around the text on the page,
       // which says nothing of where it came from: a layout's `title`, or the `active` tab of a tab bar.
       if (i === 0 && element.component) {
-        const stamp = parseStamp(stamps[0])!;
-        const tree = this.tree(stamp.file);
-        const prop = tree ? propShown(tree, tree.elements.get(`${stamp.line}:${stamp.column}`), wanted) : null;
+        const { file, line, column } = parseStamp(stamps[0])!;
+        const tree = this.tree(file);
+        const written = tree?.elements.get(`${line}:${column}`);
+        const prop = written ? propShown(tree!, written, wanted) : null;
         if (prop) return { kind: 'literal', confidence: 'exact', source: prop.range, attribute: prop.name };
       }
     }
@@ -290,142 +259,15 @@ export class ProjectIndex implements Files {
   }
 }
 
-/** Props whose names a person reads as words on the page: `label`, `title`, `placeholder`, `emptyText`, `confirmLabel`. */
-const COPY_PROP = /^(?!aria)(label|title|subtitle|heading|subheading|header|caption|description|text|body|content|placeholder|tooltip|message|hint|legend|summary|children|\w+(Label|Title|Heading|Header|Caption|Description|Text|Placeholder|Tooltip|Message|Hint))$/;
-
-/**
- * The fixed prop of a component's element that is the place of a text the component made: the page names this
- * element first, so the text is inside what the component rendered, in no element of the project's own. Which of
- * its props the component shows there, the page cannot say: one is taken only when its name reads as copy on its
- * face, and nothing else the element is handed could be the words instead.
- */
-function propShown(tree: Tree, element: Node | undefined, wanted: string): { name: string; range: SourceRange } | null {
-  if (!element) return null;
-  for (const child of element.children as Node[]) {
-    // Words written between its tags were looked at before this. An element certain to carry a stamp of its own
-    // (as `stamped` in `trace.ts` asks) would have been named before this one, had the text been in it. Anything
-    // else may be these words.
-    if (child.type === 'JSXText' || (child.type === 'JSXElement' && stampableName(nameOf(child)) !== null && (hostElement(child) || !tree.fragment))) continue;
-    if (child.type === 'JSXExpressionContainer') {
-      const expression = child.expression as Node;
-      if (expression.type === 'JSXEmptyExpression' || stringValue(expression) !== null) continue;
-    }
-    return null;
-  }
-  let shown: { name: string; range: SourceRange } | null = null;
-  for (const attribute of (element.openingElement as Node).attributes as Node[]) {
-    // A spread may hand it any prop, with these words.
-    if (attribute.type !== 'JSXAttribute') return null;
-    const name = attributeName(attribute);
-    const written = attribute.value as Node | null;
-    const value = written?.type === 'JSXExpressionContainer' ? (written.expression as Node) : written;
-    const words = value ? stringValue(value) : null;
-    if (words === null) {
-      // A value that is not written out, under a name that is shown as words: it may be these words.
-      if (value && COPY_PROP.test(name)) return null;
-      continue;
-    }
-    // React keeps `key` for itself.
-    if (name === 'key' || normalizeText(words) !== wanted) continue;
-    // A prop that is not copy holds a value the component compares or keeps, such as the `value` of a select; and
-    // the same words given twice may be shown from either prop.
-    if (shown || !COPY_PROP.test(name)) return null;
-    shown = { name, range: rangeOf(value!, tree.file) };
-  }
-  return shown;
-}
-
-/**
- * The `paths` of a tsconfig.json, as paths from the project's root. Only what the file says
- * itself: `paths` that come with `extends` are not read, and imports through them are not followed.
- */
-function readAliases(path: string): Alias[] {
-  let config: { compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
+function jsonHolds(path: string, wanted: string): boolean {
+  let found = false;
   try {
-    config = parseJsonc(readFileSync(path, 'utf8'));
+    if (statSync(path).size > MAX_FILE_SIZE) return false;
+    JSON.parse(readFileSync(path, 'utf8'), (_, value) => {
+      found ||= typeof value === 'string' && normalizeText(value) === wanted;
+    });
   } catch {
-    return [];
+    // Not JSON a page could read.
   }
-  const options = config?.compilerOptions;
-  const paths = options?.paths;
-  if (!paths || typeof paths !== 'object') return [];
-  const base = typeof options.baseUrl === 'string' ? options.baseUrl : '.';
-  const aliases: Alias[] = [];
-  for (const [pattern, targets] of Object.entries(paths as Record<string, unknown>)) {
-    if ((pattern.match(/\*/g)?.length ?? 0) > 1 || !Array.isArray(targets)) continue;
-    const kept = targets.filter((target): target is string => typeof target === 'string').map((target) => posix.normalize(posix.join(base, target)));
-    if (kept.length) aliases.push({ pattern, targets: kept });
-  }
-  return aliases;
-}
-
-/** JSON with the comments and trailing commas that tsconfig.json allows. */
-function parseJsonc(text: string): never {
-  /** Copies the text, giving each character outside a string to `keep`, which says what to write for it. */
-  const outsideStrings = (input: string, keep: (at: number) => [string, number]): string => {
-    let out = '';
-    for (let i = 0; i < input.length; ) {
-      if (input[i] === '"') {
-        let end = i + 1;
-        while (end < input.length && input[end] !== '"') end += input[end] === '\\' ? 2 : 1;
-        out += input.slice(i, end + 1);
-        i = end + 1;
-      } else {
-        const [written, length] = keep(i);
-        out += written;
-        i += length;
-      }
-    }
-    return out;
-  };
-  const bare = outsideStrings(text, (i) => {
-    if (text.startsWith('//', i)) {
-      const end = text.indexOf('\n', i);
-      return ['', (end === -1 ? text.length : end) - i];
-    }
-    if (text.startsWith('/*', i)) {
-      const end = text.indexOf('*/', i + 2);
-      return [' ', (end === -1 ? text.length : end + 2) - i];
-    }
-    return [text[i], 1];
-  });
-  const strict = outsideStrings(bare, (i) => [bare[i] === ',' && /^\s*[}\]]/.test(bare.slice(i + 1)) ? '' : bare[i], 1]);
-  return JSON.parse(strict) as never;
-}
-
-/**
- * The fixed parts of each template, as a text is matched against them, and the pattern that does it, or null
- * for a template with too few written words to hold on to. A template's parts stay the same as long as its
- * file does, and every text that is data is tried against every template: so each is worked out once.
- */
-const templatePatterns = new WeakMap<string[], { pieces: string[]; pattern: RegExp } | null>();
-
-function templatePattern(quasis: string[]): { pieces: string[]; pattern: RegExp } | null {
-  let known = templatePatterns.get(quasis);
-  if (known === undefined) {
-    const fixed = quasis.map((quasi) => quasi.replace(/\s+/g, ' '));
-    if (fixed.join('').trim().length < 2) {
-      known = null;
-    } else {
-      const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const pieces = [fixed[0].replace(/^ /, ''), ...fixed.slice(1, -1), fixed[fixed.length - 1].replace(/ $/, '')];
-      known = { pieces, pattern: new RegExp(`^${pieces.map(escape).join('(.+?)')}$`, 's') };
-    }
-    templatePatterns.set(quasis, known);
-  }
-  return known;
-}
-
-/** Splits a rendered text into the fixed parts of a template and the data between them. */
-export function matchTemplate(quasis: string[], text: string): TextPart[] | null {
-  const template = templatePattern(quasis);
-  const match = template?.pattern.exec(text);
-  if (!template || !match) return null;
-  const { pieces } = template;
-  const parts: TextPart[] = [];
-  pieces.forEach((piece, index) => {
-    if (piece) parts.push({ text: piece, fixed: true });
-    if (index < pieces.length - 1) parts.push({ text: match[index + 1], fixed: false });
-  });
-  return parts;
+  return found;
 }

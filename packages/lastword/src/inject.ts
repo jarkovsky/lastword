@@ -11,24 +11,15 @@ const script = (config: string, source: string): string =>
 /** JSON that cannot end the script element it is written into. */
 const inert = (json: string): string => json.replace(/</g, '\\u003c');
 
-/**
- * The script that loads the editor into a page. It runs once per page load,
- * records where the hub is, and adds the editor as a module script.
- */
+/** The script that loads the editor into a page. */
 export function loaderSnippet(info: Pick<HubInfo, 'port' | 'token'>): string {
   const config: ClientConfig = { hub: hubUrl(info), token: info.token };
   return script(inert(JSON.stringify(config)), inert(JSON.stringify(`${config.hub}/client/editor.js`)));
 }
 
 /**
- * A JavaScript expression that gives the same script, for code that runs on the
- * server each time a page is rendered. It reads the hub's address from the hub's
- * file at that moment. A bundler that keeps compiled files between runs would
- * otherwise keep serving the address of a hub that is gone.
- *
- * Where the file cannot be read, such as outside Node.js or before the hub has
- * written it, it gives no script, and that render has no editor: an address
- * remembered from another run may name a hub that is gone, or someone else's.
+ * A JavaScript expression that gives the same script, worked out by the app's server each time it renders a page:
+ * a compiled file outlives the hub, so it must not hold the hub's address. Without a hub file it gives no script.
  */
 export function loaderExpression(hubFile: string): string {
   const [head, middle, tail] = script('\u0000', '\u0001').split(/[\u0000\u0001]/);

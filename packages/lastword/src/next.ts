@@ -12,24 +12,18 @@ interface WebpackConfig {
   module: { rules: unknown[] };
 }
 
-// Next.js's own types are not imported, so that every version of them fits. That is
-// also why the second argument of a config function is not described here.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+/** Next.js's own types are not imported, so that every version of them fits. */
 type Context = any;
 type ConfigFunction<Config> = (phase: string, context: Context) => Config | Promise<Config>;
 
 const DEVELOPMENT = 'phase-development-server';
 
 export interface LastWordOptions extends HubChoices {
-  /** The project folder. Defaults to the folder `next dev` runs in. */
+  /** The folder of the app, when `next dev` is started in another one. */
   root?: string;
 }
 
-/**
- * Wraps a Next.js config. In `next dev` it stamps every JSX element with its
- * source location and adds the editor to the page. Builds are left untouched,
- * and so is a config that Storybook reads.
- */
+/** Wraps a Next.js config: `next dev` then stamps every JSX element with its place in the code and adds the editor to the page. */
 export function withLastWord<Config extends object = Record<string, unknown>>(
   config: Config | ConfigFunction<Config> = {} as Config,
   options: LastWordOptions = {},
@@ -56,13 +50,10 @@ export function withLastWord<Config extends object = Record<string, unknown>>(
 
     const wrapped: LooseConfig = {
       ...loose,
-      turbopack: {
-        ...loose.turbopack,
-        rules: { ...loose.turbopack?.rules, '*.tsx': rule, '*.jsx': rule },
-      },
+      turbopack: { ...loose.turbopack, rules: withRule(rule, loose.turbopack?.rules) },
       webpack(webpackConfig, webpackOptions) {
         webpackConfig.module.rules.unshift({
-          test: /\.[jt]sx$/,
+          test: /\.(jsx?|tsx)$/,
           exclude: /node_modules/,
           enforce: 'pre',
           use: [loader],
@@ -74,4 +65,11 @@ export function withLastWord<Config extends object = Record<string, unknown>>(
   };
 }
 
-export default withLastWord;
+/**
+ * Puts a rule before those the app has. Next.js runs every rule that matches a file, in order,
+ * and a stamp must name the line as it was written, before another loader changes it.
+ */
+function withRule(rule: object, theirs: Record<string, unknown> = {}): Record<string, unknown> {
+  const { '*.tsx': tsx = [], '*.jsx': jsx = [], '*.js': js = [], ...others } = theirs;
+  return { '*.tsx': [rule, tsx].flat(), '*.jsx': [rule, jsx].flat(), '*.js': [rule, js].flat(), ...others };
+}

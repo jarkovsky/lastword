@@ -175,7 +175,8 @@ async function keepsHiddenWords(page) {
     typed(page).evaluate((clone) => {
       const range = document.createRange();
       range.selectNodeContents([...clone.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.data.trim()));
-      return range.getBoundingClientRect().toJSON();
+      // Its first line: where a link takes two, the middle of both lies between them, outside the link.
+      return range.getClientRects()[0].toJSON();
     });
   const begin = async (of, fx) => {
     await click(page, of, fx);
@@ -1420,7 +1421,6 @@ test("a note stays on its element when an agent of the person's own, which leave
   await keptOnHeading(
     async (page) => {
       // Waiting for work, it comes first: the hub's own agent takes nothing.
-      await mine('hello', { method: 'POST' });
       await mine('waiting', { method: 'POST', body: JSON.stringify({ waiting: true }) });
       await click(page, ui(page, '.dock .send'));
       const work = await until(async () => {

@@ -1,16 +1,4 @@
 /**
- * Whether the page under the editor is light or dark. The editor takes one tone for everything it draws, its glass
- * and its marks on the page alike, so that it belongs on the page and every part of it reads the same way.
- *
- * The tone is read from the colour the page paints behind its content: the body's background, else the root
- * element's, else the outermost background around what lies in the middle of the window, where an app that
- * paints neither keeps its own. The page's colours say more than anything else could: many apps turn dark by a
- * class on their root element and never set `color-scheme`, and the system's preference says nothing about an app
- * that keeps one look whatever the system says. Only a page that paints no background at all is read by its
- * `color-scheme`, which is what the browser then paints behind it.
- */
-
-/**
  * The relative luminance under which white text reads better than black, by the contrast ratio of each.
  * A background darker than this takes the dark tone.
  */
@@ -77,8 +65,8 @@ function behindMiddle(editor: Element): Shade | null {
   return found;
 }
 
-/** Whether the page under the editor is dark. `editor` is the editor's own element, which is not part of the page. */
-export function pageIsDark(editor: Element): boolean {
+/** Whether the page is dark, by what it paints: an app may keep one look whatever the system prefers, or never set `color-scheme`. */
+function pageIsDark(editor: Element): boolean {
   const shade = painted(document.body) ?? painted(document.documentElement) ?? behindMiddle(editor);
   if (shade) return shade.luminance < DARK_BELOW;
   const scheme = getComputedStyle(document.documentElement).colorScheme;
@@ -87,10 +75,8 @@ export function pageIsDark(editor: Element): boolean {
 }
 
 /**
- * Reads the tone now, and again whenever what it is read from may have changed: an attribute of the root element
- * or the body (a class, a style, a theme's data attribute), a style sheet the page adds or that finishes loading,
- * and the system's light or dark preference. `own` says which attributes the editor itself sets there.
- * Returns a function that reads it again at once.
+ * Reads the tone now and whenever what it is read from may have changed, and returns what reads it again at once. `own` says
+ * which attributes of the page the editor sets itself.
  */
 export function watchTone(editor: Element, own: (attribute: string) => boolean, set: (dark: boolean) => void): () => void {
   let dark: boolean | null = null;

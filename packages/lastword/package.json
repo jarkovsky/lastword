@@ -1,8 +1,16 @@
 {
   "name": "lastword",
   "version": "0.5.0",
-  "description": "Edit the copy on your running page and hand the changes to your coding agent.",
+  "private": true,
+  "description": "Edit the text of your running React app in the browser. The change is written to your source files, by Last Word itself or by Claude Code.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jarkovsky/lastword.git",
+    "directory": "packages/lastword"
+  },
+  "homepage": "https://github.com/jarkovsky/lastword#readme",
+  "bugs": "https://github.com/jarkovsky/lastword/issues",
   "keywords": [
     "copy",
     "editor",
@@ -25,20 +33,20 @@
     "./next": {
       "types": "./dist/next.d.ts",
       "default": "./dist/next.js"
-    },
-    "./loader": "./dist/loader.cjs"
+    }
   },
   "bin": {
     "lastword": "./dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/*.tsbuildinfo"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
-    "test": "tsc -p tsconfig.json && node --test \"test/*.test.js\"",
-    "test:browser": "tsc -p tsconfig.json && node --test --test-concurrency=1 \"test/browser/*.test.js\""
+    "build": "tsc -b",
+    "dev": "tsc -b --watch --preserveWatchOutput",
+    "test": "tsc -b && node --test \"test/*.test.js\"",
+    "test:browser": "tsc -b && node --test --test-concurrency=1 \"test/browser/*.test.js\""
   },
   "dependencies": {
     "@babel/parser": "^8.1.0",

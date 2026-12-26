@@ -21,10 +21,7 @@ export function hubUrl(info: Pick<HubInfo, 'port'>): string {
   return `http://127.0.0.1:${info.port}`;
 }
 
-/**
- * What the hub file of a project says, or null when there is none or it cannot be read.
- * The file stays when its hub stops, so what it names may be gone: ask `hubAnswers`.
- */
+/** What a project's hub file says. The file stays when its hub stops, so ask `hubAnswers` whether it is there. */
 export function readHubFile(root: string): HubInfo | null {
   try {
     return JSON.parse(readFileSync(hubFile(root), 'utf8')) as HubInfo;
@@ -44,13 +41,13 @@ export async function hubAnswers(info: Pick<HubInfo, 'port'>, root: string): Pro
   }
 }
 
-/** Reads the hub file of a project and returns its hub if that hub is alive. */
+/** The hub of a project, if it is running. */
 export async function findHub(root: string): Promise<HubInfo | null> {
   const info = readHubFile(root);
   return info && (await hubAnswers(info, root)) ? info : null;
 }
 
-/** Tells a hub that a process needs it. False when the hub would not take it on, which a hub on its way out does not. */
+/** Tells a hub that a process needs it. A hub on its way out says no. */
 export async function dependOn(hub: Pick<HubInfo, 'port' | 'token'>, pid: number): Promise<boolean> {
   try {
     const response = await fetch(`${hubUrl(hub)}/api/parent`, {
@@ -68,48 +65,36 @@ export async function dependOn(hub: Pick<HubInfo, 'port' | 'token'>, pid: number
 /** What a project can set about the hub, through the options of the plugin or the environment. */
 export interface HubChoices {
   /**
-   * False keeps the dev server from running Claude Code by itself: what you send then waits
-   * for an agent you connect. An object picks the model it asks for ("fable", "opus", "sonnet", "haiku"
-   * or a full model name), how hard it thinks ("low", "medium", "high", "xhigh" or "max"), or the
-   * command that starts it. The person can change the model and the effort in the page.
+   * False keeps the dev server from running Claude Code: what you send waits for an agent you connect. An object picks
+   * its model ("opus", or a full name), its effort ("low", "medium", "high", "xhigh" or "max") and its command.
    */
   agent?: boolean | { model?: string; effort?: string; command?: string };
-  /**
-   * False keeps Last Word from writing to your source files by itself. Left on, a retyped text
-   * whose place in the code is certain is written there at once, and only the rest goes to the agent.
-   */
+  /** False keeps Last Word from writing to your source files by itself: every change then goes to an agent. */
   direct?: boolean;
   /** The command that opens a file in your code editor, such as "cursor" or "code". Found by itself when left out. */
   editor?: string;
 }
 
-/** How an environment variable switches something off. */
 const OFF = /^(off|false|0|no)$/i;
 
-/** The arguments that carry those choices to the hub's process. */
-export function hubArguments(choices: HubChoices = {}): string[] {
-  const args: string[] = [];
-  const agent = choices.agent;
-  const off = agent === false || OFF.test(process.env.LASTWORD_AGENT ?? '');
-  if (off) args.push('--agent', 'off');
-  const model = (typeof agent === 'object' ? agent.model : undefined) ?? process.env.LASTWORD_MODEL;
-  if (model) args.push('--model', model);
-  const effort = (typeof agent === 'object' ? agent.effort : undefined) ?? process.env.LASTWORD_EFFORT;
-  if (effort) args.push('--effort', effort);
-  if (choices.direct === false || OFF.test(process.env.LASTWORD_DIRECT ?? '')) args.push('--direct', 'off');
-  const command = typeof agent === 'object' ? agent.command : undefined;
-  if (command) args.push('--claude', command);
-  if (choices.editor) args.push('--editor', choices.editor);
-  return args;
+/** The arguments that carry those choices to the hub's process. The environment is for one run, so it wins over the config. */
+export function hubArguments({ agent, direct, editor }: HubChoices = {}): string[] {
+  const { env } = process;
+  const chosen = typeof agent === 'object' ? agent : {};
+  const values = {
+    '--agent': agent === false || OFF.test(env.LASTWORD_AGENT ?? '') ? 'off' : '',
+    '--model': env.LASTWORD_MODEL || chosen.model,
+    '--effort': env.LASTWORD_EFFORT || chosen.effort,
+    '--direct': direct === false || OFF.test(env.LASTWORD_DIRECT ?? '') ? 'off' : '',
+    '--claude': env.LASTWORD_CLAUDE || chosen.command,
+    '--editor': env.LASTWORD_EDITOR || editor,
+  };
+  return Object.entries(values).flatMap(([name, value]) => (value ? [name, value] : []));
 }
 
-/**
- * Returns the hub of a project, starting one when none is running.
- * The hub is a child process that stops by itself once the processes that asked for it are gone.
- */
+/** The hub of a project, started when none is running. It stops by itself once every process that asked for it is gone. */
 export async function ensureHub(root: string, choices: HubChoices = {}): Promise<HubInfo> {
-  // A hub stops once its dev servers are gone, and one that is asked while it is
-  // stopping says no or does not answer. It is gone a moment later; then a new one starts.
+  // One that is stopping says no or does not answer, and is gone a moment later.
   for (let attempt = 0; attempt < 30; attempt++) {
     const running = await findHub(root);
     if (!running) break;

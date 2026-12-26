@@ -1,44 +1,22 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, lstatSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Census, planBack, recordTurn } from '../dist/hub/restore.js';
+import { Census } from '../dist/hub/census.js';
+import { recordTurn } from '../dist/hub/record.js';
+import { planBack } from '../dist/hub/restore.js';
 import { startHub } from '../dist/hub/server.js';
 import { folder, pause, runsIn, talkTo, until, workOf, writeFiles } from './support.js';
 
 /**
  * The census the hub takes of a project before a run of its own agent on a note, so that it can put back what the
- * agent writes. The hub takes it a few files at a time and answers requests meanwhile (`Census.gather`); what it
- * finds is what a census taken at once (`Census.take`) finds, and a file that changes while it is taken is not
- * taken for what it held before.
+ * agent writes. The hub takes it a few files at a time and answers requests meanwhile, and a file that changes while
+ * it is taken is not taken for what it held before.
  */
 
-/** Every path under a folder, files and folders, links not followed. */
-function everything(root, dir = '') {
-  const found = [];
-  for (const name of readdirSync(join(root, dir))) {
-    const path = dir ? `${dir}/${name}` : name;
-    found.push(path);
-    if (lstatSync(join(root, path)).isDirectory()) found.push(...everything(root, path));
-  }
-  return found;
-}
-
-/** What a census says of each path: a hash of what it held, that there was none, or that it does not know. */
-const reading = (census, paths) =>
-  Object.fromEntries(
-    paths.map((path) => {
-      const was = census.before(path);
-      return [path, was === undefined ? 'not known' : was === null ? 'none' : createHash('sha1').update(was).digest('hex'), census.had(path)];
-    }),
-  );
-
-/** Shows that the census taken a few files at a time reads the folder as the one taken at once does, and lets others run meanwhile. */
-async function sameAsAtOnce(root) {
-  const paths = [...everything(root), 'missing.ts', 'src/missing.ts', 'new/folder/file.ts', 'node_modules/lib/other.js', 'linked/inside.ts'];
-  const atOnce = Census.take(root);
+/** Takes a census, and shows that other work runs while it is taken. */
+async function gathered(root) {
   let turns = 0;
   let done = false;
   const tick = () => {
@@ -47,14 +25,12 @@ async function sameAsAtOnce(root) {
     setImmediate(tick);
   };
   setImmediate(tick);
-  const gathered = await Census.gather(root).finally(() => (done = true));
-  assert.deepEqual(reading(gathered, paths), reading(atOnce, paths));
-  assert.deepEqual(gathered.changed(), atOnce.changed());
+  const census = await Census.gather(root).finally(() => (done = true));
   assert.ok(turns > 0, 'other work ran while the census was taken');
-  return { census: gathered, paths, turns };
+  return census;
 }
 
-test('a census taken a few files at a time finds what one taken at once finds: files kept, seen and not read, not there, and not looked at', async () => {
+test('a census tells files it keeps from files seen and not read, not there, and not looked at, and lets other work run', async () => {
   const root = writeFiles(folder('census-same'), {
     'src/App.tsx': 'export const App = () => <div className="card">Hi</div>;\n',
     'src/parts/Badge.tsx': 'export const Badge = () => <b />;\n',
@@ -70,23 +46,32 @@ test('a census taken a few files at a time finds what one taken at once finds: f
   const outside = writeFiles(folder('census-same-outside'), { 'inside.ts': 'x\n' });
   symlinkSync(outside, join(root, 'linked'));
   symlinkSync(join(root, 'src/App.tsx'), join(root, 'src/Again.tsx'));
-  const { census } = await sameAsAtOnce(root);
+  const census = await gathered(root);
   // As it found them: a file it keeps, and each kind it sees and does not read.
   assert.equal(census.before('src/App.tsx').toString(), 'export const App = () => <div className="card">Hi</div>;\n');
   for (const path of ['.env', 'big.ts', 'src/logo.png', 'src/Again.tsx', 'node_modules/lib/index.js', 'dist/app.js', 'linked/inside.ts']) {
     assert.equal(census.before(path), undefined, path);
   }
   assert.equal(census.before('.env.example').toString(), 'API_KEY=\n');
-  assert.equal(census.before('src/missing.ts'), null);
+  // Not text by its bytes: a census keeps bytes, and what makes a record of them turns it down.
+  assert.ok(census.before('data.ts') instanceof Buffer);
+  for (const path of ['missing.ts', 'src/missing.ts', 'new/folder/file.ts']) assert.equal(census.before(path), null, path);
+  assert.deepEqual(['src/parts', 'empty', 'new', 'node_modules', 'linked'].map((dir) => census.had(dir)), [true, true, false, false, false]);
+  // Taken again with nothing changed, it finds nothing changed; then what came, what changed and what went.
+  assert.deepEqual(census.changed(await gathered(root)), []);
+  writeFileSync(join(root, 'src/New.tsx'), 'new\n');
+  writeFileSync(join(root, 'src/parts/Badge.tsx'), 'changed\n');
+  rmSync(join(root, 'empty/.keep'));
+  assert.deepEqual(census.changed(await gathered(root)).sort(), ['empty/.keep', 'src/New.tsx', 'src/parts/Badge.tsx']);
 });
 
-test('a census taken a few files at a time keeps to the same limits: 32 MB read, and 20,000 files seen', async () => {
+test('a census keeps to its limits: 32 MB read, and 20,000 files seen', async () => {
   // More than 32 MB of files it would keep: those it comes upon after that are seen and not read.
   const heavy = folder('census-read');
   const megabyte = `${'// x\n'.repeat(200_000)}`;
   for (let i = 0; i < 35; i++) writeFileSync(join(heavy, `part${String(i).padStart(2, '0')}.ts`), megabyte);
-  const read = await sameAsAtOnce(heavy);
-  const kept = read.paths.filter((path) => read.census.before(path) instanceof Buffer);
+  const read = await gathered(heavy);
+  const kept = readdirSync(heavy).filter((path) => read.before(path) instanceof Buffer);
   assert.equal(kept.length, Math.floor((32 * 1024 * 1024) / megabyte.length));
   rmSync(heavy, { recursive: true, force: true });
 
@@ -96,9 +81,9 @@ test('a census taken a few files at a time keeps to the same limits: 32 MB read,
     mkdirSync(join(many, `group${i}`));
     for (let j = 0; j < 1000; j++) writeFileSync(join(many, `group${i}`, `file${j}.ts`), '');
   }
-  const seen = await sameAsAtOnce(many);
-  assert.equal(seen.census.before('missing.ts'), undefined);
-  assert.equal(seen.census.changed(), null);
+  const seen = await gathered(many);
+  assert.equal(seen.before('missing.ts'), undefined);
+  assert.equal(seen.changed(seen), null);
   rmSync(many, { recursive: true, force: true });
 });
 
@@ -120,8 +105,8 @@ test('a file that changes while the census is taken is not taken for what it hel
   assert.equal(census.before('src/b.tsx').toString(), files['src/b.tsx']);
   // The agent's tools write a file whole whatever it held, so its calls would explain any "before": it is not kept.
   const turn = recordTurn(census, [write(saved, 'src/a.tsx', 'const a = "light";\n')]);
-  assert.equal(turn.incomplete, 'the record is not complete: a file is not kept whole: src/a.tsx');
-  assert.deepEqual(planBack([turn]), { why: turn.incomplete });
+  assert.deepEqual(turn.incomplete, { code: 'not-kept', file: 'src/a.tsx' });
+  assert.deepEqual(planBack([turn]), { ok: false, why: turn.incomplete });
 
   // A file that comes into a folder after the census listed it is not taken for one that was not there.
   const made = writeFiles(folder('census-made'), files);
@@ -134,7 +119,7 @@ test('a file that changes while the census is taken is not taken for what it hel
   // A folder whose entries did not change while it was taken still says what was not there.
   assert.equal(later.before('other/c.tsx'), null);
   const over = recordTurn(later, [write(made, 'src/c.tsx', 'export const C = 1;\n')]);
-  assert.equal(over.incomplete, 'the record is not complete: a file is not kept whole: src/c.tsx');
+  assert.deepEqual(over.incomplete, { code: 'not-kept', file: 'src/c.tsx' });
 
   // The nearest case that is kept: the same writes, with nothing else changing while the census is taken.
   const still = writeFiles(folder('census-still'), files);
@@ -366,4 +351,25 @@ test('a dev server stopped while the census is taken starts nothing, and the not
   const back = await call('POST', '/api/reject', { id: 'c6' });
   assert.equal(back.direct, true);
   await call('POST', '/api/dismiss', { ids: ['c6'] });
+});
+
+test('a run that breaks off in the hub gives back what it had, says so, and does not keep the next one from starting', async () => {
+  writeFileSync(join(root, 'src/Card.tsx'), CARD);
+  const gather = Census.gather;
+  Census.gather = () => Promise.reject(new Error('the disk went away'));
+  try {
+    plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
+    await call('POST', '/api/edits', note('b1'));
+    await call('POST', '/api/send', { ids: ['b1'] });
+    const failed = await until(async () => ((await editOf('b1')).status === 'failed' ? editOf('b1') : null), 'the note to fail');
+    assert.match(failed.result, /the disk went away/);
+    assert.equal((await state()).agent.own.running, false);
+    Census.gather = gather;
+    await call('POST', '/api/send', { ids: ['b1'] });
+    await settled('b1');
+    assert.equal((await editOf('b1')).status, 'landed');
+  } finally {
+    Census.gather = gather;
+    await call('POST', '/api/dismiss', { ids: ['b1'] });
+  }
 });

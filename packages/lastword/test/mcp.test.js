@@ -2,20 +2,25 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 // The bridge speaks MCP itself (`src/mcp/stdio.ts`). The published SDK plays the agent's app here,
 // so that what the bridge says is what a real client understands.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ErrorCode, ListResourcesResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { projectId } from '../dist/hub/id.js';
 import { startHub } from '../dist/hub/server.js';
-import { FILM, clipOf } from './support.js';
-import { CHANNEL_INSTRUCTIONS, CHANNEL_MESSAGE, DATA_NOTICE, INSTRUCTIONS } from '../dist/mcp/guide.js';
-import { describeSelfWrites, workMessage } from '../dist/mcp/describe.js';
+import { FILM, clipOf, writeFiles } from './support.js';
+import { CHANNEL_INSTRUCTIONS, CHANNEL_MESSAGE, DATA_NOTICE, INSTRUCTIONS } from '../dist/agent/guide.js';
+import { describeSelfWrites } from '../dist/agent/describe.js';
+import { stepsFor } from '../dist/agent/steps.js';
 import { Hubs } from '../dist/mcp/hubs.js';
+import { workMessage } from '../dist/mcp/messages.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 let hub;
@@ -212,12 +217,14 @@ test('what the dev server changed in the code itself since the last turn is hand
     root,
     app,
   );
-  const message = workMessage({ edits: [{ id: 'n1', kind: 'note', note: 'Bolder' }], variations: [], lastWordChanged: changed }, 0);
+  const told = (lastWordChanged) =>
+    workMessage({ lastWordChanged, edits: [{ id: 'n1' }], variations: [], steps: stepsFor([], { changed: lastWordChanged.length > 0 }), more: 0 });
+  const message = told(changed);
   const data = JSON.parse(message.slice(message.indexOf('{')));
   assert.deepEqual(data.lastWordChanged, [{ file: 'apps/web/src/Card.tsx', lastWord: 'took version 2 of a note out again, after the person tried it', note: 'Show the cards in another way' }]);
   // What it means is said with the work, above the data; without any, nothing is said of it.
   assert.ok(message.indexOf('"lastWordChanged" lists the files') < message.indexOf(DATA_NOTICE));
-  assert.doesNotMatch(workMessage({ edits: [{ id: 'n1', kind: 'note', note: 'Bolder' }], variations: [] }, 0), /lastWordChanged/);
+  assert.doesNotMatch(told([]), /lastWordChanged/);
 });
 
 test('variations are asked of the agent and shown to the person', async () => {
@@ -279,9 +286,9 @@ test('with a channel, an agent that is not watching is told once when edits are 
     idle.fallbackNotificationHandler = async (notification) => void messages.push(notification);
     assert.equal(idle.getInstructions(), `${INSTRUCTIONS}\n\n${CHANNEL_INSTRUCTIONS}`);
     // The bridge needs a moment to find the dev server, and longer on a busy machine.
-    await soon(() => hub.store.externalTakes(), 100, 100);
+    await soon(() => hub.agents.external(), 100, 100);
     // An agent that a send wakes is one the dev server leaves the edits to.
-    assert.equal(hub.store.externalTakes(), true);
+    assert.equal(hub.agents.external(), true);
 
     await page('POST', '/api/edits', edit('m6', 'Missing words', 'Other words'));
     await page('POST', '/api/send', { ids: ['m6'] });
@@ -423,6 +430,44 @@ test('a wait the agent cancels stops at once, and the bridge goes on answering',
   assert.match(await waitForEdits(0), /Nothing is waiting/);
 });
 
+test('what a cancelled wait had already taken is handed to the next one, with what the dev server changed itself', async () => {
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'lw-mcp-cancel-')));
+  const taking = Promise.withResolvers();
+  const cancelled = Promise.withResolvers();
+  let left = { lastWord: [{ file: 'src/App.tsx', did: 'put back as it was', note: 'Quieter' }], edits: [edit('taken', 'Old words', 'New words')], variations: [], again: [] };
+  // A hub that is slow to hand its work over, so that the agent can cancel just then.
+  const slow = createServer(async (request, response) => {
+    const say = (body) => response.end(JSON.stringify(body));
+    if (request.url === '/health') say({ id: projectId(project) });
+    else if (request.url.startsWith('/agent/events')) response.write(`data: ${JSON.stringify({ work: true })}\n\n`);
+    else if (request.url.startsWith('/agent/work')) {
+      taking.resolve();
+      await cancelled.promise;
+      say(left);
+      left = { edits: [], variations: [], again: [] };
+    } else say({ work: false });
+  });
+  await new Promise((ready) => slow.listen(0, '127.0.0.1', ready));
+  writeFiles(project, { '.lastword/hub.json': { port: slow.address().port, token: 't', pid: process.pid, root: project } });
+  const agent = await connect('--root', project);
+  try {
+    const wait = new AbortController();
+    const first = agent.callTool({ name: 'wait_for_edits', arguments: { timeout_seconds: 20 } }, undefined, { signal: wait.signal });
+    await taking.promise;
+    wait.abort();
+    await assert.rejects(first);
+    await agent.ping();
+    cancelled.resolve();
+    const second = await waitForEdits(5, agent);
+    assert.match(second, /"id": ?"taken"/);
+    assert.match(second, /"lastWordChanged"/);
+  } finally {
+    await agent.close();
+    slow.closeAllConnections();
+    slow.close();
+  }
+});
+
 test('versions of a note are built one at a time: a report is answered once the page has the picture, and each is put back', async () => {
   await page('POST', '/api/edits', { ...edit('m10', 'Old words', ''), kind: 'note', note: 'Try other layouts', versions: { count: 2 } });
   await page('POST', '/api/send', { ids: ['m10'] });
@@ -521,6 +566,12 @@ test('on the wire: one message a line, whatever else is sent', async () => {
     bridge.stdin.end();
     assert.equal(await ended, 0);
   }
+});
+
+test('lastword status names each running dev server, its agent and the edits it holds', async () => {
+  await page('POST', '/api/edits', edit('counted', 'Old words', 'Counted words'));
+  const { stdout } = await promisify(execFile)(process.execPath, [cli, 'status', '--root', root]);
+  assert.match(stdout, new RegExp(`^apps/web  port ${hub.port}  no agent listening  .*1 pending`));
 });
 
 test('two looks for dev servers at once share one, and open one link to a hub', async () => {

@@ -2,16 +2,6 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CLIPS_DIR, CLIP_FILM_BYTES, CLIP_FRAMES, CLIP_SECONDS, type Clip, type Edit, type ElementAt, MOTION_LIMITS, type Motion, type Movement, cutText } from '../shared/protocol.js';
 
-/**
- * The clips a person recorded for notes, kept in the project's `.lastword/clips`, one folder for each note and in
- * it one for each clip: its pictures, and its film. An agent is pointed at the pictures and reads them, so the hub
- * writes only what it has checked to be an image of a size it allows, into its own folder, under names it makes
- * itself. Nothing of what a page sends is used as a name. The film is for the person: it is written only once it
- * is known to be a WebM video within `CLIP_FILM_BYTES`, served only as a video, and no agent is handed its name.
- * What moved, which comes as numbers and words, is cut down to the limits a clip has before it is kept.
- * A note keeps its latest clips (`fewerClips`), and a clip no note holds is removed (`Clips.keep`).
- */
-
 /** How large one picture, and all the pictures of one clip, may be. A picture the page makes is far smaller. */
 const MAX_FRAME_BYTES = 512 * 1024;
 const MAX_PICTURES_BYTES = 3 * 1024 * 1024;
@@ -19,10 +9,11 @@ const MAX_PICTURES_BYTES = 3 * 1024 * 1024;
 export const MAX_CLIP_BYTES = MAX_PICTURES_BYTES + CLIP_FILM_BYTES;
 /** How wide and how high a picture may be, in pixels. The page makes them at most 1024 across. */
 const MAX_SIDE = 2048;
+/** How many clips of one note are kept: the latest. */
+const MAX_CLIPS = 4;
 const NOTE = /^[\w-]{1,80}$/;
-/** The hub's own names under `.lastword/clips`: the note, the clip's number, and the picture's number and time. */
-const NAMED = /^([\w-]{1,80})\/(\d{1,4})\/((\d{1,2})-\d{1,2}\.\d{2}s\.(?:jpg|png))$/;
-const FILMED = /^([\w-]{1,80})\/(\d{1,4})\/(film\.webm)$/;
+/** The hub's own names in the folder of clips: the note, the clip's number, and the film or the picture's number and time. */
+const NAMED = /^([\w-]{1,80}\/\d{1,4})\/((\d{1,2})-\d{1,2}\.\d{2}s\.(?:jpg|png)|film\.webm)$/;
 /** The name of a clip's film in its folder. */
 export const FILM = 'film.webm';
 
@@ -41,10 +32,7 @@ export interface Recorded {
   film?: Buffer;
 }
 
-/**
- * A clip as a page sent it, once each picture is known to be an image and its film a video. Null when anything
- * in it is not as it should be: then nothing of it is kept.
- */
+/** Reads a clip that a page sent. Null when anything in it is not as it should be: then nothing of it is kept. */
 export function readClip(upload: unknown): Recorded | null {
   const given = upload as { frames?: unknown; seconds?: unknown; motion?: unknown; film?: unknown } | null;
   if (!given || !Array.isArray(given.frames) || !given.frames.length || given.frames.length > CLIP_FRAMES) return null;
@@ -168,45 +156,37 @@ function imageType(bytes: Buffer): 'jpg' | 'png' | null {
   return null;
 }
 
-/** A picture of a clip by its path from the project, when the path is one the hub makes: its note, clip and number. */
-export function clipPicture(path: string): { note: string; clip: string; number: number } | null {
-  const named = path.startsWith(CLIPS_DIR) ? NAMED.exec(path.slice(CLIPS_DIR.length)) : null;
-  return named ? { note: named[1], clip: named[2], number: Number(named[4]) } : null;
+/** What a path from the project names of a clip, when it is a name the hub makes: `picture` is a picture's number. */
+export function clipFile(path: unknown): { clip: string; name: string; picture?: number } | null {
+  const named = typeof path === 'string' && path.startsWith(CLIPS_DIR) ? NAMED.exec(path.slice(CLIPS_DIR.length)) : null;
+  return named && { clip: named[1], name: named[2], ...(named[3] ? { picture: Number(named[3]) } : {}) };
 }
 
-/** How many clips of one note are kept: the latest. An older turn of its conversation is handed over without its pictures. */
-const MAX_CLIPS = 4;
-
-/** Every clip a note holds, with the one an answer took the place of. Clips held by none are removed by `Clips.keep`. */
-export function* heldClips(edits: Iterable<Edit>, answered: Iterable<{ clip?: Clip }>): Iterable<Clip> {
-  for (const edit of edits) {
-    if (edit.clip) yield edit.clip;
-    for (const turn of edit.thread ?? []) if (turn.clip) yield turn.clip;
-  }
-  for (const stood of answered) if (stood.clip) yield stood.clip;
+/** Every clip a note holds. */
+function* clipsOf(note: Edit): Iterable<Clip> {
+  if (note.clip) yield note.clip;
+  for (const turn of note.thread ?? []) if (turn.clip) yield turn.clip;
 }
 
 /** Keeps a note's latest clips only: an older turn is handed over without its pictures. */
-export function fewerClips(edit: Edit): void {
-  const held = [...(edit.thread ?? []).filter((turn) => turn.clip), ...(edit.clip ? [edit] : [])];
+export function fewerClips(note: Edit): void {
+  const held = [...(note.thread ?? []).filter((turn) => turn.clip), ...(note.clip ? [note] : [])];
   for (const old of held.slice(0, Math.max(0, held.length - MAX_CLIPS))) old.clip = undefined;
 }
 
-/** Lets go of every clip of a note whose code is as it was before it: what was recorded shows what is gone. Removed by `Clips.keep`. */
-export function forgetClips(edit: Edit): void {
-  edit.clip = undefined;
-  for (const turn of edit.thread ?? []) turn.clip = undefined;
+/** Lets go of every clip of a note whose code is as it was before it: they show what is gone. */
+export function forgetClips(note: Edit): void {
+  note.clip = undefined;
+  for (const turn of note.thread ?? []) turn.clip = undefined;
 }
 
-/** A file of a clip by its path from the project, a picture or the film, when the path is one the hub makes. */
-function clipFile(path: string): { note: string; clip: string; name: string } | null {
-  const named = path.startsWith(CLIPS_DIR) ? (NAMED.exec(path.slice(CLIPS_DIR.length)) ?? FILMED.exec(path.slice(CLIPS_DIR.length))) : null;
-  return named ? { note: named[1], clip: named[2], name: named[3] } : null;
-}
-
+/**
+ * The clips recorded for notes, in `.lastword/clips`: checked first, and stored under names the hub makes. The
+ * pictures are for the agent, the film for the person.
+ */
 export class Clips {
   private readonly dir: string;
-  /** The clips held when the folders were last swept. */
+  /** The clips held when the folders were last swept; null once one was written since. */
   private swept: string | null = null;
 
   constructor(root: string) {
@@ -246,17 +226,11 @@ export class Clips {
     }
   }
 
-  /**
-   * Removes every clip that no note holds any more. The notes are the one record of which clips there are,
-   * so whatever takes a clip off a note, or a note away, need only do that. The folders are read only when the
-   * clips held are not those of the last time, or a clip was written since.
-   */
-  keep(held: Iterable<Clip>): void {
-    const kept = new Set<string>();
-    for (const clip of held) {
-      const picture = clipPicture(clip.frames[0]?.file ?? '');
-      if (picture) kept.add(`${picture.note}/${picture.clip}`);
-    }
+  /** Removes every clip that is not held any more: by a note, or by one `stood` as before an answer that may be taken back. */
+  keep(notes: Edit[], stood: Iterable<{ clip?: Clip }>): void {
+    const held = [...notes.flatMap((note) => [...clipsOf(note)]), ...[...stood].flatMap((one) => one.clip ?? [])];
+    const kept = new Set(held.map((clip) => clipFile(clip.frames[0]?.file)?.clip));
+    // The folders are read only when something may have to go.
     const key = [...kept].sort().join('\n');
     if (key === this.swept) return;
     this.swept = key;
@@ -275,9 +249,9 @@ export class Clips {
     }
   }
 
-  /** The folder and name of a picture or film a page asks for, by its path under `.lastword/clips`, when it is a name the hub makes. */
-  file(path: string): { dir: string; name: string } | null {
-    const found = clipFile(CLIPS_DIR + path);
-    return found ? { dir: join(this.dir, found.note, found.clip), name: found.name } : null;
+  /** Where a picture or a film is, by its path from the project, when the hub made that name. */
+  file(path: unknown): { dir: string; name: string } | null {
+    const found = clipFile(path);
+    return found && { dir: join(this.dir, found.clip), name: found.name };
   }
 }

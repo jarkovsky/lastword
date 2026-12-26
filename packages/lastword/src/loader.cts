@@ -1,43 +1,31 @@
-/**
- * Loader for Next.js, used by both Turbopack and webpack. It stamps JSX elements
- * with their source location and adds the editor's loading script to the root layout.
- */
+/** Loader for Next.js, used by both Turbopack and webpack: it stamps JSX elements and adds the editor to the root layout. */
 
 interface LoaderContext {
   async(): (error: Error | null, code?: string, map?: unknown) => void;
-  getOptions?(): { root?: string };
-  query?: unknown;
+  getOptions(): { root: string };
   resourcePath: string;
 }
 
-const ROOT_LAYOUT = /^(?:src\/)?app\/layout\.[jt]sx$/;
+/** Any layout may be a root one, as in `app/[lang]/layout.js`. The one that holds the body is. */
+const LAYOUT = /^(?:src\/)?app\/(?:.+\/)?layout\.(?:jsx?|tsx)$/;
 
 module.exports = function lastWordLoader(this: LoaderContext, source: string, inputMap: unknown): void {
   const callback = this.async();
-  const options = this.getOptions?.() ?? (typeof this.query === 'object' && this.query ? (this.query as { root?: string }) : {});
-  const root = options.root ?? process.cwd();
-  const resourcePath = this.resourcePath;
+  const { root } = this.getOptions();
+  const { resourcePath } = this;
 
   (async () => {
-    const [{ stampSource }, { loaderExpression }, { hubFile }, path] = await Promise.all([
+    const [{ pathWithin }, { stampSource }, { loaderExpression }, { hubFile }] = await Promise.all([
+      import('./core/paths.js'),
       import('./core/stamp.js'),
       import('./inject.js'),
       import('./hub/ensure.js'),
-      import('node:path'),
     ]);
-    const file = path.relative(root, resourcePath).split(path.sep).join('/');
-    if (file.startsWith('..') || file.includes('node_modules/')) return callback(null, source, inputMap);
+    const file = pathWithin(root, resourcePath);
+    if (!file || file.includes('node_modules/')) return callback(null, source, inputMap);
 
-    const bodyInsert = ROOT_LAYOUT.test(file)
-      ? (): string | null => {
-          // Next.js keeps compiled files between runs, and the hub may come back on
-          // another port with another token. So nothing of this run is written here:
-          // the layout reads the hub's address each time it renders.
-          return `<script dangerouslySetInnerHTML={{ __html: ${loaderExpression(hubFile(root))} }} />`;
-        }
-      : undefined;
-
-    const result = stampSource(source, { file, bodyInsert });
+    const editor = (): string => `<script dangerouslySetInnerHTML={{ __html: ${loaderExpression(hubFile(root))} }} />`;
+    const result = stampSource(source, { file, bodyInsert: LAYOUT.test(file) ? editor : undefined });
     if (!result) return callback(null, source, inputMap);
     callback(null, result.code, JSON.parse(result.map.toString()));
   })().catch((error: unknown) => {

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { carryStamps } from '../dist/hub/carry.js';
 import { stampSource } from '../dist/core/stamp.js';
 import { startHub } from '../dist/hub/server.js';
-import { folder, runsIn, talkTo, until, workOf, writeFiles } from './support.js';
+import { folder, runsIn, stampOf, talkTo, until, workOf, writeFiles } from './support.js';
 
 /**
  * The places a note holds of its element, carried across a change of the file that the hub knows whole. Each case
@@ -164,6 +164,27 @@ test("a note's places follow what the hub's own agent wrote, and what the hub pu
     const back = await note('c1');
     assert.deepEqual([back.target.parent, ...back.target.callers], chain);
     assert.deepEqual([(await note('c2')).target.parent, ...(await note('c2')).target.callers], other);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("a note's places also follow a retyped text above its element that Last Word wrote itself", async () => {
+  const before = 'export const Long = () => (\n  <div>\n    <p>\n      A paragraph that runs\n      over two lines.\n    </p>\n    <h3>Below</h3>\n  </div>\n);\n';
+  writeFiles(root, { 'src/Long.tsx': before });
+  const hub = await startHub(root, { direct: true });
+  const call = talkTo(hub);
+  const stamp = (code, tag) => stampOf(code, 'src/Long.tsx', `<${tag}>`);
+  const made = { page: '/', reach: 0, status: 'pending', createdAt: 0, updatedAt: 0 };
+  try {
+    await call('POST', '/api/edits', { ...made, id: 'c3', kind: 'note', note: 'Bolder', target: { parent: stamp(before, 'h3'), callers: [], tag: 'h3' }, before: 'Below', after: '' });
+    await call('POST', '/api/edits', { ...made, id: 'c4', kind: 'text', target: { parent: stamp(before, 'p'), callers: [], tag: 'p' }, before: 'A paragraph that runs over two lines.', after: 'Short.' });
+    await call('POST', '/api/send', { ids: ['c4'] });
+    const { edits } = await call('GET', '/api/state');
+    const now = readFileSync(join(root, 'src/Long.tsx'), 'utf8');
+    assert.equal(edits.find((edit) => edit.id === 'c4').direct, true);
+    assert.notEqual(stamp(now, 'h3'), stamp(before, 'h3'));
+    assert.equal(edits.find((edit) => edit.id === 'c3').target.parent, stamp(now, 'h3'));
   } finally {
     await hub.close();
   }

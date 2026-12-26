@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import { afterEach, test } from 'node:test';
+import { resolveConfig } from 'vite';
+import lastWord from '../dist/vite.js';
+import { folder } from './support.js';
+
+const saved = { ...process.env };
+afterEach(() => {
+  process.env = { ...saved };
+});
+
+/** Whether Vite uses the plugin when it runs a command with this environment. */
+async function used(command, environment = {}) {
+  process.env = { ...saved, ...environment };
+  const config = await resolveConfig({ configFile: false, logLevel: 'silent', root: folder('vite'), plugins: [lastWord()] }, command);
+  return config.plugins.some((plugin) => plugin.name === 'lastword');
+}
+
+test('the plugin is there in the dev server, and in no build', async () => {
+  assert.equal(await used('serve'), true);
+  assert.equal(await used('build'), false);
+});
+
+test('Vitest and Storybook, which serve through Vite as well, meet the app as it is', async () => {
+  assert.equal(await used('serve', { VITEST: 'true' }), false);
+  assert.equal(await used('serve', { STORYBOOK: 'true' }), false);
+});
+
+test('only the components of the app are stamped', () => {
+  const plugin = lastWord();
+  plugin.configResolved({ root: '/app' });
+  const code = 'export const A = () => <p>Hi</p>;';
+  assert.match(plugin.transform(code, '/app/src/A.tsx?t=1').code, /<p data-lw="src\/A\.tsx:1:24">/);
+  for (const id of ['/app/src/a.ts', '/app/node_modules/ui/A.jsx', '/elsewhere/A.tsx']) assert.equal(plugin.transform(code, id), null, id);
+});

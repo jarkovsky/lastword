@@ -5,6 +5,9 @@ const editPath = (id: string): string => `/api/edits/${encodeURIComponent(id)}`;
 const FIRST_RETRY_MS = 500;
 const LAST_RETRY_MS = 3000;
 
+/** What a person is told when a request to the hub got no answer. */
+export const UNREACHABLE = 'Could not reach the dev server.';
+
 /** The page's connection to the hub. */
 export class HubClient {
   constructor(private readonly config: ClientConfig) {}
@@ -88,9 +91,8 @@ export class HubClient {
   }
 
   /**
-   * An address that opens a film in a tab, good for that film alone and for a few minutes. The page asks for it
-   * with the token, as for everything else; the address holds none, since a tab shows its address, keeps it in
-   * its history and hands it on when it is copied.
+   * An address that opens a film in a tab, good for that film alone and for a few minutes. It holds no token: a tab keeps
+   * its address in its history.
    */
   async watchFilm(film: string): Promise<string> {
     return this.config.hub + (await this.call<{ url: string }>('POST', '/api/watch', { film })).url;
@@ -163,52 +165,32 @@ export class HubClient {
   }
 
   /**
-   * Calls `onState` now and on every change of the hub's state; `onDown` fires while the hub cannot be reached.
-   * `tab` names the tab the page is in, which a reload keeps, and `page` its path: the hub knows from them when
-   * the page that tries a version is gone.
-   *
-   * A browser cannot give an event stream a header, and the token never goes into an address, so the stream is
-   * opened with a ticket, which serves once. The browser would open a stream that dropped again by itself, at the
-   * same address and so with a ticket that is spent: here it is closed instead, and opened anew with a new ticket,
-   * a little later each time the hub is still away. Only one stream is open at a time, and only one ticket is asked
-   * for at a time.
+   * Tells of the hub's state now and on every change. A header cannot go with a stream, so it is opened with a ticket.
+   * Tickets serve once: EventSource's own retry would fail, so each stream that drops is closed and a new one opened.
    */
-  subscribe(onState: (state: HubState) => void, onDown: () => void, tab = '', page = ''): () => void {
-    let source: EventSource | null = null;
-    let timer = 0;
-    let stopped = false;
+  subscribe(onState: (state: HubState) => void, onDown: () => void, tab: string, page: () => string): void {
     let wait = FIRST_RETRY_MS;
     const again = (): void => {
-      if (stopped) return;
       onDown();
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => void connect(), wait);
+      window.setTimeout(() => void connect(), wait);
       wait = Math.min(wait * 2, LAST_RETRY_MS);
     };
     const connect = async (): Promise<void> => {
       const ticket = await this.ticket().catch(() => undefined);
-      if (stopped) return;
       // Turned away, the page stays as it is when the hub cannot be reached: asking again would be turned away again.
       if (ticket === null) return onDown();
       if (ticket === undefined) return again();
-      const query = `ticket=${encodeURIComponent(ticket)}&tab=${encodeURIComponent(tab)}&page=${encodeURIComponent(page)}`;
-      const opened = new EventSource(`${this.config.hub}/api/events?${query}`);
-      source = opened;
-      opened.onmessage = (event) => {
+      const query = `ticket=${encodeURIComponent(ticket)}&tab=${encodeURIComponent(tab)}&page=${encodeURIComponent(page())}`;
+      const stream = new EventSource(`${this.config.hub}/api/events?${query}`);
+      stream.onmessage = (event) => {
         wait = FIRST_RETRY_MS;
         onState(JSON.parse(event.data as string) as HubState);
       };
-      opened.onerror = () => {
-        opened.close();
-        if (source === opened) source = null;
+      stream.onerror = () => {
+        stream.close();
         again();
       };
     };
     void connect();
-    return () => {
-      stopped = true;
-      window.clearTimeout(timer);
-      source?.close();
-    };
   }
 }

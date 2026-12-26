@@ -2,18 +2,6 @@ import type { Look } from '../shared/protocol.js';
 import { CounterBook, SVG, drawsNothing, unescaped } from './counters.js';
 import { CLONE_ATTR, HOST_TAG, LOOK_ATTR, inUi } from './dom.js';
 
-/**
- * A picture of an element: a copy of it that looks the same with nothing of
- * the page around it. A note asks the agent for a change the editor cannot
- * show beforehand, so what the element looked like is taken when the note is
- * sent. Shown again over the element, it is the "before" to compare with.
- *
- * The copy carries every style on its own elements. The page's style sheets
- * may be the very thing the agent changes, and a copy that leant on them would
- * change along. What an element takes from the browser's own defaults is left
- * out: that is most of it, and it is what keeps a picture small.
- */
-
 /** An element with more inside it than this is not pictured: taking it would hold the page up. */
 const MAX_ELEMENTS = 1000;
 /** What a picture may weigh. The hub takes it in one request. */
@@ -41,10 +29,8 @@ const INHERITED = new Set([
 ]);
 
 /**
- * What a picture leaves out: what moves by itself, what ties an element to others by name, the pointer's
- * shape (the editor sets it while it is on), the path of a shape (its own attribute holds it), and the
- * properties that say a side by the direction of the text, each of which has a twin that says it by the
- * side of the page.
+ * What a picture leaves out: what moves by itself, what ties an element to others by name, the pointer's shape, and the
+ * properties that say a side by the direction of the text, which have twins that say it by the side of the page.
  */
 const SKIPPED_STYLES = /^(?:animation|transition|cursor$|anchor-|position-anchor|position-try|position-visibility|view-transition|view-timeline|scroll-timeline|container-name|will-change|d$)|(?:^|-)(?:block|inline)(?:-|$)/;
 
@@ -248,9 +234,9 @@ export function takeLook(element: HTMLElement): Look | null {
   try {
     // The outermost element is written out in full: where the picture is shown, nothing is handed down to it.
     copy = copyElement(element, null, taking);
-  } catch (error) {
-    if (error instanceof TooLarge) return null;
-    throw error;
+  } catch {
+    // Too large, or not to be read: the note is sent without a picture.
+    return null;
   }
   if (!copy) return null;
   // It is shown in a place of its own, so what placed it among its neighbours goes.
@@ -276,11 +262,7 @@ export function compareLook(element: HTMLElement, look: Look): { like: boolean; 
   return { like, moved: like && look.moves !== undefined && now?.moves !== look.moves };
 }
 
-/**
- * The colour a picture is laid on: that of the nearest element around it that paints one. The page
- * around the element may have moved since the picture was taken, into the room it took then, and
- * would show through a picture that has no ground of its own.
- */
+/** The colour a picture is laid on, that of the nearest element that paints one: the page around it would show through. */
 export function groundOf(element: Element): string {
   for (let at = element.parentElement; at; at = at.parentElement) {
     const color = getComputedStyle(at).backgroundColor;
@@ -290,10 +272,8 @@ export function groundOf(element: Element): string {
 }
 
 /**
- * Builds the element that shows a picture, to be put where it is shown. Building it is the slow
- * part, so it can be done ahead of the moment it is wanted. The picture came back from the hub,
- * so nothing in it is trusted to be what `takeLook` wrote: anything that could run or load a page
- * is taken out again.
+ * Builds the element that shows a picture, which is slow, so it is done ahead. The picture came back from the hub: anything
+ * in it that could run or load a page is taken out.
  */
 export function lookElement(look: Look): HTMLElement {
   const holder = document.createElement('div');

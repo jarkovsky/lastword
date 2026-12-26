@@ -1,14 +1,12 @@
 import { type Edit, type HubState, aboutPage, inRound } from '../shared/protocol.js';
 import { type Child, h } from './build.js';
 import { normalize } from './dom.js';
-import { versionsLine } from './versions.js';
 
-/**
- * How an edit stands, as the editor tells it: the line under it on its card, in the list of changes and on its marker,
- * and what the list says it is. Also the questions the interface asks of an edit wherever it draws one: is it the
- * person's to decide, has an agent answered it, are its versions being compared, is one of them in the code. They
- * read the edit alone, and they are kept apart from what draws them so that every part reads an edit the same way.
- */
+/** Whether an agent has an edit in hand: what it touches cannot be retyped until the agent is done. */
+export const inHand = (edit: Edit): boolean => edit.status === 'working' || edit.status === 'applied';
+
+/** Whether an edit did not work out. Retyping its text starts it over. */
+export const gaveUp = (edit: Edit): boolean => edit.status === 'failed' || edit.status === 'mismatch';
 
 /** A note whose versions are being made or compared on its card. */
 export const comparing = (edit: Edit): boolean => inRound(edit) && edit.status !== 'pending';
@@ -16,7 +14,8 @@ export const comparing = (edit: Edit): boolean => inRound(edit) && edit.status !
 /** Whether the code holds a version of a note that the person has not chosen: one tried, or one left in. */
 export const versionInCode = (edit: Edit): boolean => !!edit.versions?.live && !edit.versions.chosen;
 
-export function clip(text: string, length = 60): string {
+/** A text on one line, cut to so many characters. */
+export function shorten(text: string, length = 60): string {
   const flat = normalize(text);
   return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat;
 }
@@ -27,11 +26,38 @@ export function clip(text: string, length = 60): string {
  */
 export const toDecide = (edit: Edit): boolean => edit.kind === 'note' && !aboutPage(edit) && edit.status === 'landed' && !edit.undo;
 
+/** Whether there is nothing left to do about a change. */
+export const isDone = (edit: Edit): boolean => edit.status === 'landed' && !toDecide(edit);
+
 /** Whether the dev server starts Claude Code for what is sent: it is switched on, and not known to be missing. */
 export const startsClaudeCode = (agent: HubState['agent']): boolean => !!(agent.own?.enabled && agent.own.available !== false);
 
 /** Whether a note has been answered by an agent, so that the person can answer back. */
 export const answered = (edit: Edit): boolean => edit.kind === 'note' && !aboutPage(edit) && (edit.status === 'landed' || edit.status === 'failed');
+
+/** The numbers of the versions the page took a picture of: those there are to compare. */
+export const pictured = (edit: Edit): number[] => (edit.versions?.list ?? []).flatMap((version, index) => (version.seen === 'shown' ? [index + 1] : []));
+
+/** How a note's versions stand, for the head of its entry. Null when the note's own state says it. */
+function versionsLine(edit: Edit): string | null {
+  if (!inRound(edit)) return null;
+  const { versions } = edit;
+  const next = `Building version ${versions.list.length + 1} of ${versions.count}`;
+  if (edit.status === 'working') {
+    if (versions.waiting) return `Taking a picture of version ${versions.waiting} of ${versions.count}`;
+    return versions.turn === 'back' ? 'Putting the code back' : next;
+  }
+  // Between one turn and the next.
+  if (edit.status === 'sent' && (versions.dirty || versions.list.length)) return versions.dirty ? 'Putting the code back' : next;
+  if (edit.status === 'landed') {
+    if (versions.live) return `Version ${versions.live} is in the code now`;
+    const count = pictured(edit).length;
+    return `${count} ${count === 1 ? 'version' : 'versions'} to compare`;
+  }
+  if (edit.status === 'failed' && versions.live) return `Version ${versions.live} is still in the code`;
+  if (edit.status === 'failed' && versions.dirty) return 'The code may still hold a version';
+  return null;
+}
 
 export function statusLine(edit: Edit, agent: HubState['agent']): string {
   const versions = versionsLine(edit);
@@ -64,11 +90,68 @@ export function statusLine(edit: Edit, agent: HubState['agent']): string {
 
 export function summary(edit: Edit): Child[] {
   if (edit.kind === 'note') {
-    if (!edit.undo) return [clip(edit.note ?? '')];
+    if (!edit.undo) return [shorten(edit.note ?? '')];
     // A note that was turned down asks for nothing in words: it is known by what was asked last.
     const asked = (edit.thread ?? []).filter((turn) => turn.by === 'person' && turn.text);
-    return [asked.length ? `Rejected: ${clip(asked[asked.length - 1].text, 40)}` : 'Rejected'];
+    return [asked.length ? `Rejected: ${shorten(asked[asked.length - 1].text, 40)}` : 'Rejected'];
   }
-  if (normalize(edit.before) === normalize(edit.after)) return [`Changed inside “${clip(edit.before, 40)}”`];
-  return [h('s', null, clip(edit.before, 28)), ` → ${clip(edit.after, 34)}`];
+  if (normalize(edit.before) === normalize(edit.after)) return [`Changed inside “${shorten(edit.before, 40)}”`];
+  return [h('s', null, shorten(edit.before, 28)), ` → ${shorten(edit.after, 34)}`];
+}
+
+/** Changes and notes, without the messages written to the agent, which live in the conversation. */
+export const changesOf = (state: HubState): Edit[] => state.edits.filter((edit) => !aboutPage(edit));
+
+/** How many changes stand where, and how many wait for the person. */
+export interface Tally {
+  edits: Edit[];
+  pending: number;
+  sent: number;
+  /** With the agent. */
+  moving: number;
+  /** The agent is done with these: the page has yet to show them. */
+  checking: number;
+  bad: number;
+  /** Texts with other wordings to pick from. */
+  toPick: number;
+  /** Notes an agent answered. */
+  decide: number;
+}
+
+export function tally(state: HubState): Tally {
+  const edits = changesOf(state);
+  const count = (...statuses: Edit['status'][]): number => edits.filter((edit) => statuses.includes(edit.status)).length;
+  return {
+    edits,
+    pending: count('pending'),
+    sent: count('sent'),
+    moving: count('working'),
+    checking: count('applied'),
+    bad: count('failed', 'mismatch'),
+    toPick: state.variations.filter((request) => request.status === 'done').length,
+    decide: edits.filter(toDecide).length,
+  };
+}
+
+/** How the agent is, and fewer words for it, for where there is no room for the whole: a file by its name alone. */
+export interface AgentStatus {
+  state: 'off' | 'ready' | 'idle' | 'busy';
+  label: string;
+  short?: string;
+}
+
+export function agentStatus({ agent, activity, edits }: HubState, online: boolean): AgentStatus {
+  const { own } = agent;
+  if (!online) return { state: 'off', label: 'Dev server unreachable', short: 'Offline' };
+  if (own?.running) {
+    const label = activity.findLast((line) => line.kind === 'step' || line.kind === 'start')?.text ?? 'Claude Code is working…';
+    const short = label.replace(/\S*\/(\S+)/g, '$1');
+    return { state: 'busy', label, ...(short !== label ? { short } : {}) };
+  }
+  if (edits.some((edit) => edit.status === 'working')) return { state: 'busy', label: 'Your agent is working…' };
+  if (agent.waiting) return { state: 'ready', label: 'Your agent is listening' };
+  if (own?.enabled && own.available) return { state: 'ready', label: 'Claude Code ready' };
+  if (own?.enabled && own.available === undefined) return { state: 'idle', label: 'Looking for Claude Code…' };
+  if (agent.connected) return { state: 'idle', label: 'Agent connected' };
+  return { state: 'off', label: 'No agent' };
 }

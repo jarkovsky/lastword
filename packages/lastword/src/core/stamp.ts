@@ -1,5 +1,5 @@
 import MagicString from 'magic-string';
-import { type Node, parseSource, someNode, walk } from './ast.js';
+import { type Node, moduleName, parseSource, someNode, walk } from './ast.js';
 
 /** The attribute that carries an element's source location: `file:line:column`. */
 export const STAMP_ATTR = 'data-lw';
@@ -15,18 +15,13 @@ const UNSTAMPED_TAGS = new Set([
 export interface StampResult {
   code: string;
   map: ReturnType<MagicString['generateMap']>;
-  /** How many elements were stamped. */
-  count: number;
 }
 
 export interface StampOptions {
   /** Path stored in the stamp. Use a path relative to the project root, with forward slashes. */
   file: string;
-  /**
-   * Called for the outermost `<body>` element of the file, if it has one.
-   * The returned source text is inserted as the body's first child.
-   */
-  bodyInsert?: () => string | null;
+  /** Gives code to put first in the outermost `<body>` of the file, if it has one. */
+  bodyInsert?: () => string;
 }
 
 /** Components that reject or ignore extra props. */
@@ -56,12 +51,8 @@ function mentionsFragment(node: Node, viaFragment: Set<string>): boolean {
 }
 
 /**
- * Adds `data-lw="file:line:column"` to every JSX element, so that a rendered
- * text can be traced back to the place in source that wrote it.
- *
- * Host elements carry the stamp into the DOM. Components carry it as a prop,
- * which the editor reads from React to find the call site a text was passed from.
- * Returns null when there is nothing to stamp or the file does not parse.
+ * Adds `data-lw="file:line:column"` to every JSX element. An element of the page carries it into the DOM; a
+ * component gets it as a prop, which the editor reads from React. Null when there is nothing to stamp.
  */
 export function stampSource(code: string, options: StampOptions): StampResult | null {
   if (!code.includes('<')) return null;
@@ -69,18 +60,16 @@ export function stampSource(code: string, options: StampOptions): StampResult | 
   if (!program) return null;
 
   const out = new MagicString(code);
-  let count = 0;
+  let stamped = false;
   let bodyDone = false;
 
-  // A component that is told to render a fragment (`as={Fragment}`, `options={{ wrapper: Fragment }}`)
-  // hands the props it does not know on to it, and React refuses any prop on a fragment.
-  // The options may be written apart from the element, so what they are kept in counts as well,
-  // and so does a name that may stand for the fragment itself (`const Tag = bare ? Fragment : 'div'`).
-  // A function that mentions it is a component of its own, and takes a stamp like any other.
+  // React refuses any prop on a fragment, and a component told to render one (`as={Fragment}`) hands the stamp on
+  // to it. So does a name that may stand for it (`const Tag = bare ? Fragment : 'div'`), or for options that hold it.
   const namesFragment = code.includes('Fragment');
   const viaFragment = new Set<string>();
   if (namesFragment) {
     walk(program, (node) => {
+      if (node.type === 'ImportSpecifier' && moduleName(node.imported as Node) === 'Fragment') viaFragment.add((node.local as Node).name as string);
       if (node.type !== 'VariableDeclarator' || !node.init) return;
       const id = node.id as Node;
       const init = node.init as Node;
@@ -102,8 +91,7 @@ export function stampSource(code: string, options: StampOptions): StampResult | 
 
     if (tag === 'body' && options.bodyInsert && !bodyDone && !node.selfClosing) {
       bodyDone = true;
-      const insert = options.bodyInsert();
-      if (insert) out.appendRight(node.end, insert);
+      out.appendRight(node.end, options.bodyInsert());
     }
 
     if (!stampableName(name)) return;
@@ -119,15 +107,12 @@ export function stampSource(code: string, options: StampOptions): StampResult | 
     const typeArguments = node.typeArguments as Node | undefined;
     const insertAt = typeArguments?.end ?? name.end;
     out.appendLeft(insertAt, ` ${STAMP_ATTR}="${options.file}:${line}:${column + 1}"`);
-    count++;
+    stamped = true;
   });
 
-  if (count === 0 && !bodyDone) return null;
-  return {
-    code: out.toString(),
-    map: out.generateMap({ hires: true, source: options.file, includeContent: true }),
-    count,
-  };
+  if (!stamped && !bodyDone) return null;
+  // A place in the map for each word, not each character: it is several times smaller, and the next plugin has to read it.
+  return { code: out.toString(), map: out.generateMap({ hires: 'boundary', source: options.file, includeContent: true }) };
 }
 
 export interface Stamp {
