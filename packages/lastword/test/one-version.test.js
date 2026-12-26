@@ -290,6 +290,39 @@ test('another note is rejected at once under a version in the same file, and the
   it.asOriginal();
 });
 
+test('a note that was being rejected when the hub was killed can be rejected once more, and is done at once', () => {
+  let whole = false;
+  for (let nth = 1; !whole; nth++) {
+    const it = project();
+    answered(it, 'foot', 'footer', 'src/App.tsx', 'Made with care', 'Made with love');
+    ask(it, 'title', 'h1', HEADINGS);
+    it.show('title', 1);
+    it.hub.edits.save();
+    whole = !killedAt(nth, () => it.hub.notes.reject('foot'));
+    it.open();
+    // It stands as it did before, or as rejected.
+    const { undo, thread, status } = it.note('foot');
+    assert.deepEqual([status, !!thread], ['landed', !!undo], `killed at change ${nth}`);
+    const rejected = undo ? it.note('foot') : it.hub.notes.reject('foot');
+    assert.deepEqual([rejected.status, rejected.direct], ['landed', true], `killed at change ${nth}`);
+    it.asOriginal(`killed at change ${nth}`);
+  }
+});
+
+test('a note whose files git has put back is rejected without an agent', () => {
+  const it = project();
+  answered(it, 'foot', 'footer', 'src/App.tsx', 'Made with care', 'Made with love');
+  answered(it, 'foot', 'footer', 'src/styles.css', 'color: grey', 'color: red');
+  it.write('src/App.tsx', APP);
+  assert.equal(it.hub.notes.reject('foot').result, 'Last Word put the code back as it was before this note: src/styles.css.');
+  it.asOriginal();
+
+  answered(it, 'hint', 'p', 'src/styles.css', 'color: grey', 'color: black');
+  it.write('src/styles.css', CSS);
+  const rejected = it.hub.notes.reject('hint');
+  assert.deepEqual([rejected.direct, rejected.result], [true, 'The code is already as it was before this note.']);
+});
+
 test('a version that does not fit once another note is rejected stays out, and says why', () => {
   const it = project();
   answered(it, 'foot', 'p', 'src/App.tsx', 'Prices leave out taxes.', 'Prices without taxes.');

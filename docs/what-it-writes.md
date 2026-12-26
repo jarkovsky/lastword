@@ -30,7 +30,7 @@ The words go into your code also while a [version of an element](versions.md) is
 When you reject a note, your code should be exactly as it was. Last Word does this at once, without the agent, when both of these hold:
 
 - **It knows everything that was changed.** Before Claude Code starts on a note, Last Word reads your project's files. Afterwards it keeps a copy of each file Claude Code changed, before and after, in `.lastword/wrote/`.
-- **Nothing has touched those files since.** Each must be, to the byte, what Claude Code left.
+- **Nothing has touched those files since.** Each must be, to the byte, what Claude Code left. One that is as it was before the note, for example after `git checkout`, is left alone.
 
 It checks every file before it writes any. If one cannot be written, the others go back. If the dev server is killed in the middle, the write is undone at the next start.
 

@@ -3,7 +3,7 @@ import { Clips, type Recorded, fewerClips, forgetClips } from './clips.js';
 import { type Edits, asWas, listOf, pinned } from './edits.js';
 import type { Ledger } from './ledger.js';
 import { Looks } from './looks.js';
-import { type Restored, planBack } from './restore.js';
+import { type Restored, planBack, toDo } from './restore.js';
 import type { Trial } from './trial.js';
 
 /** How many turns of a note's conversation are kept, and how long a request may be. */
@@ -86,14 +86,20 @@ export class Notes {
   reject(id: string): Edit | null {
     const edit = this.answered(id);
     if (!edit || edit.undo || inRound(edit) || (edit.status === 'failed' && !edit.thread?.length)) return null;
+    // The code first: when the hub is killed meanwhile, the note stands as it did and can be rejected once more.
+    const back = this.ledger.direct ? this.back(edit) : null;
     this.turnOver(edit);
     edit.undo = true;
-    const back = this.ledger.direct ? this.back(edit) : null;
     if (back?.ok) {
       const { files } = back;
+      this.ledger.tellAgents(edit, files, 'put the code back as it was before a note, which the person rejected');
+      const changed = this.ledger.of(edit.id).some((turn) => turn.files.length);
+      const none = changed ? 'The code is already as it was before this note.' : 'Nothing in the code was changed for this note, so there was nothing to put back.';
+      this.done(edit, files.length ? `Last Word put the code back as it was before this note: ${listOf(files)}.` : none);
+      this.edits.log('done', files.length ? `Put back ${listOf(files)} as ${asWas(files)} before the note.` : none);
+      // The state says so before the record goes, which a second rejection would need.
+      this.edits.save();
       this.atBefore(edit);
-      this.done(edit, files.length ? `Last Word put the code back as it was before this note: ${listOf(files)}.` : 'Nothing in the code was changed for this note, so there was nothing to put back.');
-      this.edits.log('done', files.length ? `Put back ${listOf(files)} as ${asWas(files)} before the note.` : 'Nothing in the code was changed for the note.');
     } else this.edits.handOver(edit, back?.why);
     this.edits.changed();
     return edit;
@@ -102,8 +108,9 @@ export class Notes {
   /** Puts the code back as it was before a note. A version that was put in the same files since steps aside for it. */
   private back(edit: Edit): Restored {
     const plan = planBack(this.ledger.of(edit.id));
-    const files = 'why' in plan ? [] : plan.changes.map((change) => change.file);
-    return this.trial.aside(files, () => this.ledger.write(plan, edit, 'put the code back as it was before a note, which the person rejected'));
+    if ('why' in plan) return plan;
+    const files = plan.changes.map((change) => change.file);
+    return this.trial.aside(files, () => this.ledger.write(toDo(this.edits.root, plan), edit));
   }
 
   /** The code is as it was before the note: nothing is left to put back, and what was recorded for it shows what is gone. */

@@ -86,7 +86,7 @@ export async function until(check, what, ms = 15_000) {
  * With `links` false the disk is one that cannot give a file a second name. Says whether it got that far.
  */
 export function killedAt(nth, work, { links = true } = {}) {
-  const real = Object.fromEntries(['writeFileSync', 'renameSync', 'linkSync', 'unlinkSync', 'mkdirSync', 'rmdirSync', 'copyFileSync'].map((name) => [name, fs[name]]));
+  const real = Object.fromEntries(['writeFileSync', 'renameSync', 'linkSync', 'unlinkSync', 'mkdirSync', 'rmdirSync', 'rmSync', 'copyFileSync'].map((name) => [name, fs[name]]));
   let made = 0;
   for (const [name, change] of Object.entries(real)) {
     fs[name] = (...given) => {

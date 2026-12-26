@@ -176,12 +176,10 @@ export class Ledger {
 
   // ---- What the hub writes ----
 
-  /** Writes a plan into the code for a note. `did` says what the write is, for agents that read the code before it. */
-  write(plan: Plan | Refused, edit: Edit, did: string): Restored {
+  /** Writes a plan into the code for a note. */
+  write(plan: Plan, edit: Edit): Restored {
     const done = this.put(plan, edit);
-    if (!done.ok || 'why' in plan) return done;
-    this.edits.carry(plan.changes);
-    this.tellAgents(edit, done.files, did);
+    if (done.ok) this.edits.carry(plan.changes);
     return done;
   }
 

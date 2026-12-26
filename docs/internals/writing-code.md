@@ -79,7 +79,7 @@ Never repair such a record. The agent puts the code back instead.
 
 The hub keeps two records of its own agent's work on a note. Neither is ever told to a page.
 
-- **Whole files** (`Wrote`), for the hub itself. `Notes.reject` in `src/hub/notes.ts` writes back from them at once. The note is then marked `direct`, its thread gets a turn `by: 'lastword'`, and no agent is called.
+- **Whole files** (`Wrote`), for the hub itself. `Notes.reject` in `src/hub/notes.ts` writes back from them at once. The note is then marked `direct`, its thread gets a turn `by: 'lastword'`, and no agent is called. The code goes first and the note after it: a hub that is killed in between leaves a note that can be rejected again. A file that is already as it was before the note, then or after a `git checkout`, has nothing to put back (`toDo` in `src/hub/restore.ts`).
 - **Replacements** (`Made`), for an agent. They are read from the tool calls (`src/hub/claude.ts`), in order, including those of runs that were stopped or that put things back. Undone last first, they lead back to the original code. A list with a gap says so (`MadeLog.partial`), and the agent is told.
 
 A note that an agent of the person's own took (`Work.takeEdits`) or reported on is always put back by an agent, whatever is kept. With `direct` off, the hub puts nothing back.

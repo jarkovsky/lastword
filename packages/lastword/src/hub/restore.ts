@@ -78,12 +78,20 @@ export function stillIn(rootGiven: string, turn: Wrote): Wrote | Refused {
   if (root === null) return refused('not-allowed', '.');
   const files: FileTurn[] = [];
   for (const one of turn.files) {
-    const now = safeName(one.file) && plainPath(root, one.file) ? bytesAt(placeIn(root)(one.file)) : undefined;
+    const now = nowAt(root, one.file);
     if (holds(now, one.after)) files.push(one);
     else if (!holds(now, one.before)) return refused('changed-since', one.file);
   }
   return { ...turn, files };
 }
+
+/** What a plan has left to do: a file that is already as it is to be, as after a `git checkout`, needs nothing. */
+export function toDo(rootGiven: string, plan: Plan): Plan {
+  const root = realPath(rootGiven);
+  return root === null ? plan : { ...plan, changes: plan.changes.filter(({ file, to }) => !holds(nowAt(root, file), to)) };
+}
+
+const nowAt = (root: string, file: string): ReturnType<typeof bytesAt> | undefined => (safeName(file) && plainPath(root, file) ? bytesAt(placeIn(root)(file)) : undefined);
 
 /** For tests: called where another program may save a file in the middle of a write. */
 export interface Meanwhile {

@@ -7,7 +7,7 @@ After an update, restart your dev server.
 ## Unreleased
 
 - **A change is on the page at once.** The dev server is told of each file Last Word or its Claude Code writes, and no longer waits for the system to notice. With Vite, and with Next.js on webpack, this works on a computer that tells of saved files late or never. What the agent changes shows as it is made, before the run ends.
-- **Reject is back at once** when Last Word puts the code back itself: the page has the old code in a fraction of a second.
+- **Reject is back at once** when Last Word puts the code back itself: the page has the old code in a fraction of a second. A note whose change you undid yourself, for example with `git checkout`, no longer goes to the agent for it.
 - **A file you save yourself is there too.** When you load the page or come back to it, Last Word looks for files that were saved without Vite hearing of it: in your code editor, by git, or by an agent session of your own.
 - A page that missed a change is brought up to date by itself. So is one that ran an older code last, which can happen when a file changes twice within a moment. The card no longer says that the page "may not have the code" when it is known to have it.
 - With Next.js on Turbopack, on a computer that tells of saved files late, Turbopack is set to look at the files itself. It says so when the dev server starts. `LASTWORD_POLL=off` turns that off.
