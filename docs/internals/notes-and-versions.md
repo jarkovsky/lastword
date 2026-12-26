@@ -73,7 +73,7 @@ A note can ask for two to four versions (`Edit.versions`). There is no second ro
 
 - flips to another version or keeps the original;
 - hides the editor;
-- leaves the page (`Trial.pageLinked`, after `TRIAL_GONE_MS`, so that a reload keeps it);
+- leaves the page (`Trial.pageLinked`, after `Trial.goneMs`, so that a reload keeps it);
 - stops the hub (`Trial.close`). A hub that was killed does it first thing when it starts again (`Trial.leftLive`).
 
 It does so only when every file is as it put it in. Otherwise it writes nothing, the note says which version is in the code and which file changed, and an agent puts it back when the person asks.

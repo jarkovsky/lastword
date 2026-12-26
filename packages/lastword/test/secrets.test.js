@@ -3,7 +3,7 @@ import test from 'node:test';
 import { secretLike } from '../dist/hub/secrets.js';
 
 // The names of files Last Word keeps no copy of, as it is a list of names: each kind with one it leaves alone.
-test('files that may hold secrets are known by their names, without regard to case, and their examples are not', () => {
+test('files that may hold secrets are known by name, and their examples are not', () => {
   const secret = [
     '.env', '.env.local', '.env.production.local', 'apps/web/.ENV.Development', 'docker/app.env', '.envrc', '.dev.vars', '.dev.vars.staging',
     'certs/server.pem', 'certs/server.KEY', 'AuthKey_ABC123.p8', 'cert.p12', 'cert.pfx', 'android/app/release.keystore', 'release.jks',

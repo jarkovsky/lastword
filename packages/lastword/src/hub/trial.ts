@@ -4,13 +4,13 @@ import { type Edits, type InRound, listOf } from './edits.js';
 import type { Ledger, VersionKept } from './ledger.js';
 import { planAgain, planBack, standing } from './restore.js';
 
-/** How long the page that tries a version may be gone before the version comes out: a page that is loaded again is back sooner. */
-export const TRIAL_GONE_MS = 8_000;
 /** A note's versions with none of them in the code. */
 export const OUT_OF_CODE = { live: undefined, liveIn: undefined, dirty: undefined, refused: undefined } as const satisfies Partial<Versions>;
 
 /** One version in the code, for the person to try. It comes out when its page leaves or the hub stops. */
 export class Trial {
+  /** How long the page that tries a version may be gone before the version comes out: a page that is loaded again is back sooner. */
+  goneMs = 8_000;
   /** The page that tries each note's version, and the wait for it to come back once it is gone. */
   private readonly watched = new Map<string, { tab: string; page: string; timer?: NodeJS.Timeout }>();
   /** How many streams each tab holds open. */
@@ -151,7 +151,7 @@ export class Trial {
     trial.timer ??= setTimeout(() => {
       const edit = this.edits.get(id);
       if (edit && inRound(edit)) this.takeOutLive(edit);
-    }, TRIAL_GONE_MS).unref();
+    }, this.goneMs).unref();
   }
 
   /** A page in `tab` opened or closed its stream. */

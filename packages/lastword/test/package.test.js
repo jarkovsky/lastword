@@ -40,7 +40,7 @@ function packagesOf(source) {
     .map((name) => (name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : name.split('/')[0]));
 }
 
-test('what is installed with the package is the parser and the text patcher, and nothing else', () => {
+test('the parser and the text patcher are all that is installed with it', () => {
   assert.deepEqual(Object.keys(manifest.dependencies).sort(), ['@babel/parser', 'magic-string']);
 });
 

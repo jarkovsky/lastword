@@ -41,7 +41,7 @@ test('an edit that could not be saved stays, and is saved again once the hub is 
   assert.deepEqual(calls.map(([name]) => name), ['save', 'save']);
 });
 
-test('an edit the hub took is shown for a moment while the hub does not list it, and not for ever', async (t) => {
+test('an edit the hub does not list yet is shown for a moment, not for ever', async (t) => {
   const { edits, later } = setUp(t);
   edits.put(anEdit());
   edits.save(anEdit());

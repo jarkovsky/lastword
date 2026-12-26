@@ -104,7 +104,7 @@ test('a text written out in the element that shows it goes into the file at once
   assert.equal((await call('GET', '/api/state')).edits.filter((one) => one.status === 'sent').length, 0);
 });
 
-test('a text is written to a new file that takes the place of the old one whole, so nothing that stops the write leaves half a file', async () => {
+test('a write that is stopped leaves the old file, never half a new one', async () => {
   const file = join(root, 'src/App.tsx');
   chmodSync(file, 0o755);
   const old = openSync(file, 'r');
@@ -127,7 +127,7 @@ test('a text is written to a new file that takes the place of the old one whole,
   assert.ok(read('src/Twice.tsx').includes('Two names'));
 });
 
-test('the page has the last word on it: what it shows confirms the change or calls it back', async () => {
+test('what the page shows confirms the change or calls it back', async () => {
   const change = edit('Old heading', 'New heading', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h1' });
   await send(change);
   await call('POST', '/api/observe', { id: change.id, shows: 'New heading' });
@@ -176,7 +176,7 @@ test('a note, and a text whose place is not certain, wait for an agent', async (
   assert.equal(read('src/App.test.tsx'), FILES['src/App.test.tsx']);
 });
 
-test('a text that goes to the agent carries why, and the activity says it in plain words', async () => {
+test('a text that goes to the agent says why, in plain words', async () => {
   const note = { ...edit('Old heading', '', { parent: stamp('src/App.tsx', '<h1>'), tag: 'h1' }), kind: 'note', note: 'Make it friendlier' };
   const twice = edit('Same words', 'Other words', { tag: 'div' });
   const inTest = edit('Only in a test', 'Changed', { tag: 'div' });
@@ -213,7 +213,7 @@ test('a text that goes to the agent carries why, and the activity says it in pla
   assert.deepEqual([(await state(twice.id)).status, await why(twice)], ['pending', undefined]);
 });
 
-test('a hub that writes nothing itself says so on each text, and leaves the activity alone', async () => {
+test('a hub that writes nothing itself says so on each text', async () => {
   const quiet = writeFiles(folder('quiet'), { 'src/App.tsx': FILES['src/App.tsx'] });
   const other = await startHub(quiet);
   try {
@@ -229,7 +229,7 @@ test('a hub that writes nothing itself says so on each text, and leaves the acti
   }
 });
 
-test('a text that comes from one place in a data file, an attribute or Markdown is written there', async () => {
+test('a text from a data file, an attribute or Markdown is written there', async () => {
   const fromData = edit('First item', 'Item number one', { parent: stamp('src/App.tsx', '<li '), tag: 'li' });
   const attribute = edit('Card title', 'A "better" title', { callers: [stamp('src/App.tsx', '<Card')], tag: 'h3' });
   const markdown = edit('Markdown', 'plain text', { tag: 'strong' });
@@ -252,7 +252,7 @@ test('a page that curls the quotes it is given still shows what was typed', asyn
   assert.equal(seen.confirmedBy, 'page');
 });
 
-test('several texts in one file are all written, whatever the first does to the lines after it', async () => {
+test('several texts in one file are all written', async () => {
   // The paragraph shrinks from two lines to one, which moves every line below it.
   const paragraph = edit('A paragraph that runs over two lines.', 'Short.', { parent: stamp('src/App.tsx', '<p>'), tag: 'p' });
   const second = edit('Second heading', 'Still found', { parent: stamp('src/App.tsx', '<h2>'), tag: 'h2' });
@@ -278,7 +278,7 @@ test('reverting puts the old text back in the file, to the letter', async () => 
   assert.equal(read('src/App.tsx').split('\n').length, FILES['src/App.tsx'].split('\n').length);
 });
 
-test('a file that is reached through a link is not written, nor is one that does not parse', async () => {
+test('a file behind a link, or one that does not parse, is not written', async () => {
   const outside = folder('outside');
   writeFileSync(join(outside, 'Linked.tsx'), 'export const Linked = () => <h4>Linked words</h4>;\n');
   symlinkSync(join(outside, 'Linked.tsx'), join(root, 'src/Linked.tsx'));
@@ -374,7 +374,7 @@ test('words that a shared package of a monorepo holds as well are not a certain 
   }
 });
 
-test('words found only by a search are not a certain place when a file the page names was not read, or a JSON file holds them', async () => {
+test('words found by a search are not certain when a file could not be read', async () => {
   const title = 'export const Title = ({ words }) => <h1>{words}</h1>;\n';
   const nav = "export const nav = [{ label: 'Pricing' }];\n";
   // A generated file, too large to be read. The page gets its heading there.
@@ -473,7 +473,7 @@ async function rowsApp() {
   };
 }
 
-test('a text read from a list that a page handed the component is written there, though a shared package holds the same words', async () => {
+test('a text from a list handed to the component is written there', async () => {
   const app = await rowsApp();
   try {
     const plans = app.got('packages/pricing/src/plans.ts');
@@ -505,7 +505,7 @@ test('a text read from a list that a page handed the component is written there,
   }
 });
 
-test('a text written where it was followed to is still proved by the page, and put back when the page does not show it', async () => {
+test('a text written where it was followed to is still proved by the page', async () => {
   const app = await rowsApp();
   try {
     const before = app.got('apps/site/src/home-page.tsx');
@@ -549,7 +549,7 @@ async function onePage(page) {
   };
 }
 
-test('texts sent together are written where the page saw them, though one of them shortens the file above another', async () => {
+test('texts sent together are written where the page saw them', async () => {
   const page = [
     "const PRIMARY = 'Keep';",
     "const SECONDARY = 'Keep';",
@@ -584,7 +584,7 @@ test('texts sent together are written where the page saw them, though one of the
   }
 });
 
-test('a text followed through the code from a stamp the file has moved on from is left to the agent', async () => {
+test('a text followed from a stamp older than its file is left to the agent', async () => {
   const page = [
     "const NAV = [{ label: 'Company' }, { label: 'Blog' }];",
     "const END = [{ label: 'Company' }, { label: 'Jobs' }];",
@@ -621,7 +621,7 @@ test('a text followed through the code from a stamp the file has moved on from i
   }
 });
 
-test('a text in a prop of a component is written only from stamps that still name the code, and only where no element moves', async () => {
+test('a text in a prop is written only from stamps that still name the code', async () => {
   const page = [
     "import { Notice, Tab } from 'ui-kit';",
     'export function Page() {',
@@ -665,7 +665,7 @@ test('a text in a prop of a component is written only from stamps that still nam
   }
 });
 
-test('a text in a prop of a shared package’s component is not written when the package holds the same words', async () => {
+test('a text in a prop of a shared package’s component goes to the agent', async () => {
   const repo = writeFiles(folder('own-words'), {
     'package.json': { private: true, workspaces: ['apps/*', 'packages/*'] },
     'apps/site/package.json': { name: 'site', dependencies: { '@acme/ui': '*' } },
@@ -693,7 +693,7 @@ test('a text in a prop of a shared package’s component is not written when the
   }
 });
 
-test('a text followed through the code is put back only where its stamps still name the same code', async () => {
+test('a followed text is put back only where its stamps name the same code', async () => {
   const page = (label) =>
     [
       `const NAV = [{ label: ${label} }];`,
@@ -775,7 +775,7 @@ test('a text followed through the code is put back only where its stamps still n
   }
 });
 
-test('other wordings are kept until they are picked from or turned down, across a restart of the hub', async () => {
+test('other wordings outlast a restart, until one is picked or all turned down', async () => {
   const kept = folder('wordings');
   const ask = { id: 'v1', page: '/', target: { callers: [], tag: 'h1' }, text: 'Old heading', count: 3, instruction: 'shorter', surroundings: '' };
   let one = await startHub(kept);

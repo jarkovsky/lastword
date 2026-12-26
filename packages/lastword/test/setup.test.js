@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { addToNextConfig, addToViteConfig } from '../dist/commands/config.js';
+import { folder, writeFiles } from './support.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 
@@ -64,7 +64,7 @@ test('wraps a Next.js config', () => {
 });
 
 test('setup wires a project in one command, and running it twice changes nothing', () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'lw-setup-')));
+  const root = folder('setup');
   const app = join(root, 'apps', 'web');
   mkdirSync(join(app, 'node_modules/lastword/dist'), { recursive: true });
   writeFileSync(join(app, 'node_modules/lastword/dist/cli.js'), '');
@@ -94,8 +94,24 @@ test('setup wires a project in one command, and running it twice changes nothing
   assert.match(execFileSync(process.execPath, [cli, 'setup', '--mcp'], { cwd: app, encoding: 'utf8' }), /already connects your agent\./);
 });
 
-test('setup connects an agent in an .mcp.json that lists no server yet, and leaves one it cannot read alone', () => {
-  const app = realpathSync(mkdtempSync(join(tmpdir(), 'lw-setup-mcp-')));
+test('setup --channel connects an agent that an edit wakes, and says how to start it', () => {
+  const app = folder('setup-channel');
+  writeFiles(app, { 'node_modules/lastword/dist/cli.js': '', 'vite.config.js': 'export default { plugins: [] };\n' });
+  const setup = (...args) => execFileSync(process.execPath, [cli, 'setup', ...args], { cwd: app, encoding: 'utf8' });
+  const connected = () => JSON.parse(readFileSync(join(app, '.mcp.json'), 'utf8')).mcpServers.lastword;
+  const bridge = ['./node_modules/lastword/dist/cli.js', 'mcp'];
+
+  assert.match(setup('--channel'), /claude --dangerously-load-development-channels server:lastword/);
+  assert.deepEqual(connected(), { command: 'node', args: [...bridge, '--channel'] });
+  assert.match(setup('--channel'), /already connects your agent\./);
+
+  // Without the channel, the bridge that was connected gives way to one that is asked for work.
+  assert.doesNotMatch(setup('--mcp'), /--dangerously-load-development-channels/);
+  assert.deepEqual(connected(), { command: 'node', args: bridge });
+});
+
+test('setup --mcp adds to an .mcp.json, and leaves one it cannot read alone', () => {
+  const app = folder('setup-mcp');
   mkdirSync(join(app, 'node_modules/lastword/dist'), { recursive: true });
   writeFileSync(join(app, 'node_modules/lastword/dist/cli.js'), '');
   writeFileSync(join(app, 'vite.config.js'), 'export default { plugins: [] };\n');
@@ -115,7 +131,7 @@ test('setup connects an agent in an .mcp.json that lists no server yet, and leav
 });
 
 test('setup adds Last Word to a Next.js app that has a Vite config for its tests', () => {
-  const app = realpathSync(mkdtempSync(join(tmpdir(), 'lw-setup-both-')));
+  const app = folder('setup-both');
   const setup = () => execFileSync(process.execPath, [cli, 'setup'], { cwd: app, encoding: 'utf8' });
   const vite = 'export default { plugins: [] };\n';
   writeFileSync(join(app, 'package.json'), '{"dependencies":{"next":"^16.0.0"},"devDependencies":{"vitest":"^4.0.0"}}');
@@ -130,7 +146,7 @@ test('setup adds Last Word to a Next.js app that has a Vite config for its tests
 });
 
 test('a command that is not understood changes nothing', () => {
-  const app = realpathSync(mkdtempSync(join(tmpdir(), 'lw-setup-wrong-')));
+  const app = folder('setup-wrong');
   writeFileSync(join(app, 'vite.config.js'), 'export default { plugins: [] };\n');
   const run = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd: app, encoding: 'utf8' });
   // `--mcp` is no folder: it was meant as an option.
@@ -139,15 +155,15 @@ test('a command that is not understood changes nothing', () => {
   assert.equal(readFileSync(join(app, 'vite.config.js'), 'utf8'), 'export default { plugins: [] };\n');
 });
 
-test('setup installs nothing by itself, and connects no agent to a package that is not there', () => {
+test('setup installs nothing, and connects no agent to a package that is missing', () => {
   // Stand-ins for the package managers, first on the PATH: each would write down how it was called.
-  const bin = realpathSync(mkdtempSync(join(tmpdir(), 'lw-setup-bin-')));
+  const bin = folder('setup-bin');
   const calls = join(bin, 'calls.txt');
   for (const name of ['npm', 'npx', 'pnpm', 'yarn', 'bun']) {
     writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${calls}"\n`, { mode: 0o755 });
   }
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
-  const app = realpathSync(mkdtempSync(join(tmpdir(), 'lw-setup-bare-')));
+  const app = folder('setup-bare');
   writeFileSync(join(app, 'package.json'), '{"devDependencies":{"vite":"^8.0.0"}}');
   writeFileSync(join(app, 'vite.config.js'), 'export default { plugins: [] };\n');
 
@@ -161,7 +177,7 @@ test('setup installs nothing by itself, and connects no agent to a package that 
 });
 
 test('setup gives a Next.js app without a config file one, and nothing else gets one', () => {
-  const app = realpathSync(mkdtempSync(join(tmpdir(), 'lw-setup-next-')));
+  const app = folder('setup-next');
   writeFileSync(join(app, 'package.json'), '{"dependencies":{"next":"^16.0.0","react":"^19.0.0"}}');
   const first = execFileSync(process.execPath, [cli, 'setup'], { cwd: app, encoding: 'utf8' });
   assert.match(first, /Created next\.config\.mjs/);
@@ -171,7 +187,7 @@ test('setup gives a Next.js app without a config file one, and nothing else gets
   );
   assert.match(execFileSync(process.execPath, [cli, 'setup'], { cwd: app, encoding: 'utf8' }), /next\.config\.mjs already has Last Word\./);
 
-  const other = realpathSync(mkdtempSync(join(tmpdir(), 'lw-setup-other-')));
+  const other = folder('setup-other');
   writeFileSync(join(other, 'package.json'), '{"dependencies":{"express":"^5.0.0"}}');
   assert.match(execFileSync(process.execPath, [cli, 'setup'], { cwd: other, encoding: 'utf8' }), /No vite\.config or next\.config found/);
   assert.throws(() => readFileSync(join(other, 'next.config.mjs')));

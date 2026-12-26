@@ -2,14 +2,12 @@ import assert from 'node:assert/strict';
 import fs, { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { after, beforeEach, describe, test } from 'node:test';
 import { Census } from '../dist/hub/census.js';
 import { incomplete, noSecrets, recordTurn } from '../dist/hub/record.js';
 import { planAgain, planBack, recover, standing, writePlan } from '../dist/hub/restore.js';
-import { startHub } from '../dist/hub/server.js';
 import { agentWhy, plainBack } from '../dist/shared/why.js';
-import { folder, writeFiles } from './support.js';
+import { agentHub, folder, pause, until, workOf, writeFiles } from './support.js';
 
 /**
  * The second thing Last Word writes into source files by itself: what its own agent wrote for a note, put back
@@ -37,7 +35,7 @@ async function turnOn(files, agent) {
 
 // ---- What is kept ----
 
-test('what a turn keeps is what the files held before the run and hold after it, byte for byte', async () => {
+test('a turn keeps what the files held before and after it, byte for byte', async () => {
   const { root, turn } = await turnOn(
     { 'src/Card.tsx': 'export const Card = () => <div className="card warm">Hi</div>;\n', 'src/App.tsx': 'export const App = () => null;\n' },
     (at) => [
@@ -62,7 +60,7 @@ test('what a turn keeps is what the files held before the run and hold after it,
   assert.equal(turn.files.some((one) => one.file === 'src/App.tsx'), false);
 });
 
-test('a file the calls do not explain was changed by something besides the agent, and the turn is not kept', async () => {
+test('a turn is not kept when something besides the agent changed a file', async () => {
   const { turn } = await turnOn({ 'src/Card.tsx': 'export const Card = () => <div className="card warm">Hi</div>;\n' }, (at) => {
     const call = edit(at, 'src/Card.tsx', 'card warm', 'card light');
     // The person saves the same file in their editor while the agent works.
@@ -76,7 +74,7 @@ test('a file the calls do not explain was changed by something besides the agent
   assert.equal(alone.turn.incomplete, undefined);
 });
 
-test('a file outside the project, behind a link, in a folder not looked in, too large or not text is not kept', async () => {
+test('a file outside the project, behind a link or too large is not kept', async () => {
   const outsider = writeFiles(folder('restore-outside'), { 'shared.ts': 'export const a = 1;\n' });
   const cases = [
     ['outside', (at) => [edit(outsider, 'shared.ts', 'a = 1', 'a = 2')], { code: 'outside-project', file: join(outsider, 'shared.ts') }],
@@ -133,7 +131,7 @@ test('a file outside the project, behind a link, in a folder not looked in, too 
   assert.deepEqual(turn.incomplete, { code: 'not-kept', file: 'data.ts' });
 });
 
-test('a run that was cut off may have changed a file it never named: then no other file may have changed', async () => {
+test('a run that was cut off is kept only when no other file changed', async () => {
   const files = { 'a.ts': 'one\n', 'b.ts': 'two\n' };
   const root = writeFiles(folder('restore-cut'), files);
   const census = await Census.gather(root);
@@ -228,7 +226,7 @@ test('turns are put back as one, and a file changed between them refuses', async
   assert.deepEqual(planBack([first, third]), { ok: false, why: { code: 'changed-between', file: 'a.tsx' } });
 });
 
-test('a file the agent made is taken away only while it is what it made, and one that went comes back only where nothing is', async () => {
+test('a file the agent made is taken away only while it is what it made', async () => {
   const { root, turn } = await turnOn({ 'a.tsx': 'x\n' }, (at) => [write(at, 'new.tsx', 'export const New = 1;\n')]);
   writeFileSync(join(root, 'new.tsx'), 'export const New = 2;\n');
   assert.deepEqual(writePlan(root, planBack([turn])), { ok: false, why: { code: 'changed-since', file: 'new.tsx' } });
@@ -252,7 +250,7 @@ test('a file the agent made is taken away only while it is what it made, and one
   assert.equal(text(root, 'old.tsx'), 'export const Old = 1;\n');
 });
 
-test('a path outside the project, through a link, or in a folder that is never written is refused', () => {
+test('a path outside the project, or in a folder never written, is refused', () => {
   const root = writeFiles(folder('restore-paths'), { 'src/Card.tsx': 'x\n', '.lastword/state.json': '{}', '.git/config': 'x\n', 'node_modules/a/index.js': 'x\n' });
   const outsider = writeFiles(folder('restore-paths-out'), { 'a.ts': 'x\n' });
   symlinkSync(outsider, join(root, 'linked'));
@@ -274,7 +272,7 @@ test('a path outside the project, through a link, or in a folder that is never w
   assert.equal(text(root, 'src/Card.tsx'), 'y\n');
 });
 
-test('a folder swapped for a link since the turn, a project reached through a link, and a file with a second name', async () => {
+test('a folder swapped for a link, or a file with a second name, is refused', async () => {
   const { root, turn } = await turnOn({ 'src/a.tsx': 'const a = "warm";\n' }, (at) => [edit(at, 'src/a.tsx', 'warm', 'light')]);
   // The folder is moved away and a link to it put in its place: the same bytes, reached through a link.
   const away = folder('restore-away');
@@ -332,7 +330,7 @@ test('when the second of several files cannot be written, the first is left as i
   assert.deepEqual([...readdirSync(join(root, 'a')), ...readdirSync(join(root, 'b'))].sort(), ['one.tsx', 'two.tsx']);
 });
 
-test('a file saved by someone just after it was written keeps what they saved, and the others go back', async () => {
+test('a file saved just after it was written keeps what was saved', async () => {
   const { root, turn } = await turnOn({ 'one.tsx': 'const a = "warm";\n', 'two.tsx': 'const b = "warm";\n' }, (at) => [
     edit(at, 'one.tsx', 'warm', 'light'),
     edit(at, 'two.tsx', 'warm', 'light'),
@@ -430,7 +428,7 @@ function killedAt(nth, work, { links = true } = {}) {
 }
 
 for (const links of [true, false]) {
-  test(`wherever a hub is killed in a write, every file is as before it or every file is as written${links ? '' : ', on a disk without links as well'}`, async () => {
+  test(`a hub killed at any moment leaves every file as before, or as written${links ? '' : ', on a disk without links as well'}`, async () => {
     const files = { 'one.tsx': 'const a = "warm";\n', 'two.tsx': 'const b = "warm";\n', 'three.tsx': 'const c = "warm";\n' };
     const reading = (root) => [...Object.keys(files), 'parts/new.tsx'].map((file) => (existsSync(join(root, file)) ? text(root, file) : null));
     let whole = false;
@@ -449,7 +447,7 @@ for (const links of [true, false]) {
   });
 }
 
-test('line ends, a file with no line end at its end and a byte-order mark all come back exactly', async () => {
+test('line ends and a byte-order mark come back exactly', async () => {
   const crlf = 'export const A = () => {\r\n  return <p>warm</p>;\r\n};\r\n';
   const bare = 'export const B = "warm";';
   const bom = '\ufeffexport const C = "warm";\n';
@@ -481,7 +479,7 @@ test('line ends, a file with no line end at its end and a byte-order mark all co
   assert.ok(bytes(shown.root, 'bom.ts').equals(Buffer.from(bom, 'utf8')));
 });
 
-test('where the files stand against a record: as before it, as after it, or neither, naming the file that is neither', async () => {
+test('files are told to be as before a record, as after it, or neither', async () => {
   const { root, turn } = await turnOn({ 'src/Card.tsx': 'export const Card = () => <div className="card">Hi</div>;\n', 'src/a.css': '.a { color: red; }\n' }, (at) => [
     edit(at, 'src/Card.tsx', '"card"', '"card warm"'),
     edit(at, 'src/a.css', 'red', 'blue'),
@@ -501,40 +499,12 @@ test('where the files stand against a record: as before it, as after it, or neit
 
 // ---- The hub: Reject puts the code back ----
 
-const claude = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
-const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const until = async (check, what, ms = 8000) => {
-  for (const end = Date.now() + ms; Date.now() < end; await pause(40)) {
-    const found = await check();
-    if (found) return found;
-  }
-  assert.fail(`timed out waiting for ${what}`);
-};
 const CARD = 'export const Card = () => <div className="card warm">Hi</div>;\n';
-let root;
-let log;
-let planFile;
-const plan = (value) => writeFileSync(planFile, JSON.stringify(value));
-const runs = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
-const workOf = (run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1));
+const root = writeFiles(folder('restore-hub'), { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
+const agent = await agentHub(root, { direct: true });
+const { call, state, editOf, plan, runs, settled } = agent;
+after(agent.close);
 const card = () => text(root, 'src/Card.tsx');
-
-function caller(hub) {
-  const call = (method, path, body) =>
-    fetch(`http://127.0.0.1:${hub.port}${path}`, {
-      method,
-      headers: { 'x-lastword-token': hub.token, 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    }).then((response) => response.json());
-  const editOf = async (id) => (await call('GET', '/api/state')).edits.find((item) => item.id === id);
-  const settled = (id) =>
-    until(async () => {
-      const state = await call('GET', '/api/state');
-      const found = state.edits.find((item) => item.id === id);
-      return ['landed', 'failed'].includes(found?.status) && !state.agent.own?.running ? found : null;
-    }, `${id} to be done`);
-  return { call, editOf, settled };
-}
 
 const note = (id, words) => ({
   id,
@@ -550,52 +520,31 @@ const note = (id, words) => ({
   updatedAt: 0,
 });
 
-/** A hub with the stand-in agent, that writes into the code itself unless told not to. */
-const hubFor = async (options = {}) => {
-  const hub = await startHub(root, { agent: { command: claude }, direct: true, ...options });
-  if (hub.runner) await until(async () => (await caller(hub).call('GET', '/api/state')).agent.own?.available, 'the stand-in to be found');
-  return hub;
-};
-
 /** Sends a note and waits for the stand-in to carry it out with `changes`. */
-async function answered(talk, id, changes, extra = {}) {
+async function answered(id, changes, extra = {}) {
   plan({ mode: 'apply', changes, ...extra });
-  await talk.call('POST', '/api/edits', note(id, 'Make the card lighter'));
-  await talk.call('POST', '/api/send', { ids: [id] });
-  return talk.settled(id);
+  await call('POST', '/api/edits', note(id, 'Make the card lighter'));
+  await call('POST', '/api/send', { ids: [id] });
+  return settled(id);
 }
 
-before(() => {
-  root = folder('restore-hub');
-  writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
-  mkdirSync(join(root, '.lastword'), { recursive: true });
-  log = join(root, '.lastword', 'runs.jsonl');
-  planFile = join(root, '.lastword', 'plan.json');
-  process.env.FAKE_CLAUDE_LOG = log;
-  process.env.FAKE_CLAUDE_PLAN = planFile;
-});
+describe('a note that is rejected', () => {
+  // Each test has a hub that has only just started.
+  beforeEach(() => agent.restart());
 
-after(() => {
-  delete process.env.FAKE_CLAUDE_LOG;
-  delete process.env.FAKE_CLAUDE_PLAN;
-});
-
-test('Reject puts back at once what the agent wrote, when Last Word is certain: no agent is asked, and the thread says who did it', async () => {
-  const hub = await hubFor();
-  const talk = caller(hub);
-  try {
+  test('what the agent wrote is put back at once, with no agent', async () => {
     writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
-    await answered(talk, 'p1', [
+    await answered('p1', [
       { file: 'src/Card.tsx', from: 'card warm', to: 'card light' },
       { file: 'src/styles.css', from: 'red', to: 'pink' },
     ], { writes: [{ file: 'src/Badge.tsx', content: 'export const Badge = () => <b />;\n' }] });
     assert.match(card(), /card light/);
     // Kept on disk beside the state, and never told to a page.
     assert.ok(existsSync(join(root, '.lastword/wrote/p1.json')));
-    assert.doesNotMatch(JSON.stringify(await talk.call('GET', '/api/state')), /card warm/);
+    assert.doesNotMatch(JSON.stringify(await state()), /card warm/);
 
     const before = runs().length;
-    const rejected = await talk.call('POST', '/api/reject', { id: 'p1' });
+    const rejected = await call('POST', '/api/reject', { id: 'p1' });
     assert.equal(rejected.status, 'landed');
     assert.equal(rejected.undo, true);
     assert.equal(rejected.direct, true);
@@ -607,283 +556,233 @@ test('Reject puts back at once what the agent wrote, when Last Word is certain: 
     assert.equal(existsSync(join(root, '.lastword/wrote/p1.json')), false);
     await pause(700);
     assert.equal(runs().length, before);
-    const lines = (await talk.call('GET', '/api/state')).activity.map((line) => `${line.kind}: ${line.text}`);
+    const lines = await agent.activity();
     assert.ok(lines.includes('done: Put back src/Card.tsx, src/styles.css, src/Badge.tsx as they were before the note.'));
     // Turned down again: there is nothing to turn down.
-    assert.match((await talk.call('POST', '/api/reject', { id: 'p1' })).error, /turned down/);
+    assert.match((await call('POST', '/api/reject', { id: 'p1' })).error, /turned down/);
 
     // Answered again, the agent is told that it was Last Word that put the code back.
     plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card cool' }] });
-    await talk.call('POST', '/api/follow', { id: 'p1', note: 'Try a cool one' });
-    const done = await talk.settled('p1');
+    await call('POST', '/api/follow', { id: 'p1', note: 'Try a cool one' });
+    const done = await settled('p1');
     assert.deepEqual(done.thread.slice(-2).map((turn) => turn.by), ['person', 'lastword']);
     assert.equal(done.thread.at(-2).undo, true);
     assert.deepEqual(workOf(runs().at(-1)).edits[0].earlier.slice(-2), [
       { personTurnedItDown: true },
       { lastWord: 'Last Word put the code back as it was before this note: src/Card.tsx, src/styles.css, src/Badge.tsx.' },
     ]);
-    await talk.call('POST', '/api/dismiss', { ids: ['p1'] });
+    await call('POST', '/api/dismiss', { ids: ['p1'] });
     assert.equal(existsSync(join(root, '.lastword/wrote/p1.json')), false);
-  } finally {
-    await hub.close();
-  }
-});
+  });
 
-test('when a file changed since the agent wrote it, the agent puts it back, and the card says why', async () => {
-  const hub = await hubFor();
-  const talk = caller(hub);
-  try {
+  test('a file changed since is put back by the agent, and the card says why', async () => {
     writeFiles(root, { 'src/Card.tsx': CARD });
-    await answered(talk, 'p2', [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }]);
+    await answered('p2', [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }]);
     // The person changes the same file afterwards, in their editor.
     writeFileSync(join(root, 'src/Card.tsx'), card().replace('Hi', 'Hi there'));
-    const rejected = await talk.call('POST', '/api/reject', { id: 'p2' });
+    const rejected = await call('POST', '/api/reject', { id: 'p2' });
     assert.equal(rejected.status, 'sent');
     assert.deepEqual(rejected.notWritten, { code: 'changed-since', file: 'src/Card.tsx' });
     assert.equal(agentWhy(rejected), 'The agent is putting this back. Last Word did not do it itself: src/Card.tsx has changed since the agent wrote it.');
     // Nothing was written by the hub; the agent puts back what it replaced, and leaves the person's words.
-    const done = await talk.settled('p2');
+    const done = await settled('p2');
     assert.equal(done.result, 'Put back as it was.');
     assert.equal(done.direct, undefined);
     assert.equal(card(), CARD.replace('Hi', 'Hi there'));
-    const lines = (await talk.call('GET', '/api/state')).activity.map((line) => line.text);
+    const lines = (await state()).activity.map((line) => line.text);
     assert.ok(lines.includes('Putting back “Make the card lighter” goes to the agent: src/Card.tsx has changed since the agent wrote it.'));
-    await talk.call('POST', '/api/dismiss', { ids: ['p2'] });
-  } finally {
-    await hub.close();
-  }
-});
+    await call('POST', '/api/dismiss', { ids: ['p2'] });
+  });
 
-test('two pages that reject the same note at once: it is put back once, and the second is told there is nothing to turn down', async () => {
-  const hub = await hubFor();
-  const talk = caller(hub);
-  try {
+  test('two pages that reject the same note at once put it back once', async () => {
     writeFiles(root, { 'src/Card.tsx': CARD });
-    await answered(talk, 'p8', [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }]);
-    const answers = await Promise.all([talk.call('POST', '/api/reject', { id: 'p8' }), talk.call('POST', '/api/reject', { id: 'p8' })]);
+    await answered('p8', [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }]);
+    const answers = await Promise.all([call('POST', '/api/reject', { id: 'p8' }), call('POST', '/api/reject', { id: 'p8' })]);
     assert.equal(answers.filter((answer) => answer.direct === true).length, 1);
     assert.equal(answers.filter((answer) => /turned down/.test(answer.error ?? '')).length, 1);
     assert.equal(card(), CARD);
-    await talk.call('POST', '/api/dismiss', { ids: ['p8'] });
-  } finally {
-    await hub.close();
-  }
-});
+    await call('POST', '/api/dismiss', { ids: ['p8'] });
+  });
 
-test('what a run that was stopped had written for a note is put back by the hub, when it is certain', async () => {
-  writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
-  const hub = await hubFor();
-  const talk = caller(hub);
-  try {
+  test('what a stopped run had written is put back by the hub', async () => {
+    writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
     plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }, { file: 'src/styles.css', from: 'red', to: 'pink' }], hangAfter: true });
-    await talk.call('POST', '/api/edits', note('p9', 'Make the card lighter'));
-    await talk.call('POST', '/api/send', { ids: ['p9'] });
-    await until(async () => text(root, 'src/styles.css').includes('pink') && (await talk.editOf('p9')).status === 'working', 'the agent to change the code');
-    await talk.call('POST', '/api/agent/stop', {});
+    await call('POST', '/api/edits', note('p9', 'Make the card lighter'));
+    await call('POST', '/api/send', { ids: ['p9'] });
+    await until(async () => text(root, 'src/styles.css').includes('pink') && (await editOf('p9')).status === 'working', 'the agent to change the code');
+    await call('POST', '/api/agent/stop', {});
     const stopped = await until(async () => {
-      const state = await talk.call('GET', '/api/state');
-      return state.agent.own.running ? null : state.edits.find((item) => item.id === 'p9');
+      const now = await state();
+      return now.agent.own.running ? null : now.edits.find((item) => item.id === 'p9');
     }, 'the run to stop');
     assert.deepEqual([stopped.status, stopped.stopped], ['landed', true]);
     assert.equal(stopped.result, 'You stopped the agent before it was done. What it had changed is in the code: src/Card.tsx, src/styles.css.');
-    const rejected = await talk.call('POST', '/api/reject', { id: 'p9' });
+    const rejected = await call('POST', '/api/reject', { id: 'p9' });
     assert.deepEqual([rejected.direct, rejected.undo, rejected.stopped], [true, true, undefined]);
     assert.equal(card(), CARD);
     assert.equal(text(root, 'src/styles.css'), '.card { color: red; }\n');
     // What was asked, and that Last Word said the agent was stopped, are in the note's history.
     assert.deepEqual(rejected.thread.map((turn) => turn.by), ['person', 'lastword']);
-    await talk.call('POST', '/api/dismiss', { ids: ['p9'] });
-  } finally {
+    await call('POST', '/api/dismiss', { ids: ['p9'] });
     plan({ mode: 'apply' });
-    await hub.close();
-  }
-});
+  });
 
-test('what a run had written when the dev server was killed is not known: once the note is done again, a rejection goes to the agent', async () => {
-  writeFiles(root, { 'src/Card.tsx': CARD });
-  const hub = await hubFor();
-  const talk = caller(hub);
-  let killed;
-  try {
+  test('what a run wrote before the dev server was killed is left to the agent', async () => {
+    writeFiles(root, { 'src/Card.tsx': CARD });
     plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }], hangAfter: true });
-    await talk.call('POST', '/api/edits', note('p10', 'Make the card lighter'));
-    await talk.call('POST', '/api/send', { ids: ['p10'] });
+    await call('POST', '/api/edits', note('p10', 'Make the card lighter'));
+    await call('POST', '/api/send', { ids: ['p10'] });
     const saved = () => JSON.parse(text(root, '.lastword/state.json')).edits.find((item) => item.id === 'p10')?.status;
     await until(() => card().includes('card light') && saved() === 'working', 'the agent to change the code');
     // The project as a dev server that is killed here leaves it.
-    killed = folder('restore-killed');
+    const killed = folder('restore-killed');
     cpSync(root, killed, { recursive: true });
-    await talk.call('DELETE', '/api/edits/p10');
-  } finally {
-    await hub.close();
-  }
-  plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card light', to: 'card lighter' }] });
-  const next = await startHub(killed, { agent: { command: claude }, direct: true });
-  const again = caller(next);
-  try {
-    await again.settled('p10');
-    assert.match(text(killed, 'src/Card.tsx'), /card lighter/);
-    const rejected = await again.call('POST', '/api/reject', { id: 'p10' });
-    assert.deepEqual([rejected.status, rejected.direct], ['sent', undefined]);
-    assert.match(agentWhy(rejected), /the dev server stopped while the agent was at work/);
-    // The agent that puts it back is told that the list of what was replaced misses something.
-    await again.settled('p10');
-    assert.equal(workOf(runs().at(-1)).edits[0].madeIsIncomplete, true);
-  } finally {
-    await next.close();
-  }
-});
+    await call('DELETE', '/api/edits/p10');
+    await agent.close();
 
-test('the next turn of each agent is told, as data, what Last Word put back in the code by itself since its last one, file by file', async () => {
-  writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
-  const hub = await hubFor();
-  const talk = caller(hub);
-  const mine = (path, body) => talk.call(path.startsWith('work') ? 'GET' : 'POST', `/agent/${path}${path.includes('?') ? '&' : '?'}agent=mine`, body);
-  try {
-    // An agent of the person's own has a turn first. Waiting, it comes before the hub's own agent.
-    await mine('waiting', { waiting: false });
-    await mine('waiting', { waiting: true });
-    await talk.call('POST', '/api/edits', note('q0', 'Say hello'));
-    await talk.call('POST', '/api/send', { ids: ['q0'] });
-    const first = await mine('work');
-    assert.deepEqual([first.edits.map((edit) => edit.id), first.lastWord], [['q0'], undefined]);
-    await mine('results', { results: [{ id: 'q0', status: 'applied' }] });
-    await mine('waiting', { waiting: false });
+    const again = await agentHub(killed, { direct: true });
+    try {
+      again.plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card light', to: 'card lighter' }] });
+      await again.settled('p10');
+      assert.match(text(killed, 'src/Card.tsx'), /card lighter/);
+      const rejected = await again.call('POST', '/api/reject', { id: 'p10' });
+      assert.deepEqual([rejected.status, rejected.direct], ['sent', undefined]);
+      assert.match(agentWhy(rejected), /the dev server stopped while the agent was at work/);
+      // The agent that puts it back is told that the list of what was replaced misses something.
+      await again.settled('p10');
+      assert.equal(workOf(again.runs().at(-1)).edits[0].madeIsIncomplete, true);
+    } finally {
+      await again.close();
+      await agent.start();
+    }
+  });
 
-    // The hub's agent changes two files for a note, which is rejected: Last Word puts them back itself.
-    await answered(talk, 'q1', [
-      { file: 'src/Card.tsx', from: 'card warm', to: 'card light' },
-      { file: 'src/styles.css', from: 'red', to: 'pink' },
-    ]);
-    assert.equal(workOf(runs().at(-1)).lastWordChanged, undefined);
-    assert.equal((await talk.call('POST', '/api/reject', { id: 'q1' })).direct, true);
-    const back = [
-      { file: 'src/Card.tsx', lastWord: 'put the code back as it was before a note, which the person rejected', note: 'Make the card lighter' },
-      { file: 'src/styles.css', lastWord: 'put the code back as it was before a note, which the person rejected', note: 'Make the card lighter' },
-    ];
+  test('the next turn of each agent is told what Last Word put back, once', async () => {
+    writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
+    const mine = (path, body) => call(path.startsWith('work') ? 'GET' : 'POST', `/agent/${path}${path.includes('?') ? '&' : '?'}agent=mine`, body);
+    try {
+      // An agent of the person's own has a turn first. Waiting, it comes before the hub's own agent.
+      await mine('waiting', { waiting: false });
+      await mine('waiting', { waiting: true });
+      await call('POST', '/api/edits', note('q0', 'Say hello'));
+      await call('POST', '/api/send', { ids: ['q0'] });
+      const first = await mine('work');
+      assert.deepEqual([first.edits.map((edit) => edit.id), first.lastWord], [['q0'], undefined]);
+      await mine('results', { results: [{ id: 'q0', status: 'applied' }] });
+      await mine('waiting', { waiting: false });
 
-    // Its next turn is told, and told once.
-    await answered(talk, 'q2', []);
-    assert.deepEqual(workOf(runs().at(-1)).lastWordChanged, back);
-    assert.match(runs().at(-1).prompt, /"lastWordChanged" lists the files the dev server changed itself since your last turn/);
-    await answered(talk, 'q3', []);
-    assert.equal(workOf(runs().at(-1)).lastWordChanged, undefined);
-    assert.doesNotMatch(runs().at(-1).prompt, /"lastWordChanged" lists/);
+      // The hub's agent changes two files for a note, which is rejected: Last Word puts them back itself.
+      await answered('q1', [
+        { file: 'src/Card.tsx', from: 'card warm', to: 'card light' },
+        { file: 'src/styles.css', from: 'red', to: 'pink' },
+      ]);
+      assert.equal(workOf(runs().at(-1)).lastWordChanged, undefined);
+      assert.equal((await call('POST', '/api/reject', { id: 'q1' })).direct, true);
+      const back = [
+        { file: 'src/Card.tsx', lastWord: 'put the code back as it was before a note, which the person rejected', note: 'Make the card lighter' },
+        { file: 'src/styles.css', lastWord: 'put the code back as it was before a note, which the person rejected', note: 'Make the card lighter' },
+      ];
 
-    // The agent of the person's own is told at its next turn as well: it saw the code before.
-    await mine('waiting', { waiting: true });
-    await talk.call('POST', '/api/edits', note('q4', 'Say goodbye'));
-    await talk.call('POST', '/api/send', { ids: ['q4'] });
-    const next = await mine('work');
-    assert.deepEqual(next.lastWord.map(({ file, did, note: asked }) => ({ file, lastWord: did, note: asked })), back);
-    await mine('results', { results: [{ id: 'q4', status: 'applied' }] });
-    await talk.call('POST', '/api/dismiss', { ids: ['q0', 'q1', 'q2', 'q3', 'q4'] });
-  } finally {
-    await mine('waiting', { waiting: false });
-    await mine('bye');
-    await hub.close();
-  }
-});
+      // Its next turn is told, and told once.
+      await answered('q2', []);
+      assert.deepEqual(workOf(runs().at(-1)).lastWordChanged, back);
+      assert.match(runs().at(-1).prompt, /"lastWordChanged" lists the files the dev server changed itself since your last turn/);
+      await answered('q3', []);
+      assert.equal(workOf(runs().at(-1)).lastWordChanged, undefined);
+      assert.doesNotMatch(runs().at(-1).prompt, /"lastWordChanged" lists/);
 
-test('a hub that is started again still puts back what its agent wrote before', async () => {
-  writeFiles(root, { 'src/Card.tsx': CARD });
-  const first = await hubFor();
-  await answered(caller(first), 'p3', [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }]);
-  await first.close();
-  const second = await hubFor();
-  try {
-    const rejected = await caller(second).call('POST', '/api/reject', { id: 'p3' });
+      // The agent of the person's own is told at its next turn as well: it saw the code before.
+      await mine('waiting', { waiting: true });
+      await call('POST', '/api/edits', note('q4', 'Say goodbye'));
+      await call('POST', '/api/send', { ids: ['q4'] });
+      const next = await mine('work');
+      assert.deepEqual(next.lastWord.map(({ file, did, note: asked }) => ({ file, lastWord: did, note: asked })), back);
+      await mine('results', { results: [{ id: 'q4', status: 'applied' }] });
+      await call('POST', '/api/dismiss', { ids: ['q0', 'q1', 'q2', 'q3', 'q4'] });
+    } finally {
+      await mine('waiting', { waiting: false });
+      await mine('bye');
+    }
+  });
+
+  test('a hub that is started again still puts back what its agent wrote before', async () => {
+    writeFiles(root, { 'src/Card.tsx': CARD });
+    await answered('p3', [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }]);
+    await agent.restart();
+    const rejected = await call('POST', '/api/reject', { id: 'p3' });
     assert.equal(rejected.direct, true);
     assert.equal(card(), CARD);
     // One file is said to be as it was; several, as they were.
-    assert.equal((await caller(second).call('GET', '/api/state')).activity.at(-1).text, 'Put back src/Card.tsx as it was before the note.');
-    await caller(second).call('POST', '/api/dismiss', { ids: ['p3'] });
-  } finally {
-    await second.close();
-  }
-});
+    assert.equal((await state()).activity.at(-1).text, 'Put back src/Card.tsx as it was before the note.');
+    await call('POST', '/api/dismiss', { ids: ['p3'] });
+  });
 
-test('what an agent of the person\'s own changed is not put back by the hub', async () => {
-  writeFiles(root, { 'src/Card.tsx': CARD });
-  const hub = await hubFor({ agent: undefined });
-  const talk = caller(hub);
-  try {
-    await talk.call('POST', '/api/edits', note('p4', 'Make the card lighter'));
-    await talk.call('POST', '/api/send', { ids: ['p4'] });
+  test('what an agent of the person\'s own changed is not put back by the hub', async () => {
+    writeFiles(root, { 'src/Card.tsx': CARD });
+    await agent.restart({ agent: undefined });
+    await call('POST', '/api/edits', note('p4', 'Make the card lighter'));
+    await call('POST', '/api/send', { ids: ['p4'] });
     // The person's own agent takes it through the bridge, changes the file, and reports.
-    const work = await talk.call('GET', '/agent/work?agent=mine');
+    const work = await call('GET', '/agent/work?agent=mine');
     assert.deepEqual(work.edits.map((item) => item.id), ['p4']);
     writeFileSync(join(root, 'src/Card.tsx'), CARD.replace('card warm', 'card light'));
-    await talk.call('POST', '/agent/results?agent=mine', { results: [{ id: 'p4', status: 'applied' }] });
-    const rejected = await talk.call('POST', '/api/reject', { id: 'p4' });
+    await call('POST', '/agent/results?agent=mine', { results: [{ id: 'p4', status: 'applied' }] });
+    const rejected = await call('POST', '/api/reject', { id: 'p4' });
     assert.equal(rejected.status, 'sent');
     assert.deepEqual(rejected.notWritten, { code: 'own-agent' });
     assert.match(agentWhy(rejected), /an agent of your own worked on this note, and Last Word keeps only what its own Claude Code writes\.$/);
     assert.equal(card(), CARD.replace('card warm', 'card light'));
-    await talk.call('POST', '/api/recall', { id: 'p4' });
-    await talk.call('POST', '/api/dismiss', { ids: ['p4'] });
-  } finally {
-    await hub.close();
-  }
-});
+    await call('POST', '/api/recall', { id: 'p4' });
+    await call('POST', '/api/dismiss', { ids: ['p4'] });
+  });
 
-test('a turn that also had other edits, or a file changed by something else meanwhile, is not put back by the hub', async () => {
-  const hub = await hubFor();
-  const talk = caller(hub);
-  try {
+  test('a turn with other edits, or other changes meanwhile, is left to the agent', async () => {
     writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
     // Sent with another note in the same run: which file was for which note is not known.
     plan({ mode: 'apply', changes: [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }] });
-    await talk.call('POST', '/api/edits', note('p5', 'Make the card lighter'));
-    await talk.call('POST', '/api/edits', { ...note('p5b', 'And the other one'), target: { parent: 'src/Card.tsx:1:27', callers: [], tag: 'section' } });
-    await talk.call('POST', '/api/send', { ids: ['p5', 'p5b'] });
-    await talk.settled('p5');
+    await call('POST', '/api/edits', note('p5', 'Make the card lighter'));
+    await call('POST', '/api/edits', { ...note('p5b', 'And the other one'), target: { parent: 'src/Card.tsx:1:27', callers: [], tag: 'section' } });
+    await call('POST', '/api/send', { ids: ['p5', 'p5b'] });
+    await settled('p5');
     plan({ mode: 'hang' });
-    const shared = await talk.call('POST', '/api/reject', { id: 'p5' });
+    const shared = await call('POST', '/api/reject', { id: 'p5' });
     assert.deepEqual(shared.notWritten, { code: 'other-changes' });
-    await until(async () => (await talk.editOf('p5')).status === 'working', 'the agent to take it');
-    await talk.call('POST', '/api/agent/stop');
-    await until(async () => !(await talk.call('GET', '/api/state')).agent.own.running, 'the run to stop');
-    await talk.call('POST', '/api/dismiss', { ids: ['p5', 'p5b'] });
+    await until(async () => (await editOf('p5')).status === 'working', 'the agent to take it');
+    await call('POST', '/api/agent/stop');
+    await until(async () => !(await state()).agent.own.running, 'the run to stop');
+    await call('POST', '/api/dismiss', { ids: ['p5', 'p5b'] });
 
     // The person saves the stylesheet while the agent changes it.
     writeFiles(root, { 'src/Card.tsx': CARD, 'src/styles.css': '.card { color: red; }\n' });
-    await answered(talk, 'p6', [{ file: 'src/styles.css', from: 'red', to: 'pink' }], { sneaks: [{ file: 'src/styles.css', from: '.card', to: '.box' }] });
+    await answered('p6', [{ file: 'src/styles.css', from: 'red', to: 'pink' }], { sneaks: [{ file: 'src/styles.css', from: '.card', to: '.box' }] });
     plan({ mode: 'hang' });
-    const sneaked = await talk.call('POST', '/api/reject', { id: 'p6' });
+    const sneaked = await call('POST', '/api/reject', { id: 'p6' });
     assert.deepEqual(sneaked.notWritten, { code: 'changed-meanwhile', file: 'src/styles.css' });
     assert.equal(plainBack(sneaked.notWritten), 'src/styles.css was also changed by something besides the agent while it worked');
     assert.equal(text(root, 'src/styles.css'), '.box { color: pink; }\n');
-    await until(async () => (await talk.editOf('p6')).status === 'working', 'the agent to take it');
-    await talk.call('POST', '/api/agent/stop');
-    await until(async () => !(await talk.call('GET', '/api/state')).agent.own.running, 'the run to stop');
-    await talk.call('POST', '/api/dismiss', { ids: ['p6'] });
-  } finally {
-    await hub.close();
-  }
-});
+    await until(async () => (await editOf('p6')).status === 'working', 'the agent to take it');
+    await call('POST', '/api/agent/stop');
+    await until(async () => !(await state()).agent.own.running, 'the run to stop');
+    await call('POST', '/api/dismiss', { ids: ['p6'] });
+  });
 
-test('a hub told to write nothing itself leaves putting back to the agent', async () => {
-  writeFiles(root, { 'src/Card.tsx': CARD });
-  const hub = await hubFor({ direct: false });
-  const talk = caller(hub);
-  try {
-    await answered(talk, 'p7', [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }]);
-    const rejected = await talk.call('POST', '/api/reject', { id: 'p7' });
+  test('a hub told to write nothing itself leaves putting back to the agent', async () => {
+    writeFiles(root, { 'src/Card.tsx': CARD });
+    await agent.restart({ direct: false });
+    await answered('p7', [{ file: 'src/Card.tsx', from: 'card warm', to: 'card light' }]);
+    const rejected = await call('POST', '/api/reject', { id: 'p7' });
     assert.equal(rejected.status, 'sent');
     assert.equal(rejected.notWritten, undefined);
-    const done = await talk.settled('p7');
+    const done = await settled('p7');
     assert.equal(done.result, 'Put back as it was.');
     assert.equal(card(), CARD);
-    await talk.call('POST', '/api/dismiss', { ids: ['p7'] });
-  } finally {
-    await hub.close();
-  }
+    await call('POST', '/api/dismiss', { ids: ['p7'] });
+  });
 });
 
 // ---- Files that may hold secrets ----
 
-const SECRET = 'API_KEY=sk-live-4f9a1c7e2b';
+const SECRET = 'API_KEY=not-a-real-key';
 const ENV = `${SECRET}\nPORT=3000\n`;
 const EXAMPLE = 'API_KEY=\nPORT=3000\n';
 
@@ -897,7 +796,7 @@ function holding(dir, needle) {
   });
 }
 
-test('a run that changed a file that may hold secrets is not kept, such a file is never read for a census or written, and an .env.example is', async () => {
+test('a run that changed a file that may hold secrets is not kept', async () => {
   const files = { 'src/Card.tsx': 'export const Card = () => <div className="card warm">Hi</div>;\n', '.env': ENV, '.env.example': EXAMPLE };
   const { root, turn } = await turnOn(files, (at) => [edit(at, 'src/Card.tsx', 'card warm', 'card light'), edit(at, '.env', 'PORT=3000', 'PORT=4000')]);
   assert.deepEqual(turn, { files: [], incomplete: { code: 'secret', file: '.env' } });
@@ -929,22 +828,21 @@ test('a run that changed a file that may hold secrets is not kept, such a file i
   assert.equal(text(example.root, 'src/Card.tsx'), files['src/Card.tsx']);
 });
 
-test('Reject of a run that changed an .env goes to the agent and says why, and nothing in .lastword holds what the file holds; an .env.example the hub puts back itself', async () => {
-  const hub = await hubFor();
-  const talk = caller(hub);
+test('a rejected change of an .env goes to the agent, and no copy of it is kept', async () => {
+  await agent.restart();
   try {
     writeFiles(root, { 'src/Card.tsx': CARD, '.env': ENV, '.env.example': EXAMPLE });
-    await answered(talk, 's1', [
+    await answered('s1', [
       { file: 'src/Card.tsx', from: 'card warm', to: 'card light' },
       { file: '.env', from: 'PORT=3000', to: 'PORT=4000' },
     ]);
     assert.equal(text(root, '.env'), ENV.replace('PORT=3000', 'PORT=4000'));
-    const rejected = await talk.call('POST', '/api/reject', { id: 's1' });
+    const rejected = await call('POST', '/api/reject', { id: 's1' });
     assert.equal(rejected.status, 'sent');
     assert.deepEqual(rejected.notWritten, { code: 'secret', file: '.env' });
     assert.equal(agentWhy(rejected), 'The agent is putting this back. Last Word did not do it itself: .env may hold secrets, so Last Word keeps no copy of it.');
     // The agent is handed what it replaced, in .env as well, as before, and puts it back.
-    const done = await talk.settled('s1');
+    const done = await settled('s1');
     assert.equal(done.result, 'Put back as it was.');
     assert.deepEqual(workOf(runs().at(-1)).edits[0].made.map((one) => one.file), ['src/Card.tsx', '.env']);
     assert.equal(card(), CARD);
@@ -952,23 +850,22 @@ test('Reject of a run that changed an .env goes to the agent and says why, and n
     // Nothing Last Word keeps holds what the file holds: no record of a run, no state, no journal, nothing else.
     assert.deepEqual(holding(join(root, '.lastword'), SECRET), []);
     assert.deepEqual(holding(root, SECRET), [join(root, '.env')]);
-    await talk.call('POST', '/api/dismiss', { ids: ['s1'] });
+    await call('POST', '/api/dismiss', { ids: ['s1'] });
 
     // The nearest case the hub puts back itself: an .env.example changed in the same run.
-    await answered(talk, 's2', [
+    await answered('s2', [
       { file: 'src/Card.tsx', from: 'card warm', to: 'card light' },
       { file: '.env.example', from: 'PORT=3000', to: 'PORT=4000' },
     ]);
     const from = runs().length;
-    const back = await talk.call('POST', '/api/reject', { id: 's2' });
+    const back = await call('POST', '/api/reject', { id: 's2' });
     assert.deepEqual([back.direct, back.result], [true, 'Last Word put the code back as it was before this note: src/Card.tsx, .env.example.']);
     assert.equal(card(), CARD);
     assert.equal(text(root, '.env.example'), EXAMPLE);
     await pause(700);
     assert.equal(runs().length, from);
-    await talk.call('POST', '/api/dismiss', { ids: ['s2'] });
+    await call('POST', '/api/dismiss', { ids: ['s2'] });
   } finally {
-    await hub.close();
     rmSync(join(root, '.env'), { force: true });
     rmSync(join(root, '.env.example'), { force: true });
   }
