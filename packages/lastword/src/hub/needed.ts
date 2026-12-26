@@ -1,5 +1,6 @@
 import { parseStrict } from '../core/ast.js';
 import { treeOf, undeclared } from '../core/tree.js';
+import { type Uses, broughtBy, isScript, usedBy } from './names.js';
 
 /** A file just before a note changed the code, as it is now, and as it would be without the note. */
 export interface Moments {
@@ -9,43 +10,56 @@ export interface Moments {
   then: string | null;
 }
 
-const SCRIPT = /\.[cm]?[jt]sx?$/;
-const STYLES = /\.(css|scss|sass|less|pcss|postcss|styl)$/;
-
 /**
  * The file that would be left with something it needs from the note, when the note's changes are taken out: a name that
  * is used by what was changed since, and that only the note brought. Such a change is made on top of the note, though
  * neither was written in the lines of the other. Undefined when there is none.
+ *
+ * `touched` gives the other files that were changed since, by someone who told nobody. What they held before is not
+ * known, so any use in them counts. They are asked for only when a name goes with the note.
  */
-export function leftWanting(files: Moments[]): string | undefined {
-  const gone = files.flatMap(({ file, now, then }) => (now === then ? [] : [...namesOf(file, now)].filter((name) => !namesOf(file, then).has(name))));
-  return files.find(({ file, before, now, then }) => {
-    if (then === null || then === before) return false;
-    // It was there before the note, or came with a change that stays: only the second is a use of what the note brought.
-    if (gone.some((name) => holdsWord(then, name) && !holdsWord(before ?? '', name))) return true;
-    if (!SCRIPT.test(file) || then === now) return false;
-    const lacks = wants(file, then);
-    if (!lacks) return true;
-    const known = [now, before].map((text) => (text === null ? null : wants(file, text)));
-    return [...lacks].some((name) => known.every((names) => !names?.has(name)));
-  })?.file;
+export function leftWanting(files: Moments[], touched: () => Moments[] = () => []): string | undefined {
+  const gone = new Set<string>();
+  let unread: string | undefined;
+  for (const { file, now, then } of files) {
+    if (now === then) continue;
+    const names = goneFrom(file, now, then);
+    if (!names) unread ??= file;
+    for (const name of names ?? []) gone.add(name);
+  }
+  const all = [...files, ...(gone.size || unread ? touched() : [])].filter(({ before, then }) => then !== null && then !== before);
+  // What the note brought in a file that cannot be read is not known, nor whether anything uses it.
+  if (unread && all.length) return unread;
+  return all.find((one) => usesOne(one, gone) || lacksOne(one))?.file;
 }
 
-/** The names that other files may use of this one: what a script exports, and what a stylesheet names. */
-function namesOf(file: string, text: string | null): Set<string> {
-  if (text === null) return new Set();
-  const found = (pattern: RegExp): string[] => [...text.matchAll(pattern)].flatMap((match) => match.slice(1).filter(Boolean));
-  if (STYLES.test(file)) return new Set(found(/[.#](-?[A-Za-z_][\w-]*)|(--[\w-]+)\s*:|@(?:keyframes|layer|container|mixin|function)\s+([\w-]+)|([$@][\w-]+)\s*:/g));
-  if (!SCRIPT.test(file)) return new Set();
-  const listed = found(/\bexport\s*(?:type\s*)?\{([^}]*)\}/g).flatMap((names) => names.split(',').map((name) => name.trim().split(/\s+/).at(-1)!));
-  const declared = found(/\bexport\s+(?:default\s+|declare\s+|abstract\s+|async\s+)*(?:function\s*\*?|class|const|let|var|enum|type|interface)\s+([\w$]+)/g);
-  // A default export is brought in under any name, most often that of its file.
-  const [folder, base] = file.replace(SCRIPT, '').split('/').slice(-2);
-  return new Set([...listed.filter(Boolean), ...declared, base === 'index' ? folder : (base ?? folder)]);
+/** The names a file has now and not without the note, or null when that is not known. What was in something that goes with the note goes by the name of that. */
+function goneFrom(file: string, now: string | null, then: string | null): string[] | null {
+  const [is, left] = [broughtBy(file, now), broughtBy(file, then)];
+  if (!is || !left) return null;
+  return [...is].flatMap(([holder, names]) => (left.has(holder) ? [...names].filter((name) => !left.get(holder)!.has(name)) : []));
 }
 
-function holdsWord(text: string, word: string): boolean {
-  return new RegExp(`(?<![\\w$-])${word.replace(/[$]/g, '\\$&')}(?![\\w$-])`).test(text);
+/** Whether a change that stays uses one of these names: one that was in the file as often before the note is no use of what the note brought. */
+function usesOne({ file, before, then }: Moments, gone: Set<string>): boolean {
+  // Most files hold none of the words. They need not be read closer.
+  const near = [...gone].filter((name) => then!.includes(wordOf(name)));
+  if (!near.length) return false;
+  const [was, is] = [usedBy(file, before), usedBy(file, then)];
+  return near.some((name) => times(is, name) > times(was, name));
+}
+
+/** The word a name is written with. */
+const wordOf = (name: string): string => name.slice(name.search(/[:.](?!.*[:.])/) + 1);
+const times = (uses: Uses, name: string): number => (uses.get(name) ?? 0) + (uses.get(`any:${wordOf(name)}`) ?? 0);
+
+/** Whether a script that the note changed would use a name that nothing in it declares any more. */
+function lacksOne({ file, before, now, then }: Moments): boolean {
+  if (!isScript(file) || then === now) return false;
+  const lacks = wants(file, then!);
+  if (!lacks) return true;
+  const known = [now, before].map((text) => (text === null ? null : wants(file, text)));
+  return [...lacks].some((name) => known.every((names) => !names?.has(name)));
 }
 
 /** The names a script uses that nothing in it declares, or null when it cannot be read. */

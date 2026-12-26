@@ -310,8 +310,15 @@ describe('one note of several is rejected', () => {
     await settled('a');
     writeFiles(root, FILES);
     const back = await reject('a');
-    assert.deepEqual([back.status, back.direct], ['landed', true]);
+    assert.deepEqual([back.status, back.direct, back.result], ['landed', true, 'What was changed for this note is not in the code any more: src/styles.css, src/App.tsx. There was nothing left to put back.']);
+    assert.equal((await activity()).at(-1), 'done: What was changed for the note was not in the code any more: src/styles.css, src/App.tsx.');
     assert.deepEqual([app(), css()], [APP, CSS]);
+  });
+
+  test('a note that changed nothing says so when it is rejected', async () => {
+    await sent(['Only look'], { notes: { 'Only look': { changes: [] } } });
+    await settled('a');
+    assert.equal((await reject('a')).result, 'Nothing in the code was changed for this note, so there was nothing to put back.');
   });
 
   test('a change made on top of the note is left to the agent, and the card says why', async () => {
@@ -354,6 +361,42 @@ describe('one note of several is rejected', () => {
     assert.equal((await reject('a')).direct, true);
     assert.equal(app(), APP);
     assert.equal(existsSync(join(root, 'src/parts')), false);
+  });
+
+  test('a note is not taken out from under what the person saved, or what the agent is writing, in any other file', async () => {
+    const OTHER = 'export const Other = () => <p>Other</p>;\n';
+    const uses = "import { Badge } from './Badge';\nexport const Other = () => <p>Other <Badge /></p>;\n";
+    const badge = { writes: [{ file: 'src/Badge.tsx', content: 'export const Badge = () => <b className="badge">New</b>;\n' }] };
+    const refused = async () => {
+      const back = await reject('a');
+      assert.deepEqual([back.status, back.notWritten], ['sent', { code: 'built-on', file: 'src/Other.tsx' }]);
+      assert.equal(existsSync(join(root, 'src/Badge.tsx')), true);
+      await call('POST', '/api/recall', { id: 'a' });
+    };
+    // The person uses it by hand, where no agent changed anything.
+    writeFiles(root, { 'src/Other.tsx': OTHER });
+    await sent(['A badge'], { notes: { 'A badge': badge } });
+    await settled('a');
+    writeFiles(root, { 'src/Other.tsx': uses });
+    plan({ mode: 'hang' });
+    await refused();
+    // The agent uses it for the next note, and is not done yet.
+    writeFiles(root, { 'src/Other.tsx': OTHER });
+    plan({ mode: 'apply', notes: { 'And there': { writes: [{ file: 'src/Other.tsx', content: uses }], hangAfter: true } } });
+    await call('POST', '/api/edits', note('b', 'And there'));
+    await call('POST', '/api/send', { ids: ['b'] });
+    await until(() => read('src/Other.tsx') === uses, 'the second to write the file');
+    await refused();
+    await agent.stop();
+    // What it wrote is taken out, and the person writes it again.
+    assert.equal((await reject('b')).direct, true);
+    assert.equal(read('src/Other.tsx'), OTHER);
+    writeFiles(root, { 'src/Other.tsx': uses.replace('Other <', 'Other, by hand <') });
+    await refused();
+    // The nearest case that Last Word does itself: nothing uses it any more.
+    writeFiles(root, { 'src/Other.tsx': OTHER.replace('Other<', 'Other, by hand<') });
+    assert.equal((await reject('a')).direct, true);
+    assert.equal(existsSync(join(root, 'src/Badge.tsx')), false);
   });
 
   test('a rejection that a version stood in the way of is done by Last Word once the version is out', async () => {

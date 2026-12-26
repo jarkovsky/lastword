@@ -159,7 +159,8 @@ function declaredBy(node: Node): Node[] {
   }
 }
 
-function patternIds(pattern: Node): Node[] {
+/** The names a pattern gives, such as `{ a, b: [c] }`. */
+export function patternIds(pattern: Node): Node[] {
   switch (pattern.type) {
     case 'Identifier':
       return [pattern];

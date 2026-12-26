@@ -3,7 +3,6 @@ import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Histories } from '../dist/hub/histories.js';
-import { leftWanting } from '../dist/hub/needed.js';
 import { folder } from './support.js';
 
 /** What was made of each file, by whom, so that the changes of one note can be told from all others. */
@@ -23,14 +22,13 @@ test('changes are followed from the oldest note that can still be turned down', 
   histories.add('', change('b.css', 'x\n', 'y\n'));
   histories.add('b', change('c.css', '1\n', '2\n'));
   assert.deepEqual([histories.of('a'), histories.of('b')], [['a.css'], ['c.css']]);
-  assert.deepEqual(histories.since('a').map(({ file, before, now }) => [file, before, now]), [['a.css', 'two\n', 'three\n'], ['b.css', 'x\n', 'y\n'], ['c.css', '1\n', '2\n']]);
-  // Nothing was changed after the last one.
-  assert.deepEqual(histories.since('b'), []);
+  const before = (note, from = histories) => from.before(note).map((one) => [one.file, one.before]);
+  assert.deepEqual([before('a'), before('b')], [[['a.css', 'two\n'], ['b.css', 'x\n'], ['c.css', '1\n']], [['a.css', 'three\n'], ['b.css', 'y\n'], ['c.css', '1\n']]]);
 
   // A hub that starts again knows the same, and counts on from there.
   const again = new Histories(root);
   again.add('b', change('a.css', 'three\n', 'four\n'));
-  assert.equal(again.since('a').length, 3);
+  assert.deepEqual([before('a', again).length, again.changesOf('a'), again.changesOf('b')], [3, ['a.css'], ['c.css', 'a.css']]);
   // Resolved: what it changed stays, and what came before the oldest that is left is let go of.
   again.forget('a');
   assert.deepEqual([again.has('a.css'), again.has('b.css'), again.has('c.css')], [true, false, true]);
@@ -76,43 +74,4 @@ test('what does not read as a history is not taken for one', () => {
   const histories = new Histories(root);
   assert.deepEqual(histories.of('a'), ['b.css']);
   assert.equal(kept(root), 1);
-});
-
-// ---- What stays may need what goes ----
-
-const moments = (file, before, now, then) => ({ file, before, now, then });
-
-test('a change that uses a name only the note brought keeps the note in', () => {
-  const page = (imports, body) => `${imports}\nexport const Page = () => <main>${body}</main>;\n`;
-  // The import goes with the note, and another change uses it.
-  const before = page('', 'Hi');
-  const now = page("import { Star } from './Star';", '<Star />Hi<Star />');
-  assert.equal(leftWanting([moments('src/Page.tsx', before, now, page('', 'Hi<Star />'))]), 'src/Page.tsx');
-  // The nearest case that goes: the only use was the note's own.
-  assert.equal(leftWanting([moments('src/Page.tsx', before, page("import { Star } from './Star';", '<Star />Hi!'), page('', 'Hi!'))]), undefined);
-  // A name of its own that both brought is not missing, and neither is one the browser gives.
-  assert.equal(leftWanting([moments('src/Page.tsx', before, page('const open = true;', 'Hi {String(open)}{window.name}'), page('', 'Hi{window.name}'))]), undefined);
-  // A state that is not JavaScript any more is nothing to go back to.
-  assert.equal(leftWanting([moments('src/Page.tsx', before, now, page('', 'Hi</b>'))]), 'src/Page.tsx');
-});
-
-test('a file that uses what another brought keeps it in, unless it did so before', () => {
-  const css = '.card { margin: 0; }\n';
-  const more = `${css}.badge { color: var(--accent); }\n:root { --accent: teal; }\n@keyframes pulse { to { opacity: 0; } }\n`;
-  const App = (names) => `export const App = () => <p className="${names}" />;\n`;
-  const styles = moments('src/styles.css', css, more, css);
-  assert.equal(leftWanting([styles, moments('src/App.tsx', App('card'), App('card badge'), App('card badge'))]), 'src/App.tsx');
-  for (const line of ['.b { color: var(--accent); }\n', '.b { animation: pulse 1s; }\n']) assert.equal(leftWanting([styles, moments('src/b.css', '', line, line)]), 'src/b.css');
-  // It named the class before the note gave it a look: that is how it was.
-  assert.equal(leftWanting([styles, moments('src/App.tsx', App('card badge'), App('card badge wide'), App('card badge wide'))]), undefined);
-  // Words that only hold the name are others.
-  assert.equal(leftWanting([styles, moments('src/App.tsx', App('card'), App('card badge-row'), App('card badge-row'))]), undefined);
-
-  // A file the note made, and what a script exports.
-  const made = moments('src/parts/Badge.tsx', null, 'export default () => <b />;\n', null);
-  const uses = "import Badge from './parts/Badge';\nexport const App = () => <Badge />;\n";
-  assert.equal(leftWanting([made, moments('src/App.tsx', App('card'), uses, uses)]), 'src/App.tsx');
-  const list = (names) => `const one = 1;\nconst two = 2;\nexport { ${names} };\n`;
-  const reads = "import { second } from './list';\nconsole.log(second);\n";
-  assert.equal(leftWanting([moments('src/list.ts', list('one'), list('one, two as second'), list('one')), moments('src/use.ts', '', reads, reads)]), 'src/use.ts');
 });

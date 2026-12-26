@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { openProject } from '../dist/hub/project.js';
-import { folder } from './support.js';
+import { folder, writeFiles } from './support.js';
 
 const MB = 1024 * 1024;
 const note = (id, more = {}) => ({
@@ -53,4 +53,49 @@ test('what an earlier version kept with the state is still there for the agent',
   assert.deepEqual(openProject(root, true).ledger.madeFor('n1'), made);
   edits.dismiss(['n1']);
   assert.equal(existsSync(join(root, '.lastword/wrote/n1.json')), false);
+});
+
+test('a note is put back only when all that was kept of its changes is still there', () => {
+  const root = writeFiles(folder('ledger-gone'), { 'a.css': 'one\n', 'b.css': 'one\n' });
+  const { edits, ledger } = openProject(root, true);
+  edits.put(note('n'));
+  // Two runs on the note: the first changed both files, the second one of them again.
+  const turn = (...files) => ({ files: files.map(([file, before, after]) => ({ file, before, after, calls: [{ tool: 'Write', input: { content: after } }] })) });
+  ran(ledger, edits.get('n'), turn(['a.css', 'one\n', 'two\n'], ['b.css', 'one\n', 'two\n']));
+  ran(ledger, edits.get('n'), turn(['a.css', 'two\n', 'three\n']));
+  edits.save();
+  const code = { 'a.css': 'three\n', 'b.css': 'two\n' };
+  writeFiles(root, code);
+  const dir = join(root, '.lastword/files');
+  const kept = readdirSync(dir).map((name) => ({ name, history: JSON.parse(readFileSync(join(dir, name), 'utf8')) }));
+  const [a, b] = ['a.css', 'b.css'].map((file) => kept.find((one) => one.history.file === file));
+  /** What a hub that starts with these files kept makes of it. */
+  const back = (...left) => {
+    for (const { name } of kept) rmSync(join(dir, name), { force: true });
+    for (const { name, history } of left) writeFileSync(join(dir, name), JSON.stringify(history));
+    const again = openProject(root, true);
+    const done = again.ledger.putBack(again.edits.get('n'), 'a test');
+    return [done.why ?? done.files, readFileSync(join(root, 'a.css'), 'utf8'), readFileSync(join(root, 'b.css'), 'utf8')];
+  };
+  const gone = (file) => [{ code: 'record-gone', file }, 'three\n', 'two\n'];
+  // The disk was full when they were to be saved, or someone deleted one.
+  assert.deepEqual(back(), gone('a.css'));
+  assert.deepEqual(back(a), gone('b.css'));
+  assert.deepEqual(back(b), gone('a.css'));
+  // The last save of one failed: it holds the first change and not the second.
+  assert.deepEqual(back({ ...a, history: { ...a.history, steps: a.history.steps.slice(0, 1) } }, b), gone('a.css'));
+  assert.deepEqual(back(a, b), [['a.css', 'b.css'], 'one\n', 'one\n']);
+});
+
+test('nothing is kept of a note that is not there any more', () => {
+  const root = writeFiles(folder('ledger-stateless'), { 'a.css': 'two\n' });
+  const { edits, ledger } = openProject(root, true);
+  edits.put(note('n'));
+  ran(ledger, edits.get('n'), { files: [{ file: 'a.css', before: 'one\n', after: 'two\n', calls: [] }] });
+  edits.save();
+  assert.equal(readdirSync(join(root, '.lastword/files')).length, 1);
+  rmSync(join(root, '.lastword/state.json'));
+  const again = openProject(root, true);
+  // A run on something else has nothing to look out for.
+  assert.deepEqual([readdirSync(join(root, '.lastword/files')), again.ledger.follows([])], [[], false]);
 });

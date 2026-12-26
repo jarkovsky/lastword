@@ -1,6 +1,6 @@
 # Writing source files
 
-Read this before you change `src/core`, or `direct.ts`, `texts.ts`, `restore.ts`, `record.ts`, `census.ts`, `ledger.ts`, `histories.ts`, `apart.ts`, `needed.ts` or `carry.ts` in `src/hub`. Paths are in `packages/lastword`. What a user is promised is in [What Last Word writes](../what-it-writes.md).
+Read this before you change `src/core`, or `direct.ts`, `texts.ts`, `restore.ts`, `record.ts`, `census.ts`, `ledger.ts`, `histories.ts`, `apart.ts`, `needed.ts`, `names.ts` or `carry.ts` in `src/hub`. Paths are in `packages/lastword`. What a user is promised is in [What Last Word writes](../what-it-writes.md).
 
 ## Write two things, and only when certain
 
@@ -79,9 +79,16 @@ When nothing else was changed in the file since the note, the file goes back to 
 - Words that Last Word retyped may stand in a line that the note's call quoted, as long as the words were the same before.
 - A change that was only found says no place. It is read as one run of lines that was replaced, and has to lie clear of the note's parts: between them is a line that stands once in the file. The same holds for a file that another run wrote whole.
 
-A change can need a note without touching its lines: it uses a class, an import or a file that only the note brought. `leftWanting` in `src/hub/needed.ts` looks for that in every file that was changed since. It says no too often rather than too seldom.
+A change can need a note without touching its lines: it uses a class, an import or a file that only the note brought. `leftWanting` in `src/hub/needed.ts` looks for that:
+
+- `src/hub/names.ts` lists what a file brings and what it uses, each named by how it is used: `class:badge`, `import:Star`, `read:title`. A new kind of use needs a line in both lists, and one in [What Last Word writes](../what-it-writes.md#what-another-change-may-use).
+- What counts is a change that stays and uses such a name more often than the file did before the note. A colour, an address, a comment and the words on the page are no names.
+- **The files are read as they are on disk now**, and not as their histories last had them: the person may have saved one, and the agent may be at work in one. A file without a history counts when it was touched since the note was made (`ProjectIndex.touchedSince`). It is only looked for when a name goes with the note, so most rejections cost no look at the project.
+- It says no too often rather than too seldom.
 
 One such file is enough, and nothing is written for the note at all. After a rejection the histories hold the files without that note, so the others can still be rejected, in any order. A note that is resolved keeps its changes in the histories while an older note is open.
+
+**A missing record is not an empty one.** Each run says in the note's record which files it changed (`Ran.changed`). `Ledger.putBack` compares that with the changes in the histories. A history that could not be saved, was deleted or lost its last change is found that way.
 
 When you change `without`, try it on many made-up files as well: make a file, let several notes change it, take one out, and compare with the same changes made without that note.
 

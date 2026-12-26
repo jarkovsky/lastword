@@ -34,7 +34,7 @@ When you reject a note, what was changed for it goes, and everything else stays.
 **When something else has**, such as another note, a text you retyped, or you saving the file, Last Word takes out only what was changed for this note. You can reject your notes in any order. Last Word is certain only when:
 
 - no other change was made inside what this note wrote;
-- no other change uses something that only this note brought, such as a class, an import or a new file;
+- no other change uses something that only this note brought, such as a class, an import or a new file ([what is looked for](#what-another-change-may-use));
 - what you changed yourself is apart from what the note changed: there must be a line between them that appears only once in the file.
 
 It checks every file before it writes any. If one is not certain, or cannot be written, nothing is changed. If the dev server is killed in the middle, the write is undone at the next start.
@@ -44,6 +44,7 @@ The agent puts the note back instead, and the card says why, when:
 - one of the three is not so;
 - the same file was saved by someone else while Claude Code worked on the note;
 - the dev server was killed while Claude Code worked, or Claude Code was stopped before it had said all it changed;
+- part of what Last Word kept for the note is missing;
 - a version you are trying is in the same file;
 - a file may hold secrets, such as `.env` or a private key. Last Word keeps no copy of those and never writes them;
 - a file is outside your project, behind a link, in `node_modules` or a build folder, not text, or larger than 1 MB;
@@ -55,3 +56,18 @@ It keeps up to 8 MB for one run and 32 MB in all. When there are more, the oldes
 [Versions of an element](versions.md#versions-of-an-element) are put in and taken out with the same checks. For them, the files must be exactly as Claude Code left them.
 
 If a write was cut short and a file changed before Last Word could undo it, it puts nothing back until you delete `.lastword/writing.json`. The copies it made then stay beside your files, named `.<file>.lastword-…`.
+
+### What another change may use
+
+Last Word looks in every file that changed since the note, whoever changed it: another note, you, or a program that wrote it. It looks for the use of:
+
+- a file the note made, and what a file exports;
+- a class, an id, a variable, an animation, a layer or a mixin of a stylesheet, and a colour of a Tailwind theme;
+- a name or a type that the file itself declares;
+- a field of an object, a type or a JSON file, and a prop of a component;
+- `'use client'`, by an event handler or a hook;
+- a package that was added to `package.json`.
+
+It goes by the words, and does not follow your code. So it sometimes leaves a note to the agent when the two have only a word in common.
+
+**It does not see** a use that has no such word: a class name put together while the app runs (`badge-${size}`), one more argument of a function, a provider around your app, or a change that only looks right next to the other. After you reject a note, look at what you built on it.

@@ -88,6 +88,18 @@ export class ProjectIndex implements Files {
     }
   }
 
+  /** The files with such names that were touched at this time or later, by whoever it was. */
+  touchedSince(time: number, files: RegExp): string[] {
+    return [...this.walk({ files, leaveOut: SOURCES.leaveOut })].filter((file) => {
+      try {
+        // Not when it was last written, which git and others set to any time they like.
+        return statSync(join(this.root, file)).ctimeMs >= time;
+      } catch {
+        return false;
+      }
+    });
+  }
+
   /** The project's files of a kind, by their path from the root. */
   private *walk(kind: typeof SOURCES, dir = this.root): Generator<string> {
     let entries;

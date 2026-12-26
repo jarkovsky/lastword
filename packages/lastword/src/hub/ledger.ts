@@ -10,10 +10,12 @@ import type { DevServers } from './devservers.js';
 import { type Edits, asWas, holdsVersion, listOf, pinned, withAgent } from './edits.js';
 import { replaceFile } from './files.js';
 import { Histories, heldBy } from './histories.js';
-import { leftWanting } from './needed.js';
+import { USING } from './names.js';
+import { type Moments, leftWanting } from './needed.js';
 import { realPath } from './paths.js';
 import { type FileTurn, type Swap, type Turn, type Wrote, incomplete, noSecrets, textIn } from './record.js';
 import { type Plan, type Refused, type Restored, clearing, recover, refused, writePlan } from './restore.js';
+import { secretLike } from './secrets.js';
 
 /** How much is kept for one note, and for all of them together. */
 const MAX_WROTE = 8 * 1024 * 1024;
@@ -37,7 +39,10 @@ export interface VersionKept {
 }
 
 /** One run on a note. What it wrote is in the histories of the files. */
-type Ran = Pick<Wrote, 'dirs' | 'incomplete'>;
+interface Ran extends Pick<Wrote, 'dirs' | 'incomplete'> {
+  /** Which file each of its changes was in: a history that does not hold them all is no record of the note. */
+  changed?: string[];
+}
 
 /** What is kept for one note. */
 interface Kept {
@@ -138,7 +143,7 @@ export class Ledger {
     // What a version is comes out of the code again: it is in the records of the versions, not in the files' histories.
     if (round?.turn) this.edits.carry(wrote.files.map(changeOf));
     else for (const one of wrote.files) this.record(pinned(edit) ? id : '', one);
-    if (pinned(edit) && !round?.turn) this.ran(id, wrote);
+    if (pinned(edit) && !round?.turn) this.ran(id, wrote, files);
     this.letGo();
     return wrote.incomplete ? null : [...new Set([...files, ...wrote.files.map((one) => one.file)])];
   }
@@ -155,8 +160,9 @@ export class Ledger {
     this.edits.carry([changeOf(one)]);
   }
 
-  private ran(id: string, wrote: Wrote): void {
-    this.keep(id, { turns: [...this.of(id).filter((turn) => turn !== this.begun.get(id)), ranOf(wrote)] });
+  /** A run on a note is over. `settled` are the files whose changes went on record while it went on. */
+  private ran(id: string, wrote: Wrote, settled: string[] = []): void {
+    this.keep(id, { turns: [...this.of(id).filter((turn) => turn !== this.begun.get(id)), ranOf(wrote, settled)] });
     this.begun.delete(id);
   }
 
@@ -254,16 +260,19 @@ export class Ledger {
 
   /**
    * Takes what was changed for a note out of the code, and leaves all that was changed for anything else since. Nothing
-   * is written unless every file it was changed in is certain. `others` says that other changes stay in those files.
+   * is written unless every file it was changed in is certain. `changed` are those files, which someone may have put
+   * back already, and `others` says that other changes stay in them.
    */
-  putBack(edit: Edit, did: string): (Restored & { ok: true; others: boolean }) | Refused {
+  putBack(edit: Edit, did: string): (Restored & { ok: true; changed: string[]; others: boolean }) | Refused {
     const { id } = edit;
     const turns = this.of(id);
     if (!turns.length) return refused('no-record');
     const missing = turns.find((turn) => turn.incomplete)?.incomplete;
     if (missing) return { ok: false, why: missing };
+    for (const file of this.histories.of(id)) if (!this.settle(file)) return refused('being-changed', file);
+    const lost = notIn(turns.flatMap((turn) => turn.changed ?? []), this.histories.changesOf(id));
+    if (lost !== undefined) return refused('record-gone', lost);
     for (const file of this.histories.of(id)) {
-      if (!this.settle(file)) return refused('being-changed', file);
       const now = textIn(this.root, file);
       // A version that is in the code is no change to go on from: it comes out again.
       if (now === undefined || (now !== this.histories.held(file) && this.edits.all().some(holdsVersion))) return refused('changed-since', file);
@@ -272,14 +281,28 @@ export class Ledger {
     const rest = this.histories.without(id);
     if ('why' in rest) return { ok: false, why: rest.why };
     const then = new Map(rest.map(({ file, history }) => [file, heldBy(history)]));
-    const wanting = leftWanting(this.histories.since(id).map((one) => ({ ...one, then: then.has(one.file) ? then.get(one.file)! : one.now })));
+    // As they are on disk, which someone may have changed this moment: the agent, on the next note, or the person.
+    const files = this.histories.before(id).flatMap(({ file, before }) => {
+      const now = textIn(this.root, file);
+      return now === undefined ? [] : { file, before, now, then: then.has(file) ? then.get(file)! : now };
+    });
+    const wanting = leftWanting(files, () => this.touchedSince(edit.createdAt));
     if (wanting !== undefined) return refused('built-on', wanting);
     const changes = rest.map(({ file, now }) => ({ file, from: now, to: then.get(file)! }));
     const done = this.write({ changes, make: [], clear: clearing(turns.flatMap((turn) => turn.dirs ?? [])) }, edit, did);
     if (!done.ok) return done;
     this.histories.tookOut(rest);
     this.forget(id);
-    return { ...done, others: rest.some((one) => one.others) };
+    return { ...done, changed: rest.map(({ file }) => file), others: rest.some((one) => one.others) };
+  }
+
+  /** The files that are not followed and were touched since, whoever did it. What they held before that is not known. */
+  private touchedSince(time: number): Moments[] {
+    // A disk may keep times in whole seconds.
+    return this.index.touchedSince(time - 1000, USING).flatMap((file) => {
+      const now = this.histories.has(file) || secretLike(file) ? null : textIn(this.root, file);
+      return now ? { file, before: null, now, then: now } : [];
+    });
   }
 
   /**
@@ -369,15 +392,25 @@ export class Ledger {
         continue;
       }
       // An earlier version kept what each run wrote with the note, and did not say by which calls.
-      const turns = kept.turns.map((turn) => noSecrets({ files: [], ...turn }));
+      const turns = kept.turns.map((turn) => ({ ...turn, ...noSecrets({ files: [], ...turn }) }));
       for (const one of turns.flatMap((turn) => turn.files)) this.histories.add(edit.id, one);
-      this.keep(edit.id, { ...kept, turns: turns.map(ranOf) });
+      this.keep(edit.id, { ...kept, turns: turns.map((turn) => ranOf(turn, turn.changed)) });
     }
+    this.histories.keepOnly((note) => this.of(note).length > 0);
     for (const [id, made] of Object.entries(madeBefore(this.edits.root))) if (this.edits.get(id) && Array.isArray(made?.list)) this.keep(id, { made });
   }
 }
 
-const ranOf = ({ dirs, incomplete: why }: Wrote): Ran => ({ ...(dirs ? { dirs } : {}), ...(why ? { incomplete: why } : {}) });
+const ranOf = ({ files, dirs, incomplete: why }: Wrote, settled: string[] = []): Ran => {
+  const changed = [...settled, ...files.map(({ file }) => file)];
+  return { ...(changed.length ? { changed } : {}), ...(dirs ? { dirs } : {}), ...(why ? { incomplete: why } : {}) };
+};
+
+/** A file that one of two lists names more often than the other, if there is one. */
+function notIn(one: string[], other: string[]): string | undefined {
+  const [a, b] = [one, other].map((files) => files.toSorted());
+  return a.find((file, index) => file !== b[index]) ?? b[a.length];
+}
 
 /** A note's log with what one more run replaced. One that lost its start no longer leads all the way back, and says so. */
 function longer(log: MadeLog | undefined, made: Made[]): MadeLog {
@@ -397,9 +430,11 @@ function readKept(file: string): Kept | null {
   try {
     const { turns, versions = [], made } = JSON.parse(readFileSync(file, 'utf8')) as Kept;
     const state = (text: unknown): boolean => text === null || typeof text === 'string';
+    const names = (list: unknown[]): boolean => list.every((one) => typeof one === 'string');
+    if (!turns.every(({ changed = [] }) => names(changed))) return null;
     const wrote: Partial<Wrote>[] = [...turns, ...versions.flatMap((one) => one?.wrote ?? [])];
     for (const { files = [], dirs = [] } of wrote) {
-      if (!files.every((one) => typeof one.file === 'string' && state(one.before) && state(one.after)) || !dirs.every((dir) => typeof dir === 'string')) return null;
+      if (!files.every((one) => typeof one.file === 'string' && state(one.before) && state(one.after)) || !names(dirs)) return null;
     }
     if (![made, ...versions.map((one) => one?.made)].every((log) => log === undefined || Array.isArray(log.list))) return null;
     for (const one of wrote) one.incomplete = savedRefusal(one.incomplete);

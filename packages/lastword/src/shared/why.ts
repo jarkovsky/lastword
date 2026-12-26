@@ -44,6 +44,7 @@ const BACK = {
   'changed-meanwhile': '{file} was also changed by something besides the agent while it worked',
   'changed-since': '{file} has changed since the agent wrote it',
   'built-on': '{file} was changed for something else since, on top of what this note changed',
+  'record-gone': 'part of what Last Word kept of {file} is missing',
   unsure: 'what was changed in {file} for this note could not be told for certain from what was changed there since',
   'being-changed': 'the agent was changing {file} at that moment',
   'in-the-way': 'something is already at {file}',

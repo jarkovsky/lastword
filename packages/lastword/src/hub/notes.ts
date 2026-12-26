@@ -96,10 +96,13 @@ export class Notes {
   putBack(edit: Edit): Refusal<BackReason> | undefined {
     const back = this.ledger.putBack(edit, 'put the code back as it was before a note, which the person rejected');
     if (!back.ok) return back.why;
-    const { files, others } = back;
+    const { files, changed, others } = back;
     forgetClips(edit);
     const list = listOf(files);
-    if (!files.length) {
+    if (!files.length && changed.length) {
+      this.done(edit, `What was changed for this note is not in the code any more: ${listOf(changed)}. There was nothing left to put back.`);
+      this.edits.log('done', `What was changed for the note was not in the code any more: ${listOf(changed)}.`);
+    } else if (!files.length) {
       this.done(edit, 'Nothing in the code was changed for this note, so there was nothing to put back.');
       this.edits.log('done', 'Nothing in the code was changed for the note.');
     } else if (others) {

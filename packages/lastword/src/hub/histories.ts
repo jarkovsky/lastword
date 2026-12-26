@@ -63,6 +63,11 @@ export class Histories {
     return [...this.files].filter(([, history]) => first(history)).sort(([, a], [, b]) => first(a) - first(b)).map(([file]) => file);
   }
 
+  /** Which file each change was in that was made for a note. */
+  changesOf(note: string): string[] {
+    return [...this.files].flatMap(([file, { steps }]) => steps.flatMap((step) => (step.note === note ? file : [])));
+  }
+
   /** Adds a change that was made for a note, or, with no note, for something that is never given back. */
   add(note: string, { file, before, after, calls }: FileTurn): void {
     if (before === after || (!note && !this.open)) return;
@@ -91,14 +96,10 @@ export class Histories {
     return rest;
   }
 
-  /** What each file held just before the first change that was made for a note, and holds now, when others changed files since. */
-  since(note: string): { file: string; before: string | null; now: string | null }[] {
+  /** What each file that is followed held just before the first change that was made for a note. */
+  before(note: string): { file: string; before: string | null }[] {
     const first = Math.min(...this.steps().flatMap((step) => (step.note === note ? step.nth : [])));
-    if (!this.steps().some((step) => step.nth > first && step.note !== note)) return [];
-    return [...this.files].map(([file, history]) => {
-      const steps = history.steps.filter((step) => step.nth < first);
-      return { file, before: heldBy({ before: history.before, steps }), now: heldBy(history) };
-    });
+    return [...this.files].map(([file, history]) => ({ file, before: heldBy({ before: history.before, steps: history.steps.filter((step) => step.nth < first) }) }));
   }
 
   /** The files hold what these say, without the changes for the note. */
@@ -114,6 +115,11 @@ export class Histories {
       this.keep(file, { before, steps: steps.map((step) => (step.note === note ? { ...step, note: '' } : step)) });
     }
     this.fold();
+  }
+
+  /** Lets go of the changes of every other note: nothing else of it is kept, so it cannot be turned down. */
+  keepOnly(known: (note: string) => boolean): void {
+    for (const note of new Set(this.steps().map((step) => step.note))) if (note && !known(note)) this.forget(note);
   }
 
   /** There is no room for a note's changes. A file that no other note changed is not followed any more. */
