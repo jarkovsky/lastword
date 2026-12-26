@@ -13,6 +13,13 @@ export type { HubChoices as LastWordOptions };
 const BRIDGE = '@lastword/bridge.js';
 /** What the dev server sends a page when it hands on a write the hub told of. */
 const TOLD = 'lastword:told';
+/** What a page sends when it ran an older code of a file after a newer one. */
+const STALE = 'lastword:stale';
+/**
+ * Said by each component file as the page runs it. Of two updates soon after each other, Vite may have the page run the first
+ * one last. React then draws the old code, and nothing would put that right before the file changes again.
+ */
+const RAN = '\n;globalThis.__lastWordRan?.(import.meta.url);\n';
 /** How long Vite gets to hand on a write. After that it did not take it, and the hub is not told that it did. */
 const HANDS_ON_MS = 5000;
 
@@ -29,6 +36,14 @@ const say = (change) => {
 };
 // The writes Vite said an update comes for, until the page has taken that update.
 let coming = [];
+// Which update each file was last run from. The address of a file names it: \`?t=\` and a time.
+const ran = new Map();
+window.__lastWordRan = (address) => {
+  const { pathname, searchParams } = new URL(address);
+  const at = Number(searchParams.get('t')) || 0;
+  if (at < (ran.get(pathname) ?? 0)) hot?.send(${JSON.stringify(STALE)}, { path: pathname });
+  else ran.set(pathname, at);
+};
 if (hot) {
   hot.on(${JSON.stringify(TOLD)}, (told) => {
     if (told.run !== code.run) say({ run: told.run, has: 0 });
@@ -89,6 +104,14 @@ export default function lastWord(options: HubChoices = {}): Plugin {
     configureServer(server) {
       hub = ensureHub(root, options);
       hub.catch((error: unknown) => console.error(String(error)));
+      server.environments.client.hot.on(STALE, ({ path }: { path?: unknown }) => {
+        if (typeof path !== 'string' || !path.startsWith(base)) return;
+        void server.environments.client.moduleGraph.getModuleByUrl(`/${path.slice(base.length)}`).then((module) => {
+          if (!module?.file) return;
+          changes.handOnAgain(normalize(module.file));
+          server.watcher.emit('change', module.file);
+        });
+      });
       // A dev server that bundles the app watches the files by itself, and takes no word of a change.
       if ((server.config.experimental as { bundledDev?: boolean } | undefined)?.bundledDev) return;
       void hub.then(
@@ -136,7 +159,9 @@ export default function lastWord(options: HubChoices = {}): Plugin {
       const path = id.split('?')[0];
       if (!/\.[jt]sx$/.test(path) || path.includes('/node_modules/')) return null;
       const file = pathWithin(root, path);
-      return file && stampSource(code, { file });
+      const stamped = file ? stampSource(code, { file }) : null;
+      // At the end, so that every line stays where it is.
+      return stamped && this.environment.name === 'client' ? { ...stamped, code: stamped.code + RAN } : stamped;
     },
 
     async transformIndexHtml() {

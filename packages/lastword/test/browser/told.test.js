@@ -15,11 +15,11 @@ const HEADING = 'Unlock the power of seamless invoicing';
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body) });
 
 /** Sends the heading retyped, as a page would, and gives the edit. */
-async function retyped(after, before = HEADING) {
+async function retyped(after, { before = HEADING, page = '/' } = {}) {
   const edit = {
     id: `t${Math.random().toString(36).slice(2, 8)}`,
     kind: 'text',
-    page: '/',
+    page,
     target: { callers: [], tag: 'h1', parent: stampOf(read(source), source, '<h1') },
     before,
     after,
@@ -133,6 +133,47 @@ describe('with the watcher off', () => {
     assert.equal(await page.locator('h1').textContent(), 'Paid on time, every time');
     console.log(`      a page that heard of no update was loaded again ${loads[0] - began} ms after the text was sent`);
     await putBack(edit);
+  });
+
+  test('a page that missed an update takes it a moment later, also when no card or text waits for it', async (page) => {
+    let quiet = false;
+    await page.routeWebSocket(/.*/, (socket) => {
+      const server = socket.connectToServer();
+      socket.onMessage((message) => server.send(message));
+      server.onMessage((message) => quiet || socket.send(message));
+    });
+    await page.reload();
+    await ui(page, '.rail').waitFor();
+    const loads = [];
+    page.on('load', () => loads.push(1));
+    quiet = true;
+    // Of another page of the app: nothing on this one looks out for it.
+    const edit = await retyped('Said on another page', { page: '/elsewhere' });
+    await until(async () => (({ written, taken }) => written === taken)((await api('/api/state')).code), 'Vite to take the write');
+    assert.equal(await page.locator('h1').textContent(), HEADING);
+    quiet = false;
+    await page.locator('h1', { hasText: 'Said on another page' }).waitFor({ timeout: 4000 });
+    assert.equal(loads.length, 0);
+    await putBack(edit);
+  });
+
+  test('a page that ran an older code of a file last gets the newest one again', { asked: false }, async (page) => {
+    // Of two updates soon after each other, Vite can have the page run the first one last. Here the page is told that it did.
+    const updates = () => page.evaluate(() => window.__updates);
+    await page.evaluate(async () => {
+      window.__updates = 0;
+      const { createHotContext } = await import('/@vite/client');
+      createHotContext('/a-test').on('vite:afterUpdate', ({ updates }) => (window.__updates += updates.filter((one) => one.path.startsWith('/src/App.tsx')).length));
+      window.__lastWordRan(`${location.origin}/src/App.tsx?t=${Date.now()}`);
+    });
+    await page.waitForTimeout(500);
+    assert.equal(await updates(), 0, 'one that is newer is as it should be');
+    await page.evaluate(() => window.__lastWordRan(`${location.origin}/src/App.tsx?t=5`));
+    await until(async () => (await updates()) === 1, 'the file to be sent again');
+    // One the dev server does not know is left alone.
+    await page.evaluate(() => { window.__lastWordRan(`${location.origin}/nothing.tsx?t=5`); window.__lastWordRan(`${location.origin}/nothing.tsx?t=4`); });
+    await page.waitForTimeout(500);
+    assert.equal(await updates(), 1);
   });
 
   test('code that does not compile is said to be so, and the page takes the code again once it does', async (page) => {

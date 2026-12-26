@@ -38,9 +38,12 @@ export class Code {
   private readonly wanted = new Map<number, number>();
   /** The writes that were asked for once more. */
   private readonly asked = new Set<number>();
+  /** Whether what the page missed was asked for once more since it last had everything. */
+  private askedAll = false;
 
   constructor(private readonly session: Session) {
     window.addEventListener(CODE_EVENT, () => session.later(0));
+    document.addEventListener('visibilitychange', () => session.later(0));
   }
 
   receive(state: CodeState | undefined): void {
@@ -125,7 +128,7 @@ export class Code {
       if (waited < AGAIN_MS) session.later(AGAIN_MS - waited);
       else {
         this.asked.add(number);
-        void session.api.again(window.__lastWordCode!.has).catch(() => undefined);
+        this.tellAgain();
         session.later(RELOAD_MS);
       }
       return true;
@@ -135,6 +138,28 @@ export class Code {
       return true;
     }
     return this.reload(number);
+  }
+
+  /**
+   * Brings a page that is looked at up to date also when nothing waits for a write: an update that came while the page was
+   * loading, or while it was cut off, is told once more. It is not loaded again for that.
+   */
+  keepUp(): void {
+    const { state, session } = this;
+    if (!this.told || !state?.taken || this.broken || document.hidden) return;
+    if (this.has(state.taken)) {
+      this.askedAll = false;
+      return;
+    }
+    if (this.askedAll) return;
+    const left = AGAIN_MS - (performance.now() - this.takenAt);
+    if (left > 0) return session.later(left);
+    this.tellAgain();
+  }
+
+  private tellAgain(): void {
+    this.askedAll = true;
+    void this.session.api.again(window.__lastWordCode!.has).catch(() => undefined);
   }
 
   /** Loads the page again for a write it did not take, once. */

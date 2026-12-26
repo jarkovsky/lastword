@@ -159,6 +159,11 @@ export class Changes {
     return { on: !same, ...(told ? { told: Math.max(...coming.map((one) => one.number)) } : {}), taken: this.taken() };
   }
 
+  /** The next change of a file is handed on, also when nothing in it is new: a page runs an older code of it. */
+  handOnAgain(path: string): void {
+    this.handed.delete(path);
+  }
+
   private settle(number: number): void {
     const left = (this.open.get(number) ?? 1) - 1;
     if (left > 0) this.open.set(number, left);

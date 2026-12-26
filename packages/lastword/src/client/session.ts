@@ -90,6 +90,7 @@ export class Session {
   /** Brings the page in line with the edits, and what shows them in line with both. */
   refresh(): void {
     this.finder.lookAgain();
+    this.code.keepUp();
     this.proof.update();
     this.shots.update(this.pageEdits());
     this.looks.forget();
