@@ -24,6 +24,7 @@ When a retyped text goes to the agent, its card says why in one line, such as "t
 | It says | It means |
 |---|---|
 | Done, says the agent | Look at the result, then answer, resolve or reject it. |
+| Done by Last Word | It did what you asked itself, such as keeping the version you picked. |
 | Stopped. The code has its changes | You stopped the agent half way. Resolve to keep what is there, or reject it. |
 | Put back by Last Word | You rejected it, and the code is as it was. |
 | Put back, says the agent | The same, done by the agent. |

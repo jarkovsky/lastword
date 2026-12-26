@@ -39,6 +39,7 @@ After an update, restart your dev server.
 - What you are writing is not lost when the page reloads or an element is replaced.
 - Dev servers that start at the same moment share one local server.
 - <kbd>⌘</kbd><kbd>Enter</kbd> (<kbd>Ctrl</kbd><kbd>Enter</kbd>) also sends right after you close a card.
+- The card of a version you kept says that it is done. It used to say "Checking the page" for good.
 - On Linux, words stay selected when you drag on over the data beside them.
 
 ### Security
