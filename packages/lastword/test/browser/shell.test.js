@@ -284,6 +284,20 @@ describe('the editor', () => {
       await until(async () => (await focused()) === 'effort:high', 'the keyboard to move to the picked effort');
       await page.keyboard.press('Enter');
       await until(async () => (await own()).effort === 'high', 'the effort picked with the keyboard');
+
+      // Whoever goes on before the dev server has answered stays where they went.
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.press('ArrowUp');
+      const [line, picked] = [await focused(), (await own()).model];
+      assert.notEqual(line, `model:${picked}`);
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('ArrowRight');
+      const across = await focused();
+      assert.match(across, /^effort:/);
+      await until(async () => (await own()).model !== picked && (await menu.locator('button[aria-checked="true"]').first().getAttribute('data-line')) === line, 'the model to be shown as picked');
+      assert.equal(await focused(), across);
+      await api('/api/agent/settings', { method: 'POST', body: JSON.stringify({ model: 'opus', effort: 'high' }) });
+      await until(async () => (await choice.textContent()) === 'OpusHigh', 'the choice to be as it was');
       await page.keyboard.press('Escape');
       await menu.waitFor({ state: 'detached' });
       await until(async () => (await focused()) === 'choice', 'the keyboard to be back on the button');
