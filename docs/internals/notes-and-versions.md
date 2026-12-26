@@ -135,7 +135,9 @@ Vite loads the page again for the change that follows an import it could not fin
 
 ### What a version changes besides the element
 
-- **Components** (`src/hub/reach.ts`), when the version is said: which components its changes are in, and where else in the code those are used. A use on the way to the element does not count, nor one inside a component that only the element uses, nor one in a test or a story. The code is read without any version.
+- **Components** (`src/hub/reach.ts`), once the version is said: which components it changes, and where else in the code those are used. A use on the way to the element does not count, nor one inside a component that only the element uses, nor one in a test or a story. The code is read without any version.
+  - Nor does a use that shows the same as before. Agents often give a component a new prop that only the element passes. `src/core/drawn.ts` reads the component's code before and after with the props of that use, works out what depends on fixed ones, and compares the two. What it cannot work out counts as a change.
+  - In a large project this means parsing hundreds of files. So the version can be compared first, and the files are read a little at a time (`ProjectIndex.warm`). The hub answers meanwhile.
 - **Style rules** (`src/client/reach.ts`), on the page, for a version that changes a style sheet (`Version.styles`): the rules the page has with the version, held against those it had before. The elements outside the note's that the changed rules apply to are counted, in any state such as `:hover`. A rule for the whole page counts as that. Nothing is said when the page was loaded with the version, until the original has been on show.
 
 ### What the card says of a version

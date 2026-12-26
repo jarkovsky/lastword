@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { setImmediate } from 'node:timers/promises';
+import { setTimeout } from 'node:timers/promises';
 import { secretLike } from '../hub/secrets.js';
 import type { Resolution, ResolveQuery } from '../shared/protocol.js';
 import { type Alias, readAliases } from './aliases.js';
@@ -45,6 +45,8 @@ const compared = (text: string, file: string): string => (MARKDOWN_FILE.test(fil
 export class ProjectIndex implements Files {
   readonly root: string;
   private files = new Map<string, CachedFile>();
+  /** The files with an element of each name, worked out when it is asked for and dropped when a file changes. */
+  private users: Map<string, string[]> | null = null;
   private lastRefresh = 0;
   private config: { file: string; mtimeMs: number; aliases: Alias[] } | null = null;
 
@@ -64,7 +66,11 @@ export class ProjectIndex implements Files {
       seen.add(file);
       this.update(file);
     }
-    for (const file of this.files.keys()) if (!seen.has(file)) this.files.delete(file);
+    for (const file of this.files.keys()) {
+      if (seen.has(file)) continue;
+      this.files.delete(file);
+      this.users = null;
+    }
   }
 
   /** Files were written: the next question looks at them all again, however short ago the last one did. */
@@ -72,14 +78,25 @@ export class ProjectIndex implements Files {
     this.lastRefresh = 0;
   }
 
-  /** Reads the project ahead of the first question, a little at a time. It does not keep a hub that closes from ending. */
-  async warm(): Promise<void> {
+  /**
+   * Reads the project ahead of a question, a little at a time, and parses the files with an element of one of these names.
+   * It does not keep a hub that closes from ending.
+   */
+  async warm(tags: string[] = []): Promise<void> {
     let since = performance.now();
+    const pause = async (): Promise<void> => {
+      if (performance.now() - since < WARM_SLICE_MS) return;
+      // A timer, since a loop that has nothing else to do sleeps through a `setImmediate` that does not keep it going.
+      await setTimeout(0, undefined, { ref: false });
+      since = performance.now();
+    };
     for (const file of this.walk(SOURCES)) {
       this.update(file);
-      if (performance.now() - since < WARM_SLICE_MS) continue;
-      await setImmediate(undefined, { ref: false });
-      since = performance.now();
+      await pause();
+    }
+    for (const file of new Set(tags.flatMap((tag) => this.using(tag)))) {
+      this.tree(file);
+      await pause();
     }
   }
 
@@ -125,6 +142,7 @@ export class ProjectIndex implements Files {
     }
     const literals = Map.groupBy(analysis?.literals ?? [], (literal) => compared(literal.value, file));
     this.files.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, analysis, literals });
+    this.users = null;
   }
 
   /** The element a stamp points at, or null when the source has moved on. */
@@ -191,7 +209,17 @@ export class ProjectIndex implements Files {
 
   /** The files with an element of this name, as it is written there. */
   using(tag: string): string[] {
-    return [...this.files].flatMap(([file, { analysis }]) => ([...(analysis?.elements.values() ?? [])].some((element) => element.tag === tag) ? [file] : []));
+    if (!this.users) {
+      this.users = new Map();
+      for (const [file, { analysis }] of this.files) {
+        for (const name of new Set([...(analysis?.elements.values() ?? [])].map((element) => element.tag))) {
+          const users = this.users.get(name);
+          if (users) users.push(file);
+          else this.users.set(name, [file]);
+        }
+      }
+    }
+    return this.users.get(tag) ?? [];
   }
 
   /** How many places in source hold exactly this text. */

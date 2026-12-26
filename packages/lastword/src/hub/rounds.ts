@@ -1,5 +1,5 @@
 import type { ProjectIndex } from '../core/project.js';
-import { type Change, type Edit, type EditResult, type Reported, type SaidVersion, type Version, type Versions, inRound, offered, versionsToAsk } from '../shared/protocol.js';
+import { type Edit, type EditResult, type Reported, type SaidVersion, type Version, type Versions, inRound, offered, versionsToAsk } from '../shared/protocol.js';
 import { plainTry } from '../shared/why.js';
 import { type Edits, type InRound, listOf, pinned, withAgent } from './edits.js';
 import { SHEET } from './handed.js';
@@ -32,6 +32,9 @@ export class Rounds {
    * none until then: the agent reads the files meanwhile, and no version may be in them.
    */
   private readonly heard = new Map<string, { all: SaidVersion[]; missed: number[] }>();
+
+  /** The versions are looked at one after the other. */
+  private looking = Promise.resolve();
 
   constructor(
     private readonly edits: Edits,
@@ -68,7 +71,10 @@ export class Rounds {
       const { says, changes } = all[index];
       const { incomplete: notKept, files } = parsed(this.trial.workOut(changes));
       this.ledger.setVersion(edit.id, number, changes);
-      versions.list[number - 1] = { says: says || `Version ${number}`, ...(notKept ? { notKept } : this.reach(edit, changes, files)) };
+      const version: Version = { says: says || `Version ${number}`, ...(notKept ? { notKept } : {}), ...(files.some(({ file }) => SHEET.test(file)) ? { styles: true } : {}) };
+      versions.list[number - 1] = version;
+      // Code this cannot read must not stop the hub: nothing is said of that version then.
+      this.looking = this.looking.then(() => this.lookBeyond(edit, version, files)).catch(() => undefined);
       versions.again = versions.again?.filter((one) => one !== number);
       edit.updatedAt = Date.now();
       this.edits.log('say', `Version ${number}: ${says}${notKept ? ' (does not fit the code)' : ''}`);
@@ -76,15 +82,12 @@ export class Rounds {
     this.edits.changed();
   }
 
-  /** What a version changes that is used away from the note's element as well, looked up in the code without any version. */
-  private reach(edit: InRound, changes: Change[], files: FileTurn[]): Pick<Version, 'reach' | 'styles'> {
-    const { target } = this.trial.without(edit) ?? {};
-    const textOf = (file: string): string | null | undefined => {
-      const turn = files.find((one) => one.file === file);
-      return turn ? turn.before : this.trial.before(file);
-    };
-    const reach = target ? reachOf(this.index, changes, target, textOf) : [];
-    return { ...(reach.length ? { reach } : {}), ...(files.some(({ file }) => SHEET.test(file)) ? { styles: true } : {}) };
+  /** Says what a version changes that is used away from the note's element as well. The version is there to compare meanwhile. */
+  private async lookBeyond(edit: InRound, version: Version, files: FileTurn[]): Promise<void> {
+    const reach = await reachOf(this.index, files, () => this.trial.without(edit)?.target, (file) => this.trial.before(file));
+    if (!reach.length || !edit.versions.list.includes(version)) return;
+    version.reach = reach;
+    this.edits.changed();
   }
 
   /** The page that shows a version says that it does not run, and what was said of it, or that it runs after all. */

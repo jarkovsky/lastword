@@ -954,4 +954,12 @@ test('the project is read ahead of the first question, in turns with other work'
   await warming;
   assert.ok(Object.keys(pages).every((file) => index.knows(file)));
   assert.ok(turns > 3, `others had ${turns} turns`);
+  // And with the code of the files that use an element.
+  [done, turns] = [false, 0];
+  index.warm(['main']).then(() => (done = true));
+  while (!done) {
+    await setImmediate();
+    turns++;
+  }
+  assert.ok(turns > 3, `others had ${turns} turns`);
 });

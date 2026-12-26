@@ -7,7 +7,7 @@ import { describeEdit } from '../dist/agent/describe.js';
 import { openProject } from '../dist/hub/project.js';
 import { replaceOnce } from '../dist/hub/replace.js';
 import { filesOf } from '../dist/hub/said.js';
-import { folder, killedAt, stampOf, writeFiles } from './support.js';
+import { folder, killedAt, stampOf, until, writeFiles } from './support.js';
 
 /**
  * One version is in the code at a time, of all notes, and whatever happens meanwhile the code can go back to what it
@@ -517,6 +517,19 @@ test('a text is replaced where it stands once, whatever line ends either has', (
   assert.equal(replaceOnce('a\r\nb', '\nb', '\nc'), 'a\r\nc');
   assert.equal(replaceOnce('\ufeffa b', 'a b', '$& c'), '\ufeff$& c');
   for (const [text, from] of [['a a', 'a'], ['aaa', 'aa'], ['b', 'a'], ['a', '']]) assert.equal(replaceOnce(text, from, 'x'), null);
+});
+
+test('versions can be compared before it is known what else they change', async () => {
+  const team = "import { Plans } from './Plans';\nexport const Team = () => <aside><Plans /></aside>;\n";
+  const it = project({ ...FILES, 'src/Plans.tsx': 'export const Plans = () => <ul className="plans" />;\n', 'src/Team.tsx': team });
+  const wide = to('src/Plans.tsx', 'className="plans"', 'className="plans wide"');
+  ask(it, 'title', 'h1', [{ says: 'Wide', changes: [wide] }, { says: 'Wide too', changes: [wide] }]);
+  const reach = () => it.note('title').versions.list.map((version) => version.reach);
+  assert.deepEqual(reach(), [undefined, undefined]);
+  // Looked up in the code without any version, also when one is in it by then.
+  it.show('title', 1);
+  const all = [{ component: 'Plans', places: 1 + APP.match(/<Plans /g).length }];
+  assert.deepEqual(await until(() => reach().every(Boolean) && reach(), 'what else they change to be known'), [all, all]);
 });
 
 test('a version with a mistake in its code is not offered', () => {
