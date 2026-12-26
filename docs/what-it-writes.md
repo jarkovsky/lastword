@@ -51,7 +51,7 @@ The agent puts the note back instead, and the card says why, when:
 - a file may hold secrets, such as `.env` or a private key. Last Word keeps no copy of those and never writes them;
 - a file is outside your project, behind a link, in `node_modules` or a build folder, not text, or larger than 1 MB;
 - the project has more than 20,000 files or 32 MB of text, or one run changed more than 50 files;
-- [your own agent session](agents.md#use-your-own-session) did the work.
+- [your own agent session](agents.md#use-your-own-session) changed the code for the note.
 
 It keeps up to 8 MB for one run and 32 MB in all. When there are more, the oldest notes lose theirs.
 

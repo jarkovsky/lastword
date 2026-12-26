@@ -115,7 +115,7 @@ The hub keeps two records of its own agent's work on a note. Neither is ever tol
 
 The code goes first, then the state that says the note is put back, and last the record of the note (`Ledger.tookOut`). A hub that is killed before the state is saved leaves a note that can be rejected again. One that is killed after it drops the record when it starts.
 
-A note that an agent of the person's own took (`Work.take`) or reported on is always put back by an agent, whatever is kept. With `direct` off, the hub puts nothing back.
+A note that an agent of the person's own took (`Work.take`) or reported on is always put back by an agent, whatever is kept. One that such an agent only said versions for is not: it changed no file, and the hub knows what the version changed that was used. With `direct` off, the hub puts nothing back.
 
 ## Give each refusal a code
 
