@@ -289,11 +289,21 @@ export class Ledger {
     const wanting = leftWanting(files, () => this.touchedSince(edit.createdAt));
     if (wanting !== undefined) return refused('built-on', wanting);
     const changes = rest.map(({ file, now }) => ({ file, from: now, to: then.get(file)! }));
-    const done = this.write({ changes, make: [], clear: clearing(turns.flatMap((turn) => turn.dirs ?? [])) }, edit, did);
+    const dirs = turns.flatMap((turn) => turn.dirs ?? []);
+    const done = this.write({ changes, make: [], clear: clearing(dirs) }, edit, did);
     if (!done.ok) return done;
     this.histories.tookOut(rest);
     this.forget(id);
+    this.leaveTo(dirs);
     return { ...done, changed: rest.map(({ file }) => file), others: rest.some((one) => one.others) };
+  }
+
+  /** A folder that was made for a note, and holds something for others now, goes with the last of them. */
+  private leaveTo(dirs: string[]): void {
+    for (const dir of dirs) {
+      const under = this.underWay && !this.underWay.builds && this.underWay.turn.namesIn(dir) ? [this.underWay.note] : [];
+      for (const id of new Set([...this.histories.notesIn(dir), ...under])) if (id) this.keep(id, { turns: [...this.of(id), { dirs: [dir] }] });
+    }
   }
 
   /** The files that are not followed and were touched since, whoever did it. What they held before that is not known. */

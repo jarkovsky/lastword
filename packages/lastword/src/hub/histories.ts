@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BackReason, Refusal } from '../shared/why.js';
-import { type History, type Step, without } from './apart.js';
+import { type History, type Step, isRetyped, without } from './apart.js';
 import { replaceFile } from './files.js';
 import type { FileTurn } from './record.js';
 import { secretLike } from './secrets.js';
@@ -68,12 +68,24 @@ export class Histories {
     return [...this.files].flatMap(([file, { steps }]) => steps.flatMap((step) => (step.note === note ? file : [])));
   }
 
+  /** The notes that something was changed for in a folder. */
+  notesIn(dir: string): string[] {
+    const steps = [...this.files].flatMap(([file, history]) => (file.startsWith(`${dir}/`) ? history.steps : []));
+    return [...new Set(steps.map((step) => step.note).filter(Boolean))];
+  }
+
   /** Adds a change that was made for a note, or, with no note, for something that is never given back. */
   add(note: string, { file, before, after, calls }: FileTurn): void {
     if (before === after || (!note && !this.open)) return;
     this.see(file, before);
     const { before: first, steps } = this.files.get(file) ?? { before, steps: [] };
-    this.keep(file, { before: first, steps: [...steps, { nth: ++this.count, note, after, ...(calls ? { calls } : {}) }] });
+    const last = steps.at(-1);
+    // Texts retyped one after another are one change, or each would be kept with a copy of the whole file.
+    const more = last && calls && isRetyped(last) && isRetyped({ note, calls }) && last.nth > this.newest();
+    this.keep(file, {
+      before: first,
+      steps: more ? [...steps.slice(0, -1), { ...last, after, calls: [...last.calls!, ...calls] }] : [...steps, { nth: ++this.count, note, after, ...(calls ? { calls } : {}) }],
+    });
   }
 
   /** What a file holds now. When that is not what its history says, someone else changed it. */
@@ -137,8 +149,17 @@ export class Histories {
   }
 
   private oldest(): number | undefined {
-    const open = this.steps().flatMap((step) => (step.note ? step.nth : []));
+    const open = this.ofNotes();
     return open.length ? Math.min(...open) : undefined;
+  }
+
+  private newest(): number {
+    return Math.max(...this.ofNotes());
+  }
+
+  /** The changes that can still be turned down. */
+  private ofNotes(): number[] {
+    return this.steps().flatMap((step) => (step.note ? step.nth : []));
   }
 
   /** Lets go of what was made before every change that can still be turned down. */

@@ -67,7 +67,7 @@ Never repair such a record. The agent puts the code back instead.
 
 ## Take out one note's changes, and leave all others
 
-A file's history (`src/hub/histories.ts`) is what was made of it since the oldest note that can still be turned down, one change after another: for that note, for another, for a retyped text, or by someone who saved the file themselves. That last one is only found, when the file does not hold what its history says. It has no calls.
+A file's history (`src/hub/histories.ts`) is what was made of it since the oldest note that can still be turned down, one change after another: for that note, for another, for a retyped text, or by someone who saved the file themselves. That last one is only found, when the file does not hold what its history says. It has no calls. Texts retyped one after another are kept as one change, because each change is kept with a copy of the whole file.
 
 When nothing else was changed in the file since the note, the file goes back to what it was, whole. Otherwise `without` in `src/hub/apart.ts` works out the file without the note. It goes by place, and not by the words of the calls:
 
@@ -86,7 +86,7 @@ A change can need a note without touching its lines: it uses a class, an import 
 - **The files are read as they are on disk now**, and not as their histories last had them: the person may have saved one, and the agent may be at work in one. A file without a history counts when it was touched since the note was made (`ProjectIndex.touchedSince`). It is only looked for when a name goes with the note, so most rejections cost no look at the project.
 - It says no too often rather than too seldom.
 
-One such file is enough, and nothing is written for the note at all. After a rejection the histories hold the files without that note, so the others can still be rejected, in any order. A note that is resolved keeps its changes in the histories while an older note is open.
+One such file is enough, and nothing is written for the note at all. After a rejection the histories hold the files without that note, so the others can still be rejected, in any order. A note that is resolved keeps its changes in the histories while an older note is open. A folder that was made for the note and is still in use is left to the notes with files in it, and goes with the last of them (`Ledger.leaveTo`).
 
 **A missing record is not an empty one.** Each run says in the note's record which files it changed (`Ran.changed`). `Ledger.putBack` compares that with the changes in the histories. A history that could not be saved, was deleted or lost its last change is found that way.
 

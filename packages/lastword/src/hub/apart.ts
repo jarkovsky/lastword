@@ -123,7 +123,7 @@ function leftBy(moves: Move[], note: string): Step[] | NotApart {
     if (text === null || before === null || after === null) return why;
     const calls: Call[] = [];
     let now = before;
-    const retyped = step.calls?.[0]?.tool === WORDS;
+    const retyped = isRetyped(step);
     for (const swap of swaps ?? [{ at: 0, from: before, to: after, whole: true }]) {
       const place = retyped ? { ...swap, adds: false, drops: false } : narrowed(swap, now);
       const next = swapped(now, place);
@@ -250,6 +250,9 @@ function differ(was: ArrayLike<unknown>, is: ArrayLike<unknown>): { from: number
 // ---- Texts that Last Word retyped ----
 
 const WORDS = 'Words';
+
+/** Whether a change is of words that Last Word retyped, and of nothing else. */
+export const isRetyped = ({ note, calls }: Pick<Step, 'note' | 'calls'>): boolean => !note && !!calls?.length && calls.every((call) => call.tool === WORDS);
 
 /** Retyped words that a call for the note quoted and did not change: they are in what it wrote, and in what stood there before. */
 function quoted(own: Own[], place: Swap, now: string): Apart | null {

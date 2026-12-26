@@ -65,6 +65,11 @@ export class Turn {
     return this.calls.some((call) => this.fileOf(call) === file);
   }
 
+  /** Whether a call names a file in this folder. */
+  namesIn(dir: string): boolean {
+    return this.calls.some((call) => this.fileOf(call)?.startsWith(`${dir}/`));
+  }
+
   /**
    * What the run made of one file so far, just before Last Word writes that file itself; null when it changed nothing.
    * Undefined when the calls do not explain what the file holds. What is given here is not given again.

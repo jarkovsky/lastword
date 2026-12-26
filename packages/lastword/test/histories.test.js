@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { asCall } from '../dist/hub/apart.js';
 import { Histories } from '../dist/hub/histories.js';
 import { folder } from './support.js';
 
@@ -61,6 +62,37 @@ test('a file that holds something else than its last change left was changed by 
   // Nothing but the change of the other note stands between the two now, so the first is not told apart from it.
   histories.see('a.css', histories.held('a.css').replace('.middle { gap: 0; }', '.middle { gap: 1px; }'));
   assert.deepEqual(histories.without('b'), { why: { code: 'changed-since', file: 'a.css' } });
+});
+
+test('texts retyped one after another are kept as one change, and a note still comes out from between them', () => {
+  const root = folder('histories-words');
+  const histories = new Histories(root);
+  const rows = (count) => Array.from({ length: count }, (_, index) => `<Row${index}>text</Row${index}>\n`).join('');
+  let text = `<h1>Hi</h1>\n${rows(200)}`;
+  const size = text.length;
+  const retype = (index) => {
+    const at = text.indexOf('text', text.indexOf(`<Row${index}`));
+    const after = `${text.slice(0, at)}words${text.slice(at + 4)}`;
+    histories.add('', { file: 'a.tsx', before: text, after, calls: [asCall(text, { at, from: 'text', to: 'words' })] });
+    text = after;
+  };
+  const note = (id, from, to) => {
+    const after = text.replace(from, to);
+    histories.add(id, { file: 'a.tsx', before: text, after, calls: [{ tool: 'Edit', input: { old_string: from, new_string: to } }] });
+    text = after;
+  };
+  note('a', '<h1>Hi</h1>', '<h1 id="top">Hi</h1>');
+  for (let index = 0; index < 100; index++) retype(index);
+  assert.ok(histories.size < size * 10, `${histories.size} for a file of ${size}`);
+  note('b', '<Row150>', '<Row150 wide>');
+  // What was retyped before a note and after it are two changes: one of them was there before it.
+  for (let index = 100; index < 200; index++) retype(index);
+  assert.match(histories.before('b')[0].before, /<Row99>words[^]*<Row100>text/);
+  const words = (more = '') => `<h1${more}>Hi</h1>\n${rows(200).replaceAll('text', 'words')}`;
+  const [rest] = histories.without('a');
+  assert.equal(rest.history.steps.at(-1).after, words().replace('<Row150>', '<Row150 wide>'));
+  histories.tookOut([rest]);
+  assert.equal(new Histories(root).without('b')[0].history.steps.at(-1).after, words());
 });
 
 test('what does not read as a history is not taken for one', () => {

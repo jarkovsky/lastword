@@ -363,6 +363,25 @@ describe('one note of several is rejected', () => {
     assert.equal(existsSync(join(root, 'src/parts')), false);
   });
 
+  const part = (name) => ({ writes: [{ file: `src/parts/${name}.tsx`, content: `export const ${name} = 1;\n` }] });
+  const parts = () => existsSync(join(root, 'src/parts'));
+
+  test('a folder that two notes put files in goes with the second of them', async () => {
+    await sent(['One', 'Two'], { notes: { One: part('One'), Two: part('Two') } });
+    await allDone(['a', 'b']);
+    assert.deepEqual([(await reject('a')).direct, parts()], [true, true]);
+    await agent.restart();
+    assert.deepEqual([(await reject('b')).direct, parts()], [true, false]);
+  });
+
+  test('a folder goes with the second note, also when the agent was still at work on that', async () => {
+    await sent(['One', 'Two'], { notes: { One: part('One'), Two: { ...part('Two'), hangAfter: true } } });
+    await until(() => existsSync(join(root, 'src/parts/Two.tsx')), 'the second file');
+    assert.deepEqual([(await reject('a')).direct, parts()], [true, true]);
+    await agent.stop();
+    assert.deepEqual([(await reject('b')).direct, parts()], [true, false]);
+  });
+
   test('a note is not taken out from under what the person saved, or what the agent is writing, in any other file', async () => {
     const OTHER = 'export const Other = () => <p>Other</p>;\n';
     const uses = "import { Badge } from './Badge';\nexport const Other = () => <p>Other <Badge /></p>;\n";
