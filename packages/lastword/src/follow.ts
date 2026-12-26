@@ -30,6 +30,8 @@ export function followHub(root: string, by: string, wrote: (event: WroteEvent, r
     if ('hello' in message) {
       // A hub met for the first time: what it wrote before is in the files this dev server reads anyway.
       if (!run) last = message.hello.written;
+      // Another hub counts from 1 again, and tells next all that it wrote so far.
+      else if (run !== message.hello.run) last = 0;
       run = message.hello.run;
       return;
     }
@@ -123,6 +125,13 @@ export class Changes {
   /** The writes the hub has told of for each file, until its change comes by. */
   private readonly coming = new Map<string, { number: number; again: boolean }[]>();
   private highest = 0;
+
+  /** Another hub counts from 1 again: what the one before told of is not waited for. */
+  startOver(): void {
+    this.open.clear();
+    this.coming.clear();
+    this.highest = 0;
+  }
 
   /** The hub told of a write. Gives the paths to say a change of to the dev server, as its watcher would. */
   expect(event: WroteEvent, pathOf: (file: string) => string): { path: string; event: 'change' | 'add' | 'unlink' }[] {

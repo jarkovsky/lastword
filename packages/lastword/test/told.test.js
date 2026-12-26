@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { Changes } from '../dist/follow.js';
+import { Changes, followHub } from '../dist/follow.js';
 import { DevServers } from '../dist/hub/devservers.js';
 import { findHub } from '../dist/hub/ensure.js';
 import { demoCopy, folder, pause, stampOf, talkTo, until, writeFiles } from './support.js';
@@ -28,10 +29,74 @@ test('each write has a number, and a dev server that was away hears what it miss
   assert.deepEqual(heard[2], { number: 3, files: [{ file: 'a.tsx' }, { file: 'b.css', event: 'add' }], again: true });
   stop();
   assert.equal(servers.state().by, undefined);
-  // One that heard of another hub's writes missed none of this one's that matter: it reads the files anyway.
+  // One that never listened to a hub reads the files as they are.
+  const first = [];
+  servers.listen((event) => first.push(event), 'vite', '', undefined);
+  assert.deepEqual(first, []);
+  // One that listened to the hub before this one missed all that this one wrote, whatever number it had come to.
   const late = [];
-  servers.listen((event) => late.push(event), 'vite', 'another', 1);
-  assert.deepEqual(late, []);
+  servers.listen((event) => late.push(event.number), 'vite', 'another', 50);
+  assert.deepEqual(late, [1, 2, 3]);
+});
+
+test('a dev server that outlives its hub hears what the next one wrote before it listened again', async () => {
+  const root = folder('two-hubs');
+  mkdirSync(join(root, '.lastword'), { recursive: true });
+  const heard = [];
+  const servers = [];
+  const end = (server) => {
+    server.close();
+    server.closeAllConnections();
+  };
+  /** A hub as far as a dev server meets it. */
+  const hub = async () => {
+    const devServers = new DevServers();
+    const server = createServer((request, response) => {
+      const query = new URL(request.url, 'http://localhost').searchParams;
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const tell = (message) => response.write(`data: ${JSON.stringify(message)}\n\n`);
+      tell({ hello: devServers.state() });
+      devServers.listen(tell, 'vite', query.get('run') ?? '', query.has('since') ? Number(query.get('since')) : undefined);
+    });
+    await new Promise((done) => server.listen(0, '127.0.0.1', done));
+    servers.push(server);
+    return { servers: devServers, server, port: server.address().port };
+  };
+  const found = ({ port }) => writeFileSync(join(root, '.lastword', 'hub.json'), JSON.stringify({ port, token: 'x', pid: process.pid, version: '0', root }));
+
+  const one = await hub();
+  one.servers.wrote([{ file: 'before.tsx' }]);
+  found(one);
+  const following = followHub(root, 'vite', (event, run) => heard.push([run === one.servers.run ? 'one' : 'two', event.number, event.files[0].file]));
+  try {
+    await until(() => one.servers.state().by, 'it to listen');
+    one.servers.wrote([{ file: 'a.tsx' }]);
+    await until(() => heard.length === 1, 'the write to be told');
+
+    const two = await hub();
+    // Written as it starts, before the dev server has found it.
+    two.servers.wrote([{ file: 'put-back.tsx' }]);
+    found(two);
+    end(one.server);
+    await until(() => heard.length === 2, 'what the next hub wrote to be told');
+    two.servers.wrote([{ file: 'b.tsx' }]);
+    await until(() => heard.length === 3, 'its next write to be told');
+    assert.deepEqual(heard, [['one', 2, 'a.tsx'], ['two', 1, 'put-back.tsx'], ['two', 2, 'b.tsx']]);
+  } finally {
+    following.stop();
+    servers.forEach(end);
+  }
+});
+
+test('the writes of another hub are counted from the start', () => {
+  const root = folder('start-over');
+  writeFiles(root, { 'a.css': 'one', 'b.css': 'one' });
+  const pathOf = (file) => join(root, file);
+  const changes = new Changes();
+  changes.expect({ number: 50, files: [{ file: 'a.css' }] }, pathOf);
+  changes.startOver();
+  changes.expect({ number: 1, files: [{ file: 'b.css' }] }, pathOf);
+  assert.deepEqual(changes.pass(pathOf('b.css')), { on: true, told: 1, taken: 1 });
 });
 
 test('a write that the hub and the watcher both tell of is handed on once, whichever comes first', () => {

@@ -52,11 +52,12 @@ export class DevServers extends EventEmitter<{ change: [] }> {
 
   /**
    * A dev server listens from now on. `since` is the last write it heard of from the hub named `run`: what it missed
-   * is told at once. Gives what ends the listening.
+   * is told at once. One that knew the hub before this one missed all that this one wrote. Gives what ends the listening.
    */
   listen(tell: (event: WroteEvent) => void, by: string, run?: string, since?: number): () => void {
     const listener: Listener = { tell, by };
-    if (run === this.run && since !== undefined) for (const event of this.kept) if (event.number > since) tell(event);
+    const heard = !run ? this.number : run === this.run ? (since ?? this.number) : 0;
+    for (const event of this.kept) if (event.number > heard) tell(event);
     this.listening.add(listener);
     this.emit('change');
     return () => {

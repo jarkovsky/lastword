@@ -95,7 +95,10 @@ export default function lastWord(options: HubChoices = {}): Plugin {
         () => {
           // The system may tell Vite of a written file seconds late, or never. The hub knows of its writes at once.
           following = followHub(root, 'vite', (event, run) => {
-            if (run !== page.run) Object.assign(page, { run, has: 0 });
+            if (run !== page.run) {
+              Object.assign(page, { run, has: 0 });
+              changes.startOver();
+            }
             // Vite does with it what it does when its own watcher tells of the file.
             for (const { path, event: kind } of changes.expect(event, (file) => join(root, file))) server.watcher.emit(kind, path);
             setTimeout(() => {

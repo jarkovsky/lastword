@@ -142,16 +142,23 @@ class Telling {
   /** The writes that compilers still build: how many of them, for each. */
   private readonly open = new Map<number, number>();
   private highest = 0;
+  private run = '';
 
   constructor(private readonly root: string) {}
 
   add(compiler: Compiler): void {
     this.compilers.add(new Told(compiler, (numbers) => this.built(numbers)));
     // The system may tell webpack of a written file seconds late, or never. The hub knows of its writes at once.
-    this.following ??= followHub(this.root, 'webpack', (event) => this.hear(event));
+    this.following ??= followHub(this.root, 'webpack', (event, run) => this.hear(event, run));
   }
 
-  private hear(event: WroteEvent): void {
+  private hear(event: WroteEvent, run: string): void {
+    if (run !== this.run) {
+      // Another hub counts from 1 again: what the one before told of is not waited for.
+      this.run = run;
+      this.open.clear();
+      this.highest = 0;
+    }
     this.highest = Math.max(this.highest, event.number);
     const files = event.files.map((one) => ({ path: join(this.root, one.file), event: one.event ?? ('change' as const) }));
     this.open.set(event.number, this.compilers.size);
