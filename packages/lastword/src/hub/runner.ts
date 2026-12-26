@@ -188,7 +188,7 @@ export class Runner {
     const { agents, ledger, work, root } = this.hub;
     this.editing = true;
     agents.setOwn({ running: true });
-    this.say('start', startLine(taken, this.hub.edits.all().filter((edit) => edit.status === 'sent').length));
+    this.say('start', startLine(taken));
     const started = Date.now();
 
     // What the files hold before the agent touches them, so that the hub can put a note back itself.
@@ -383,16 +383,15 @@ export class Runner {
   }
 }
 
-/** What a run starts on, and how much waits for its turn, for the person to follow. */
-function startLine(edits: Edit[], waiting: number): string {
+/** What a run starts on, for the person to follow. What waits is not said here: it changes, and the line stays. */
+function startLine(edits: Edit[]): string {
   const [first] = edits;
-  const waits = waiting ? ` ${waiting} more ${waiting === 1 ? 'waits' : 'wait'}.` : '';
-  if (first.versions?.turn === 'build') return `Building version ${first.versions.list.length + 1} of ${first.versions.count}.${waits}`;
-  if (first.versions?.turn === 'back') return `Putting the code back as it was before the note.${waits}`;
-  if (aboutPage(first)) return `Started on your message.${waits}`;
-  if (first.undo) return `Putting back “${firstWords(lastAsked(first))}”.${waits}`;
-  if (first.kind === 'note') return `Started on “${firstWords(first.note ?? '')}”.${waits}`;
-  return `Started on ${edits.length} ${edits.length === 1 ? 'change' : 'changes'}.${waits}`;
+  if (first.versions?.turn === 'build') return `Building version ${first.versions.list.length + 1} of ${first.versions.count}.`;
+  if (first.versions?.turn === 'back') return 'Putting the code back as it was before the note.';
+  if (aboutPage(first)) return 'Started on your message.';
+  if (first.undo) return `Putting back “${firstWords(lastAsked(first))}”.`;
+  if (first.kind === 'note') return `Started on “${firstWords(first.note ?? '')}”.`;
+  return `Started on ${edits.length} ${edits.length === 1 ? 'change' : 'changes'}.`;
 }
 
 /** A model name as Claude Code takes it: an alias such as "sonnet", or a full model id. */

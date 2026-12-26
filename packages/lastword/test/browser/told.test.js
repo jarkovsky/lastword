@@ -192,13 +192,14 @@ describe('with the watcher off', () => {
     await ui(page, '.marker[title="A note. The agent is working on it"]').waitFor();
     await ui(page, '.marker[title="A note. Sent. Waits for its turn"]').waitFor();
     assert.equal(await ui(page, '.dock .count').textContent(), '1 waiting · 1 with the agent');
+    assert.match(await ui(page, '.dock .agent').getAttribute('title'), /“Make this smaller”\. “Make this darker” waits for its turn\. Open the conversation$/);
     // The first is done while the agent is at the second.
     await ui(page, '.marker[title^="A note. Done, says the agent"]').waitFor();
     await ui(page, '.marker[title="A note. The agent is working on it"]').waitFor();
     assert.equal(await ui(page, '.dock .count').textContent(), '1 with the agent · 1 to decide');
     await until(async () => (await edits()).every((edit) => edit.status === 'landed'), 'both notes to be done');
     await until(async () => JSON.stringify(await look()) === JSON.stringify(['31px', INK, 'small', 'lead dark']), 'the page to show both changes');
-    assert.deepEqual((await api('/api/state')).activity.filter((line) => line.kind === 'start').slice(-2).map((line) => line.text), ['Started on “Make this smaller”. 1 more waits.', 'Started on “Make this darker”.']);
+    assert.deepEqual((await api('/api/state')).activity.filter((line) => line.kind === 'start').slice(-2).map((line) => line.text), ['Started on “Make this smaller”.', 'Started on “Make this darker”.']);
     assert.equal(lines('claude.jsonl').length, runs + 2);
 
     await click(page, ui(page, '.marker[title^="A note. Done"]').first());

@@ -87,7 +87,7 @@ describe('one note at a time', () => {
     // The first can be looked at and decided while the agent is at the second, and it is at work all the time.
     assert.equal(between.status.c, 'sent');
     assert.equal(between.own.running, true);
-    assert.deepEqual(between.activity.filter((line) => line.kind === 'start').map((line) => line.text), ['Started on “Larger title”. 2 more wait.', 'Started on “Warmer lead”. 1 more waits.']);
+    assert.deepEqual(between.activity.filter((line) => line.kind === 'start').map((line) => line.text), ['Started on “Larger title”.', 'Started on “Warmer lead”.']);
     await allDone(IDS);
     const since = runs().slice(from);
     assert.deepEqual(since.map((run) => workOf(run).edits.map((edit) => edit.id)), [['a'], ['b'], ['c']]);
