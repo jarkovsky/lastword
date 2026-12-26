@@ -138,14 +138,14 @@ describe('a version of a server component', () => {
     await build(page);
     await clickMarker(page, growthCard(page), 'A note');
     const marked = (number) => until(async () => /\bbroken\b/.test((await ui(page, `.popover .versions .tab:text-is("${number}")`).getAttribute('class').catch(() => '')) ?? ''), `version ${number} to be marked`, 30_000);
-    const says = () => ui(page, '.popover .versions .says').textContent();
+    const says = () => ui(page, '.popover .versions .fact').textContent();
     await ui(page, '.popover .versions .tab:text-is("1")').waitFor();
     await page.keyboard.press('ArrowRight');
     await marked(1);
-    assert.match(await says(), /^Needs a file that is not there\. It does not run: .*Can't resolve '\.\/Missing'/);
+    assert.match(await says(), /^It does not run: .*Can't resolve '\.\/Missing'/);
     await page.keyboard.press('ArrowRight');
     await marked(2);
-    assert.match(await says(), /^Throws as it draws\. It does not run: /);
+    assert.match(await says(), /^It does not run: /);
     await page.keyboard.press('ArrowLeft');
     await page.keyboard.press('ArrowLeft');
     await until(() => read(card) === demo.original[card], 'the version to come out');

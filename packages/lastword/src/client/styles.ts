@@ -163,7 +163,7 @@ button.field:hover { border-color: var(--edge-on); }
 .sheet.note { width: 324px; }
 
 .wordings .versions { margin: 4px 4px 8px; }
-.wordings .versions .says { display: flex; align-items: center; gap: 6px; height: 24px; color: var(--muted); }
+.wordings .versions .says { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 4px; color: var(--muted); }
 .wordings .versions .says.error { height: 40px; color: var(--bad); }
 .wordings .versions .actions { display: flex; align-items: center; margin-top: 6px; }
 
@@ -254,8 +254,8 @@ button.field:hover { border-color: var(--edge-on); }
 /* "Hold to see original" has a line of its own under what changed, the same in the card of a note and of a text: it changes nothing. */
 .item .peek { display: flex; margin-top: 8px; }
 .item .btn.held, .item .btn.held:hover { background: var(--ink); color: var(--ink-text); transform: none; }
-/* The versions of a note: a tab for the element as it was, then one for each version, and the agent's line for the one
-   on show. Nothing changes size whichever is on show, so that the card stays still while the person flips through them. */
+/* The versions of a note: a tab for the element as it was, then one for each version, and what is said of the one on
+   show. Nothing changes size whichever is on show, so that the card stays still while the person flips through them. */
 .versions { margin-top: 8px; }
 .versions .tabs { display: flex; align-items: center; gap: 2px; border-radius: 9px; }
 .versions .tab { height: 28px; min-width: 28px; padding: 0 9px; border-radius: 7px; font-size: 12.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
@@ -266,9 +266,13 @@ button.field:hover { border-color: var(--edge-on); }
 .versions .tab.not { text-decoration: line-through; }
 .versions .tab.busy { animation: pulse 1.2s ease-in-out infinite; }
 .versions .hint { margin-left: auto; padding-right: 4px; font-size: 11.5px; color: var(--muted); }
-/* The agent's line for a version, asked for in a few words, is shown whole on up to two lines. Two are always kept,
-   so that a shorter line does not make the card shorter while the person flips. */
-.versions .says { margin-top: 6px; padding: 0 4px; height: 36px; font-size: 12.5px; line-height: 18px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+/* What the agent says of a version, in a few words, and under it what there is to know about it: each whole on up to two
+   lines. Room for all four is always kept, so that fewer do not make the card shorter while the person flips. */
+.versions .tells { height: 78px; }
+.versions .says { margin-top: 6px; font-size: 12.5px; }
+.versions .says, .versions .fact { line-height: 18px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.versions .fact { color: var(--muted); font-size: 12px; }
+.versions .fact.error { color: var(--bad); }
 /* The version that is in the code now has a dot of ink: green is for what has landed. */
 .versions .tab.live { position: relative; }
 .versions .tab.live::after { content: ''; position: absolute; top: 4px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--ink); }
@@ -277,9 +281,7 @@ button.field:hover { border-color: var(--edge-on); }
 .versions .tab.broken { position: relative; color: var(--bad); }
 .versions .tab.broken.on { color: var(--ink-text); }
 .versions .tab.broken::after { content: '!'; position: absolute; top: 1px; right: 2px; width: 9px; height: 9px; border-radius: 50%; background: var(--bad); color: var(--glass); font-size: 8px; line-height: 9px; font-weight: 700; text-align: center; }
-/* What a version in the code means for the person, said once under the tabs, by the same dot. */
-.item .meta .live { color: var(--text); padding-left: 12px; position: relative; }
-.item .meta .live::before { content: ''; position: absolute; left: 1px; top: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 18%, transparent); }
+.versions .tab.broken.on::after { background: var(--ink-text); color: var(--bad); }
 .item .head .btn { height: 22px; margin: -2px -4px -2px auto; padding: 0 5px; }
 .item .head .btn + .btn { margin-left: 4px; }
 /* Held, the tabs are what is left of the card over the page: a strip of glass of their own, so that they read on anything. */

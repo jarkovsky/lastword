@@ -1,4 +1,4 @@
-import { type Edit, type Versions, inRound, offered } from '../shared/protocol.js';
+import { type Edit, type Versions, inRound } from '../shared/protocol.js';
 import { agentWhy, plainBack, tryWhy } from '../shared/why.js';
 import { type Child, button, glyph, h, solid, titled } from './build.js';
 import { type Piece, wordDiff } from './diff.js';
@@ -117,7 +117,9 @@ export class Entry {
   private versions(round: Edit & { versions: Versions }): HTMLElement {
     const { flip, styleReach, versionsCard } = this.editor;
     const on = flip.of(round.id);
-    return versionsPart(round, on, styleReach.of(round, on), {
+    const { live, liveIn } = round.versions;
+    const elsewhere = !!live && !!liveIn && liveIn !== this.editor.tab;
+    return versionsPart(round, { on, elements: styleReach.of(round, on), elsewhere }, {
       show: (number, held) => {
         versionsCard.show(round.id, number);
         if (held) versionsCard.makeWay('mouse');
@@ -145,7 +147,7 @@ export class Entry {
 
   private remarkOnVersions(round: Edit & { versions: Versions }): void {
     const { remarks } = this;
-    const { live, liveIn, refused, stopped, list, count } = round.versions;
+    const { live, refused, stopped, list, count } = round.versions;
     if (round.status === 'pending') remarks.push(h('span', null, `Asks for ${count} versions to compare.`));
     if (round.status === 'failed' && refused && live) {
       const line = `Last Word left it in: ${plainBack(refused)}. Put the code back has the agent take it out; Use this one keeps the code as it is now.`;
@@ -156,13 +158,6 @@ export class Entry {
     if (stopped || missing.length) remarks.push(h('span', null, [stopped, ...missing].filter(Boolean).join(' ')));
     const why = tryWhy(round);
     if (why) remarks.push(h('span', { class: 'why' }, why));
-    if (!offered(round).length) return;
-    // The same words whichever is on show: with others, the card would change its size and move while the person flips.
-    const says =
-      live && liveIn && liveIn !== this.editor.tab
-        ? `Version ${live} is in your code now: another tab put it there. Flipping here puts the one you choose in instead.`
-        : 'A version stays in your code when you close this card. Hiding the editor or leaving the page takes it out.';
-    remarks.push(h('span', { class: 'live' }, says));
   }
 
   /** The button that shows how it was, for a change that shows on the page. */

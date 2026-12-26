@@ -50,23 +50,21 @@ export const startsClaudeCode = (agent: HubState['agent']): boolean => !!(agent.
 /** Whether a note has been answered by an agent, so that the person can answer back. */
 export const answered = (edit: Edit): boolean => edit.kind === 'note' && !aboutPage(edit) && (edit.status === 'landed' || edit.status === 'failed');
 
-
-/** How a note's versions stand, for the head of its entry. Null when the note's own state says it. */
+/** How a note's versions stand, for the head of its entry, on one line. Null when the note's own state says it. */
 function versionsLine(edit: Edit): string | null {
   if (!inRound(edit)) return null;
   const { versions } = edit;
+  const { live } = versions;
   const count = offered(edit).length;
-  if (edit.status === 'working' || (edit.status === 'sent' && versions.live)) {
-    if (versions.turn === 'back' || edit.status === 'sent') return 'Putting the code back';
-    if (versions.live) return `Version ${versions.live} is in the code now. Making the others`;
-    return count ? `${count} of ${versions.count} versions to compare. Making the others` : `Making ${versions.count} versions`;
-  }
-  if (edit.status === 'landed') {
-    if (versions.live) return `Version ${versions.live} is in the code now`;
-    return `${count} ${count === 1 ? 'version' : 'versions'} to compare`;
-  }
-  if (edit.status === 'failed' && versions.live) return `Version ${versions.live} is still in the code`;
-  return null;
+  if (edit.status === 'failed') return live ? `Version ${live} is still in the code` : null;
+  if ((edit.status === 'working' && versions.turn === 'back') || (edit.status === 'sent' && live)) return 'Putting the code back';
+  if (edit.status !== 'working' && edit.status !== 'landed') return null;
+  if (live && versions.list[live - 1]?.broken) return `Version ${live} does not run`;
+  const [toCome, again] = edit.status === 'working' ? [versions.count - versions.list.length, versions.again?.length ?? 0] : [0, 0];
+  const more = toCome > 0 ? `. ${toCome} to come` : again ? `. Redoing ${again}` : '';
+  if (live) return more ? `Version ${live} is in the code${more}` : `Version ${live} is in the code now`;
+  if (!count && toCome) return `Making ${versions.count} versions`;
+  return `${count} ${count === 1 ? 'version' : 'versions'} to compare${more}`;
 }
 
 export function statusLine(edit: Edit, state: HubState): string {

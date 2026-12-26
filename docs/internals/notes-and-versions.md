@@ -135,10 +135,12 @@ Vite loads the page again for the change that follows an import it could not fin
 - **Components** (`src/hub/reach.ts`), when the version is said: which components its changes are in, and where else in the code those are used. A use on the way to the element does not count, nor one inside a component that only the element uses, nor one in a test or a story. The code is read without any version.
 - **Style rules** (`src/client/reach.ts`), on the page, for a version that changes a style sheet (`Version.styles`): the rules the page has with the version, held against those it had before. The elements outside the note's that the changed rules apply to are counted, in any state such as `:hover`. A rule for the whole page counts as that. Nothing is said when the page was loaded with the version, until the original has been on show.
 
-The card says it on the line of the version, which keeps its size. Never add a line for it: the card would move while the person flips.
+### What the card says of a version
+
+Under the tabs stand what the agent says of the version, and one fact, the one that matters most (`factOf` in `src/client/versions.ts`): that it does not run, what else it changes, or that it is in the code. Each has up to two lines, and the room for all four is always kept. Never add a line that only some versions have: the card would move while the person flips. A fact that is not known yet is left out, not replaced a moment later.
 
 ### Comparing versions
 
 `Flip` in `src/client/flip.ts` knows which version is on show: the one in the code, or the one asked for while the hub has not answered. The next one is asked for only once the page has the one before (`Code.arrived`), and of the keys pressed meanwhile the last counts. So a page never falls behind the keys, and it ends on the same version as the files and the card. <kbd>O</kbd> held puts the original in the code and the version back at the release.
 
-The card keeps clear of the most room the element has taken so far (`Flip.room`). Where the window has no such room, the card steps back to its tabs while a tab or an arrow key is held (`Peek.hold`).
+The card keeps clear of the most room the element has taken so far (`Flip.room`). Where the window has no such room, the card steps back to its tabs while a tab or an arrow key is held (`Peek.hold`), and otherwise [stays where it lies](editor-ui.md#where-things-stand).

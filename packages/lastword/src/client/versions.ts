@@ -8,11 +8,22 @@ import { reachLine } from './reach.js';
 const making = (edit: Edit): boolean => edit.status === 'working' || edit.status === 'sent';
 
 /**
- * The versions of a note on its card: a tab for the element as it was and for each version, those to come included,
- * and one line on what is on show. It keeps its size whichever that is, so that flipping moves nothing. `elements` is how
- * many others on the page the version on show changes by its styles.
+ * What is on show: the number of its tab, how many other elements on the page it changes by its styles, once that is
+ * known, and whether another browser tab put it in the code.
  */
-export function versionsPart(edit: Edit & { versions: Versions }, on: number, elements: number, actions: TabActions): HTMLElement {
+export interface OnShow {
+  on: number;
+  elements: number | undefined;
+  elsewhere: boolean;
+}
+
+/**
+ * The versions of a note on its card: a tab for the element as it was and for each version, those to come included,
+ * and under them what the agent says of the one on show, and what there is to know about it. It keeps its size
+ * whichever that is, so that flipping moves nothing.
+ */
+export function versionsPart(edit: Edit & { versions: Versions }, shown: OnShow, actions: TabActions): HTMLElement {
+  const { on } = shown;
   const { versions } = edit;
   const ready = offered(edit);
   const tab = (number: number, state: string, busy: boolean): HTMLElement => {
@@ -41,9 +52,26 @@ export function versionsPart(edit: Edit & { versions: Versions }, on: number, el
   }
   if (ready.length) tabs.push(h('span', { class: 'hint' }, h('kbd', null, '← →'), originalKey()));
   const version = ready.includes(on) ? versions.list[on - 1] : undefined;
-  const shown = version && `${version.says}. ${version.broken ? `It does not run: ${version.broken}` : (reachLine(version, elements) ?? 'It is in your code now: use the page.')}`;
-  const line = shown ?? (!ready.length ? 'Each can be looked at as soon as it is made.' : 'As it was before the note. The code is as it was.');
-  return h('div', { class: 'versions' }, h('div', { class: 'tabs' }, ...tabs), h('div', { class: 'says', title: line }, line));
+  const says = version ? `${version.says}.` : ready.length ? 'As it was before the note.' : 'Each can be looked at as soon as it is made.';
+  const fact = version ? factOf(version, versions, shown) : ready.length ? 'Your code is as it was. Showing a version puts it in.' : 'Showing a version puts it in your code.';
+  return h(
+    'div',
+    { class: 'versions' },
+    h('div', { class: 'tabs' }, ...tabs),
+    h('div', { class: 'tells' }, h('div', { class: 'says', title: says }, says), h('div', { class: `fact ${version?.broken ? 'error' : ''}`, title: fact }, fact)),
+  );
+}
+
+/** What there is to know about the version on show: one thing, the one that matters most. */
+function factOf(version: Version, { refused }: Versions, { elements, elsewhere }: OnShow): string {
+  if (version.broken) return `It does not run: ${version.broken}`;
+  const reach = reachLine(version, elements ?? 0);
+  if (reach) return reach;
+  // Nothing yet, rather than a line that another one replaces a moment later.
+  if (elements === undefined) return '';
+  if (elsewhere) return 'Another tab put it in your code. Flipping here changes both.';
+  // One that could not be taken out stays, whatever the person does here: the card says why.
+  return refused ? 'It is in your code now.' : 'It is in your code, and stays when you close this card. Leaving the page takes it out.';
 }
 
 /** What is wrong with a version, for the title of its tab. */

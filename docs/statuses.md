@@ -36,10 +36,11 @@ When a retyped text goes to the agent, its card says why in one line, such as "t
 | It says | It means |
 |---|---|
 | Making 3 versions | The agent is working them out. It changes no file. |
-| 1 of 3 versions to compare. Making the others | The first is there to look at. |
-| Version 1 is in the code now. Making the others | You are looking at it while the others come. |
+| 1 version to compare. 2 to come | The first is there to look at. |
+| Version 1 is in the code. 2 to come | You are looking at it while the others come. |
 | 3 versions to compare | They are ready, and your code is as it was. |
 | Version 2 is in the code now | It is the one your page shows. |
+| Version 2 does not run | It is in your code, and your app does not show it. Flip to another: that takes it out. |
 | Version 2 is still in the code | A file changed since, so Last Word did not take the version out. The card names the file. |
 | Putting the code back | The agent takes that version out, because Last Word was not certain it could. |
 

@@ -6,7 +6,7 @@ import { pause, until } from '../support.js';
 import { viteDemo } from './support/demo.js';
 import { click, clickMarker, holdDown, pinNote, point } from './support/input.js';
 import { apart, cardButton, problemsOf, ui } from './support/ui.js';
-import { askForVersions, inFeatures, tab } from './support/versions.js';
+import { askForVersions, head, inFeatures, tab } from './support/versions.js';
 
 /**
  * Versions of an element, asked for in a note and compared in the code itself: the stand-in for Claude Code says them
@@ -385,6 +385,7 @@ describe('versions of an element, in the code itself', () => {
     await showing(other, 3);
     await showing(page, 3);
     await until(async () => (await tab(page, '3').getAttribute('class')) === 'tab on live', 'the first tab to mark it');
+    assert.equal(await ui(page, '.popover .versions .fact').textContent(), 'Another tab put it in your code. Flipping here changes both.');
 
     // Both gone, nobody is looking: the dev server takes it out.
     await other.close();
@@ -412,6 +413,32 @@ describe('versions of an element, in the code itself', () => {
       assert.deepEqual([one.card.left, one.card.top], [seen[0].card.left, seen[0].card.top], what);
       assert.equal(one.gaveWay, false);
     }
+  });
+
+  test('a card that has to lie on the element stays where it is as the first version comes, and while the person flips', async (page) => {
+    // As narrow as a phone, the section takes the whole window.
+    await page.setViewportSize({ width: 390, height: 844 });
+    plan({ mode: 'apply', versions: VERSIONS, delay: 1800 });
+    await features(page).evaluate((element) => element.scrollIntoView({ block: 'start' }));
+    await askForVersions(demo, page, await inFeatures(page), 'Show the features in another way', 3);
+    await clickMarker(page, features(page), 'A note');
+    await point(ui(page, '.popover .versions'));
+    const seen = [await boxes(page)];
+    assert.equal(await shows(page), 0);
+    assert.ok(!apart(seen[0].card, seen[0].element), 'there is no room beside the element');
+    const settled = async (number) => {
+      await showing(page, number);
+      // Once the page is at rest, which is when a place is decided.
+      await pause(400);
+      seen.push(await boxes(page));
+    };
+    await settled(1);
+    await until(async () => (await note()).status === 'landed', 'the versions to be said', 60_000);
+    for (const [key, to] of [['ArrowRight', 2], ['ArrowRight', 3], ['ArrowLeft', 2], ['ArrowLeft', 1], ['ArrowLeft', 0]]) {
+      await page.keyboard.press(key);
+      await settled(to);
+    }
+    for (const { card } of seen) assert.deepEqual(card, seen[0].card, JSON.stringify(seen.map((one) => one.card)));
   });
 
   test('the card makes way for the page where the window has no room', async (page) => {
@@ -454,11 +481,12 @@ describe('versions of an element, in the code itself', () => {
     let loads = 0;
     page.on('load', () => loads++);
     const marked = async (number) => /\bbroken\b/.test(await tab(page, number).getAttribute('class'));
-    const says = () => ui(page, '.popover .versions .says').textContent();
+    const says = () => ui(page, '.popover .versions .fact').textContent();
     await page.keyboard.press('ArrowRight');
     await until(async () => (await shows(page)) === 'gone', 'the page to break');
     await until(() => marked(1), 'the one that throws to be marked');
-    assert.equal(await says(), 'Throws as it draws. It does not run: version one throws');
+    assert.equal(await says(), 'It does not run: version one throws');
+    assert.match(await head(page), /· Version 1 does not run$/);
     // The card is the editor's own, outside the app: the keys still flip. The app is drawn anew, and the card moves over to it.
     await page.keyboard.press('ArrowLeft');
     await showing(page, 0);
@@ -469,7 +497,7 @@ describe('versions of an element, in the code itself', () => {
     await until(async () => (await note()).versions.live === 1, 'the one that throws to be in again');
     await page.keyboard.press('ArrowRight');
     await until(() => marked(2), 'the one that does not compile to be marked');
-    assert.match(await says(), /^Needs a file that is not there\. It does not run: Failed to resolve import "\.\/components\/Missing"/);
+    assert.match(await says(), /^It does not run: Failed to resolve import "\.\/components\/Missing"/);
     await page.keyboard.press('ArrowRight');
     await showing(page, 1);
     assert.equal((await note()).versions.live, 3);
@@ -495,14 +523,14 @@ describe('versions of an element, in the code itself', () => {
       { says: 'Another accent', changes: [{ file: styles, from: '--accent: #2f5bea;', to: '--accent: #0a7d5a;' }] },
     ];
     await compare(page, { versions: further });
-    const says = (line) => until(async () => (await ui(page, '.popover .versions .says').textContent()) === line, `the card to say: ${line}`);
+    const says = (line) => until(async () => (await ui(page, '.popover .versions .fact').textContent()) === line, `the card to say: ${line}`);
     await page.keyboard.press('ArrowRight');
-    await says('Round buttons. It also changes Button in 5 other places.');
+    await says('It also changes Button in 5 other places.');
     const others = await page.locator('h2').evaluateAll((all) => all.filter((one) => !one.closest('.features')).length);
     await page.keyboard.press('ArrowRight');
-    await says(`Larger headings. It also changes ${others} other elements on this page.`);
+    await says(`It also changes ${others} other elements on this page.`);
     await page.keyboard.press('ArrowRight');
-    await says('Another accent. It also changes the whole page.');
+    await says('It also changes the whole page.');
     // The first page to show the versions has them all, and one that stays with the element says nothing of others.
     await demo.discardEdits();
     await page.keyboard.press('Escape');
@@ -511,7 +539,7 @@ describe('versions of an element, in the code itself', () => {
     await page.keyboard.press('ArrowRight');
     await showing(page, 2);
     await pause(400);
-    await says('Cards that lift under the mouse. It is in your code now: use the page.');
+    await says('It is in your code, and stays when you close this card. Leaving the page takes it out.');
   });
 
   // The last test here: Vite watches nothing, so it never hears that the file saved in this one was put back afterwards.

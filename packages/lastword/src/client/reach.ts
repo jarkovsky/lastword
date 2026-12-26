@@ -34,13 +34,14 @@ export class StyleReach {
     this.original = { rules: rulesNow(), written };
   }
 
-  /** How many elements besides a note's own the version on show changes by its styles, as far as is known. */
-  of(edit: Edit, number: number): number {
+  /** How many elements besides a note's own the version on show changes by its styles, as far as can be told. Undefined until the page has drawn it. */
+  of(edit: Edit, number: number): number | undefined {
     if (!inRound(edit) || !edit.versions.list[number - 1]?.styles) return 0;
     const key = `${edit.id} ${number} ${edit.versions.list[number - 1].says}`;
     const { flip, session } = this.editor;
     const known = this.known.get(key);
-    if (known !== undefined || !this.original || edit.versions.live !== number || !flip.drawn(edit)) return known ?? 0;
+    if (known !== undefined || !this.original) return known ?? 0;
+    if (edit.versions.live !== number || !flip.drawn(edit)) return undefined;
     const block = session.finder.blockOf(edit);
     if (!block) return 0;
     const count = outside(block, changed(this.original.rules, rulesNow()));
