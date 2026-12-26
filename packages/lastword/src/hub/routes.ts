@@ -63,9 +63,8 @@ export function routesOf(parts: Parts, runner: Runner | null, options: HubOption
 
   return {
     'GET /health': { open: anyone, answer: () => ({ name: 'lastword', id: projectId(root) }) },
-    'GET /client/*': { open: anyone, answer: ({ response, url }) => held(scripts.find(response, url.pathname)) },
-    'GET /build/:build/client/*': { open: anyone, answer: ({ response, params: [build, name] }) => held(scripts.serve(response, build, 'client', name)) },
-    'GET /build/:build/shared/*': { open: anyone, answer: ({ response, params: [build, name] }) => held(scripts.serve(response, build, 'shared', name)) },
+    'GET /client/start.js': { open: anyone, answer: ({ response }) => held(scripts.start(response)) },
+    'GET /build/:build/*': { open: anyone, answer: ({ response, params: [build, name] }) => held(scripts.serve(response, build, name)) },
     'GET /watch/:key': {
       open: anyone,
       answer: ({ request, response, params }) => {

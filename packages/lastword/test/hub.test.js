@@ -119,12 +119,12 @@ test('nobody else on the machine can read the folder that holds the token', asyn
 });
 
 test('the scripts are served at addresses that name their build', async () => {
-  const found = await fetch(`${base}/client/start.js`, { redirect: 'manual' });
-  assert.equal(found.status, 302);
-  assert.equal(found.headers.get('cache-control'), 'no-store');
-  const address = found.headers.get('location');
-  assert.match(address, /^\/build\/\w+\/client\/start\.js$/);
-
+  const start = async () => {
+    const response = await fetch(`${base}/client/start.js`);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return /'(\/build\/\w+\/client\/start\.js)'/.exec(await response.text())[1];
+  };
+  const address = await start();
   const response = await fetch(base + address);
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type'), /javascript/);
@@ -139,14 +139,12 @@ test('the scripts are served at addresses that name their build', async () => {
   const script = fileURLToPath(new URL('../dist/client/start.js', import.meta.url));
   const { atime, mtime } = statSync(script);
   utimesSync(script, atime, mtime);
-  assert.notEqual((await fetch(`${base}/client/start.js`, { redirect: 'manual' })).headers.get('location'), address);
+  assert.notEqual(await start(), address);
 
-  // Nothing outside the editor's own folder can be read through it.
-  assert.notEqual(await raw('/client/../hub/main.js'), 200);
-  assert.notEqual(await raw('/client/..%2fhub/main.js'), 200);
-  assert.notEqual(await raw('/client/%2e%2e/hub/main.js'), 200);
-  assert.notEqual(await raw('/build/0/client/..%2fhub/main.js'), 200);
-  assert.notEqual(await raw('/build/0/shared/%2e%2e/hub/main.js'), 200);
+  // Nothing but the page's own scripts can be read through it.
+  for (const path of ['hub/main.js', 'client/../hub/main.js', 'client/..%2fhub/main.js', 'shared/%2e%2e/hub/main.js', 'client/start.d.ts']) {
+    assert.notEqual(await raw(`/build/0/${path}`), 200, path);
+  }
 });
 
 test('an edit goes from the page to the agent and is confirmed in source', async () => {

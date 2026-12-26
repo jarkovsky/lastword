@@ -23,11 +23,13 @@ Tests: "the stream opens with a ticket that serves once, never with the token" a
 
 ## Let a browser keep the editor's scripts
 
-The scripts of the page are served at an address that names their build, `/build/<build>/client/…`, and a browser may keep them for good (`src/hub/scripts.ts`). A page asks for `/client/start.js` each time it loads. That answer is never kept, and sends it on to the build that is on disk now. So a page loaded again fetches next to nothing, and never runs an older build.
+The scripts of the page are served at an address that names their build, `/build/<build>/client/…`, and a browser may keep them for good (`src/hub/scripts.ts`). A page asks for `/client/start.js` each time it loads. That answer is never kept. It is a few lines the hub writes, which bring in the scripts of the build that is on disk now. So a page loaded again fetches next to nothing, and never runs an older build.
+
+Those lines name every script the page is about to need, so that the browser fetches them all at once. Left to itself it hears of a script only when the one that imports it has come, and a page with the editor open waited for four rounds of that. The hub works out the names from the `import` lines, so there is no list to keep up to date.
 
 A page that stays open keeps the scripts it has. What it still asks for of an older build is answered from the one on disk, and not to be kept.
 
-Tests: "the scripts are served at addresses that name their build" and "a page loaded again asks for one script only".
+Tests: "the scripts are served at addresses that name their build", "a page loaded again asks for one script only" and "an editor that was left open has all its scripts asked for before the first has come".
 
 ## Hand over what a person typed as data
 
