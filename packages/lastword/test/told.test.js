@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { Changes } from '../dist/follow.js';
+import { DevServers } from '../dist/hub/devservers.js';
+import { findHub } from '../dist/hub/ensure.js';
+import { demoCopy, folder, pause, stampOf, talkTo, until, writeFiles } from './support.js';
+
+test('each write has a number, and a dev server that was away hears what it missed', () => {
+  const servers = new DevServers();
+  assert.equal(servers.wrote([{ file: 'a.tsx' }]), 1);
+  assert.equal(servers.wrote([]), 1);
+  const heard = [];
+  const stop = servers.listen((event) => heard.push(event), 'vite', servers.run, 0);
+  assert.deepEqual(heard, [{ number: 1, files: [{ file: 'a.tsx' }] }]);
+  assert.equal(servers.wrote([{ file: 'b.css', event: 'add' }]), 2);
+  assert.equal(heard.length, 2);
+  assert.deepEqual({ ...servers.state(), run: '', takenAt: 0 }, { run: '', written: 2, taken: 0, takenAt: 0, by: 'vite' });
+  servers.took(2, 5);
+  servers.took(1, 9);
+  servers.took(7, 9);
+  assert.deepEqual([servers.state().taken, servers.state().takenAt], [2, 5]);
+  // Told once more, as one write, for a page that did not get them.
+  assert.equal(servers.again(0), 3);
+  assert.deepEqual(heard[2], { number: 3, files: [{ file: 'a.tsx' }, { file: 'b.css', event: 'add' }], again: true });
+  stop();
+  assert.equal(servers.state().by, undefined);
+  // One that heard of another hub's writes missed none of this one's that matter: it reads the files anyway.
+  const late = [];
+  servers.listen((event) => late.push(event), 'vite', 'another', 1);
+  assert.deepEqual(late, []);
+});
+
+test('a write that the hub and the watcher both tell of is handed on once, whichever comes first', () => {
+  const root = folder('changes');
+  writeFiles(root, { 'a.css': 'one', 'b.css': 'one' });
+  const pathOf = (file) => join(root, file);
+  const changes = new Changes();
+  const tell = (number, file, more = {}) => changes.expect({ number, files: [{ file }], ...more }, pathOf);
+
+  // The hub first, then the watcher.
+  assert.deepEqual(tell(1, 'a.css'), [{ path: pathOf('a.css'), event: 'change' }]);
+  assert.deepEqual(changes.pass(pathOf('a.css')), { on: true, told: 1, taken: 1 });
+  assert.deepEqual(changes.pass(pathOf('a.css')), { on: false, taken: 1 });
+  // The watcher first, then the hub.
+  writeFiles(root, { 'a.css': 'two' });
+  assert.equal(changes.pass(pathOf('a.css')).on, true);
+  tell(2, 'a.css');
+  assert.deepEqual(changes.pass(pathOf('a.css')), { on: false, told: 2, taken: 2 });
+  // Something else in the file is always handed on.
+  writeFiles(root, { 'a.css': 'three' });
+  assert.equal(changes.pass(pathOf('a.css')).on, true);
+  // Without the hub, Vite does what it does: a file saved twice with the same in it is handed on twice.
+  assert.equal(changes.pass(pathOf('b.css')).on, true);
+  assert.equal(changes.pass(pathOf('b.css')).on, true);
+  // Told once more for a page that missed it: handed on, though nothing is new.
+  tell(3, 'a.css', { again: true });
+  assert.deepEqual(changes.pass(pathOf('a.css')), { on: true, told: 3, taken: 3 });
+  // Two writes of one file before the first came by: one change carries both.
+  tell(4, 'a.css');
+  tell(5, 'a.css');
+  assert.equal(changes.taken(), 3);
+  assert.deepEqual(changes.pass(pathOf('a.css')), { on: false, told: 5, taken: 5 });
+  // A write of two files is taken when both came by.
+  changes.expect({ number: 6, files: [{ file: 'a.css' }, { file: 'b.css' }] }, pathOf);
+  assert.equal(changes.pass(pathOf('a.css')).taken, 5);
+  assert.equal(changes.waits(6), true);
+  assert.equal(changes.pass(pathOf('b.css')).taken, 6);
+});
+
+const closing = [];
+after(async () => {
+  for (const close of closing) await close().catch(() => undefined);
+});
+
+/** The Vite demo's dev server on a copy, with its watcher as `watch` says, and what it sent its pages. */
+async function vite(watch) {
+  const root = demoCopy('vite-demo');
+  const cwd = process.cwd();
+  process.chdir(root);
+  const { resolve } = createRequire(join(root, 'package.json'));
+  const { createServer } = await import(pathToFileURL(resolve('vite')).href);
+  Object.assign(process.env, { LASTWORD_AGENT: 'off' });
+  const server = await createServer({ root, logLevel: 'silent', server: { port: 0, watch } });
+  await server.listen();
+  process.chdir(cwd);
+  const hub = await until(() => findHub(root), 'the hub');
+  closing.push(async () => {
+    await server.close();
+    process.kill(hub.pid);
+  });
+  const sent = [];
+  const { hot } = server.environments.client;
+  const send = hot.send.bind(hot);
+  hot.send = (...args) => {
+    sent.push(typeof args[0] === 'string' ? { type: 'custom', event: args[0], data: args[1] } : args[0]);
+    return send(...args);
+  };
+  const url = server.resolvedUrls.local[0];
+  const get = async (path) => (await fetch(url + path)).text();
+  const call = talkTo(hub);
+  await until(async () => (await call('GET', '/api/state')).code.by === 'vite', 'Vite to listen to the hub');
+  return { root, sent, get, call, updates: () => sent.filter((one) => one.type === 'update') };
+}
+
+const heading = (root, after) => ({
+  id: `t${Date.now()}`,
+  kind: 'text',
+  page: '/',
+  target: { callers: [], tag: 'h1', parent: stampOf(readFileSync(join(root, 'src/App.tsx'), 'utf8'), 'src/App.tsx', '<h1') },
+  before: 'Unlock the power of seamless invoicing',
+  after,
+  reach: 0,
+  status: 'pending',
+  createdAt: 0,
+  updatedAt: 0,
+});
+
+test('Vite is told of a text the hub writes while its watcher is off, and the page is told which write its update is', async () => {
+  const { root, sent, get, call, updates } = await vite(null);
+  assert.match(await get(''), /window\.__lastWordCode=\{"run":"","has":0\}.*@lastword\/bridge\.js/s);
+  assert.match(await get('@lastword/bridge.js'), /createHotContext/);
+  await get('src/main.tsx');
+  assert.match(await get('src/App.tsx'), /Unlock the power/);
+
+  // A file written behind Vite's back stays as it was for every page: this is what the hub's word is for.
+  const css = join(root, 'src/styles.css');
+  await get('src/styles.css');
+  writeFileSync(css, readFileSync(css, 'utf8').replace('max-width: 960px', 'max-width: 777px'));
+  await pause(400);
+  assert.doesNotMatch(await get('src/styles.css'), /777px/);
+  assert.equal(sent.length, 0);
+
+  const edit = heading(root, 'Invoices that send themselves');
+  await call('POST', '/api/edits', edit);
+  const began = performance.now();
+  await call('POST', '/api/send', { ids: [edit.id] });
+  await until(() => updates().length, 'the update');
+  const took = performance.now() - began;
+  assert.match(readFileSync(join(root, 'src/App.tsx'), 'utf8'), /Invoices that send themselves/);
+  assert.match(await get('src/App.tsx'), /Invoices that send themselves/);
+  const state = await until(async () => {
+    const now = await call('GET', '/api/state');
+    return now.code.taken === 1 && now;
+  }, 'the hub to hear that Vite took it');
+  assert.equal(state.code.written, 1);
+  assert.equal(state.edits[0].code, 1);
+  // The page hears the number first, then gets the update of that moment.
+  const told = sent.find((one) => one.event === 'lastword:told');
+  assert.deepEqual({ ...told.data, run: '' }, { run: '', number: 1, timestamp: updates()[0].updates[0].timestamp, none: false });
+  assert.ok(sent.indexOf(told) < sent.indexOf(updates()[0]));
+  assert.equal(updates().length, 1);
+  // A page loaded from now on is told that it has the write.
+  assert.match(await get(''), /"has":1\}/);
+  assert.ok(took < 1500, `the update came ${Math.round(took)} ms after the edit was sent`);
+
+  // Told once more, for a page that missed it: Vite sends the update again.
+  assert.deepEqual(await call('POST', '/api/again', { since: 0 }), { number: 2 });
+  await until(() => updates().length === 2, 'the update, again');
+});
+
+test('with a watcher that works, the page still gets one update for a write', async () => {
+  const { root, get, call, updates } = await vite({ usePolling: true, interval: 50 });
+  await get('');
+  await get('src/main.tsx');
+  await get('src/App.tsx');
+  const edit = heading(root, 'Paid on time, every time');
+  await call('POST', '/api/edits', edit);
+  await call('POST', '/api/send', { ids: [edit.id] });
+  await until(() => updates().length, 'the update');
+  // Long enough for the watcher to have seen the same write.
+  await pause(600);
+  assert.equal(updates().length, 1);
+  assert.match(await get('src/App.tsx'), /Paid on time/);
+  // A change the person makes themselves comes through the watcher, as ever.
+  const file = join(root, 'src/App.tsx');
+  writeFileSync(file, readFileSync(file, 'utf8').replace('Paid on time, every time', 'Typed by hand'));
+  await until(() => updates().length === 2, 'the update for a file the person saved');
+  assert.match(await get('src/App.tsx'), /Typed by hand/);
+});

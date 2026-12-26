@@ -1,16 +1,24 @@
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { watcherDelay } from './follow.js';
 import { type HubChoices, ensureHub } from './hub/ensure.js';
 import { packageVersion } from './version.js';
+import { toldPlugin } from './webpack.js';
 
 /** The parts of a Next.js config this wrapper reads or writes. */
 interface LooseConfig {
   turbopack?: { rules?: Record<string, unknown> };
   webpack?: (config: WebpackConfig, options: unknown) => WebpackConfig;
+  watchOptions?: { pollIntervalMs?: number };
 }
 
 interface WebpackConfig {
   module: { rules: unknown[] };
+  plugins?: unknown[];
 }
+
+/** How often Turbopack looks at the files itself, on a computer whose system does not tell of a written file in time. */
+const POLL_MS = 300;
 
 /** Next.js's own types are not imported, so that every version of them fits. */
 type Context = any;
@@ -50,6 +58,7 @@ export function withLastWord<Config extends object = Record<string, unknown>>(
 
     const wrapped: LooseConfig = {
       ...loose,
+      ...(await pollingFor(root, loose)),
       turbopack: { ...loose.turbopack, rules: withRule(rule, loose.turbopack?.rules) },
       webpack(webpackConfig, webpackOptions) {
         webpackConfig.module.rules.unshift({
@@ -58,11 +67,34 @@ export function withLastWord<Config extends object = Record<string, unknown>>(
           enforce: 'pre',
           use: [loader],
         });
+        (webpackConfig.plugins ??= []).push(toldPlugin(root));
         return userWebpack ? userWebpack(webpackConfig, webpackOptions) : webpackConfig;
       },
     };
     return wrapped as Config;
   };
+}
+
+/**
+ * Webpack is told of each write by the hub. Turbopack takes no word of a change: it has its own watcher, which waits
+ * for the system, or looks at the files every so often. So when the system does not tell of a written file in time,
+ * Turbopack is set to look by itself, unless the app's config says how it watches.
+ */
+async function pollingFor(root: string, config: LooseConfig): Promise<LooseConfig> {
+  const choice = process.env.LASTWORD_POLL;
+  if (!process.env.TURBOPACK || config.watchOptions?.pollIntervalMs !== undefined || /^(off|false|0|no)$/i.test(choice ?? '')) return {};
+  const asked = Number(choice);
+  if (!(asked > 0)) {
+    // Only macOS is known to tell late.
+    if (process.platform !== 'darwin') return {};
+    const delay = await watcherDelay(join(root, '.lastword'));
+    if (delay !== null) return {};
+    console.warn(
+      `Last Word: this computer does not tell of a saved file in time, so Turbopack would show a change late or never. It now looks at the files every ${POLL_MS} ms, which costs some processor time. ` +
+        'Set watchOptions.pollIntervalMs in the Next.js config, or LASTWORD_POLL=off, to choose yourself. `next dev --webpack` needs neither.',
+    );
+  }
+  return { watchOptions: { ...config.watchOptions, pollIntervalMs: asked > 0 ? asked : POLL_MS } };
 }
 
 /**

@@ -1,5 +1,6 @@
 import { type Edit, type HubState, PAGE_TAG } from '../shared/protocol.js';
 import type { HubClient } from './api.js';
+import { Code } from './code.js';
 import { normalize } from './dom.js';
 import { Edits, answer } from './edits.js';
 import { Finder, NOTE_WORDS } from './finder.js';
@@ -46,6 +47,7 @@ export class Session {
   readonly mirrors = new Mirrors(this);
   readonly typing = new Typing(this);
   readonly looks = new Looks(this);
+  readonly code = new Code(this);
   readonly proof = new Proof(this);
   private readonly shots = new Shots(this);
   private timer = 0;
@@ -74,6 +76,7 @@ export class Session {
   receive(state: HubState): void {
     // A hub that is back may have the pictures it could not give while it was away.
     if (!this.edits.online) this.looks.askAgain();
+    this.code.receive(state.code);
     this.edits.receive(state);
     this.refresh();
   }

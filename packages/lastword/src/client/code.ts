@@ -1,0 +1,127 @@
+import { CODE_EVENT, type CodeState, type PageCode } from '../shared/protocol.js';
+import type { Session } from './session.js';
+import { thisTab } from './storage.js';
+
+declare global {
+  interface Window {
+    __lastWordCode?: PageCode;
+  }
+}
+
+/** How long a framework is given to draw the code a page has just taken. */
+const DRAWN_MS = 150;
+/** How long a page is given to take a write its dev server took, before the dev server is asked to send it once more. */
+const AGAIN_MS = 600;
+/** How long after that until the page is loaded again. */
+const RELOAD_MS = 1500;
+/** How long until a page that could not be loaded again, since the person was writing something, tries once more. */
+const RELOAD_AGAIN_MS = 1000;
+/** How long a dev server is given to take a write. After that nothing is known of the write, as without a dev server that listens. */
+const TAKEN_MS = 4000;
+
+/**
+ * What this page has of the code that the hub knows was written. The hub numbers its writes and tells the dev server
+ * of each. The dev server says when it took one, and tells the page which write an update is. So the page knows that
+ * it runs the code of a write, and nothing has to be waited out.
+ */
+export class Code {
+  private state: CodeState | undefined;
+  /** When, at the latest, the dev server took the last write it took, on the page's clock. Before 0, the page was loaded after it. */
+  private takenAt = Infinity;
+  /** When the page was first seen to have each write, and when each was first waited for. */
+  private readonly since = new Map<number, number>();
+  private readonly wanted = new Map<number, number>();
+  /** The writes that were asked for once more. */
+  private readonly asked = new Set<number>();
+
+  constructor(private readonly session: Session) {
+    window.addEventListener(CODE_EVENT, () => session.later(0));
+  }
+
+  receive(state: CodeState | undefined): void {
+    const before = this.state;
+    this.state = state;
+    if (!state) return;
+    if (before?.run !== state.run) for (const kept of [this.since, this.wanted, this.asked]) kept.clear();
+    // The hub's clock may not be the page's: it says how long ago, which is at least how long ago it is here.
+    const at = performance.now() - state.ago;
+    this.takenAt = before?.run === state.run && before.taken === state.taken ? Math.min(this.takenAt, at) : at;
+  }
+
+  /** Whether a dev server hears of each write and this page of each update: then what the page has is known, not guessed. */
+  get told(): boolean {
+    return !!this.state?.by && !!window.__lastWordCode;
+  }
+
+  /** The code does not compile now, so the page runs what it had: what the dev server said of it. */
+  get broken(): string | undefined {
+    return window.__lastWordCode?.broken;
+  }
+
+  /** Whether the page has write `number`: nothing it runs is older. */
+  has(number: number | undefined): boolean {
+    const { state } = this;
+    if (!state || !number || number > state.written) return false;
+    const page = window.__lastWordCode;
+    const loadedAfter = state.taken >= number && this.takenAt < 0;
+    if (!loadedAfter && !(page && page.run === state.run && page.has >= number)) return false;
+    if (!this.since.has(number)) this.since.set(number, loadedAfter ? 0 : performance.now());
+    return true;
+  }
+
+  /** Whether what the page shows is what write `number` made: the page has it, and the framework had the time to draw it. */
+  shows(number: number | undefined): boolean {
+    if (!this.has(number) || this.broken) return false;
+    const left = DRAWN_MS - (performance.now() - this.since.get(number!)!);
+    if (left > 0) this.session.later(left);
+    return left <= 0;
+  }
+
+  /**
+   * Something waits for the page to take write `number`. A page that did not take it is brought up to date by itself:
+   * the write is told once more, and then the page is loaded again, when nothing the person has begun would be lost.
+   * False when nothing is known of the write here: then only looking at the page, and time, can tell.
+   */
+  bring(number: number | undefined): boolean {
+    const { state, session } = this;
+    if (!this.told || !state || !number || number > state.written) return false;
+    if (this.has(number) || this.broken) return true;
+    const now = performance.now();
+    if (state.taken < number) {
+      // The dev server will say so, in a moment.
+      if (!this.wanted.has(number)) this.wanted.set(number, now);
+      const left = TAKEN_MS - (now - this.wanted.get(number)!);
+      if (left > 0) session.later(left);
+      return left > 0;
+    }
+    const waited = now - this.takenAt;
+    if (!this.asked.has(number)) {
+      if (waited < AGAIN_MS) session.later(AGAIN_MS - waited);
+      else {
+        this.asked.add(number);
+        void session.api.again(window.__lastWordCode!.has).catch(() => undefined);
+        session.later(RELOAD_MS);
+      }
+      return true;
+    }
+    if (waited < RELOAD_MS) {
+      session.later(RELOAD_MS - waited);
+      return true;
+    }
+    return this.reload(number);
+  }
+
+  /** Loads the page again for a write it did not take, once. */
+  private reload(number: number): boolean {
+    const mark = `${this.state!.run}:${number}`;
+    // It was loaded again for this write, and still has it not: no third way is known.
+    if (thisTab.recall('reloaded-code') === mark) return false;
+    if (!this.session.hooks.mayReload()) {
+      this.session.later(RELOAD_AGAIN_MS);
+      return true;
+    }
+    if (!thisTab.remember('reloaded-code', mark)) return false;
+    location.reload();
+    return true;
+  }
+}

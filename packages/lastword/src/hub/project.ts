@@ -1,6 +1,7 @@
 import { ProjectIndex } from '../core/project.js';
 import type { HubState } from '../shared/protocol.js';
 import { Agents } from './agents.js';
+import { DevServers } from './devservers.js';
 import { Edits } from './edits.js';
 import { Ledger } from './ledger.js';
 import { Notes } from './notes.js';
@@ -17,14 +18,18 @@ export function openProject(root: string, direct: boolean) {
   const agents = new Agents();
   const index = new ProjectIndex(root);
   const edits = new Edits(root);
-  const ledger = new Ledger(edits, index, direct);
-  const texts = new Texts(edits, index, ledger);
+  const devServers = new DevServers();
+  // The writes are counted from 1 by each hub: a number kept from the one before would name another write.
+  for (const edit of edits.all()) delete edit.code;
+  const ledger = new Ledger(edits, index, direct, devServers);
+  const texts = new Texts(edits, index, ledger, devServers);
   const notes = new Notes(edits, ledger);
   const trial = new Trial(edits, ledger);
   const rounds = new Rounds(edits, ledger, notes, trial);
   const work = new Work(edits, index, ledger, texts, notes, rounds);
 
   agents.on('change', () => edits.emit('change'));
+  devServers.on('change', () => edits.emit('change'));
   agents.on('leave', (agent) => work.giveBack(agent));
 
   const state = (): HubState => ({
@@ -32,7 +37,8 @@ export function openProject(root: string, direct: boolean) {
     variations: [...edits.variations.values()],
     agent: agents.presence(),
     writes: direct,
+    code: devServers.state(),
     activity: edits.activity,
   });
-  return { root, agents, index, edits, ledger, texts, notes, trial, rounds, work, state };
+  return { root, agents, index, edits, devServers, ledger, texts, notes, trial, rounds, work, state };
 }

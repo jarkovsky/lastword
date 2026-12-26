@@ -35,6 +35,11 @@ export class HubClient {
     return (await this.call<{ items: Resolution[] }>('POST', '/api/resolve', { items })).items;
   }
 
+  /** Has the dev server told once more of every write after `since`, for a page that did not get them. */
+  again(since: number): Promise<unknown> {
+    return this.call('POST', '/api/again', { since });
+  }
+
   saveEdit(edit: Edit): Promise<Edit> {
     return this.call('POST', '/api/edits', edit);
   }

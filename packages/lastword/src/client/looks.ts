@@ -135,8 +135,12 @@ export class Looks {
     if (!pictured) return null;
     const { like, moved, wait } = this.compare(edit, pictured);
     const age = Date.now() - edit.updatedAt;
-    // Code that was just put back is given the same time to show as code that was just changed.
-    const settling = age < GRACE_MS && (like || edit.undo);
+    const { code } = this.session;
+    // A page that is known to run the code of the note shows what that code gives. One that is known not to is waited for.
+    const known = code.shows(edit.code);
+    const coming = !known && code.bring(edit.code);
+    // Without that, code that was just changed, or just put back, is given a time to show.
+    const settling = !known && (coming || age < GRACE_MS) && (like || !!edit.undo);
     if (like || age < GRACE_MS * 2) this.session.later(wait);
     return { ...pictured, state: settling ? 'settling' : !like ? 'changed' : moved ? 'moved' : 'same' };
   }

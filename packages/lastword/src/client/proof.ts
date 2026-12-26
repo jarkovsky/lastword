@@ -122,6 +122,11 @@ export class Proof {
   private overdue(edit: Edit): boolean {
     // Known to be on the server, it waits for the page to be loaded again.
     if (!unproven(edit) || this.behind.has(edit.id)) return false;
+    const { code } = this.session;
+    // The page is known to run the code of the edit: what it shows is what that code gives, and no time has to pass.
+    if (code.shows(edit.code)) return true;
+    // It is known not to, yet: it is brought up to date, and nothing is said of the edit before.
+    if (code.bring(edit.code)) return false;
     const waited = Date.now() - (this.since.get(edit.id) ?? Date.now());
     if (waited < FETCH_AFTER_MS) {
       this.session.later(FETCH_AFTER_MS - waited);

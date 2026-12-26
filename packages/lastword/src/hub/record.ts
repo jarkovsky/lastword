@@ -27,6 +27,8 @@ export interface Call {
   input: Record<string, unknown>;
   /** True when the tool said it was done, false when it failed, left out when the run ended before it said. */
   done?: boolean;
+  /** The call made a file that was not there. */
+  made?: boolean;
 }
 
 /** How many files one run may change and still be kept. */

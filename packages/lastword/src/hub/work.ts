@@ -287,6 +287,14 @@ export class Work {
     return [...this.taken].filter(([, holder]) => holder === agent).map(([id]) => id);
   }
 
+  /** An agent wrote into the code while it had these edits. `number` is that of the write: which of them it was for is not known. */
+  wrote(agent: string, number: number): void {
+    for (const id of this.heldBy(agent)) {
+      const edit = this.edits.get(id);
+      if (edit) edit.code = number;
+    }
+  }
+
   /** Looks in the code for the texts an agent has in hand, while it is still at work. */
   confirm(agent: string): void {
     const texts = this.heldBy(agent).map((id) => this.edits.get(id)).filter((edit) => edit?.kind === 'text' && edit.status === 'working') as Edit[];
