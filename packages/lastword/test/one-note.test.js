@@ -244,6 +244,71 @@ describe('one note at a time', () => {
     assert.deepEqual([app(), css()], only(['Warmer lead']));
   });
 
+  /** Two versions of the footer, which no other note touches. The second fits only once it is said again. */
+  const FOOTERS = [
+    { says: 'Tall', changes: [inCss('footer { margin: 0; }', 'footer { margin: 9px; }'), inApp('<footer>', '<footer className="tall">')] },
+    { says: 'Small', changes: [inApp('<footer>The end</footer>', '<footer><small>The end</small></footer>')] },
+  ];
+  const asked = { versions: [FOOTERS[0], { says: 'Small', changes: [inApp('<footer>Fin</footer>', '')] }], again: [FOOTERS[1]] };
+  const showing = (version) => call('POST', '/api/versions/show', { id: 'v', version });
+  /** Which note each change in a file's history was made for. */
+  const kept = () => readdirSync(join(root, '.lastword/files')).map((name) => JSON.parse(read(join('.lastword/files', name)))).flatMap(({ file, steps }) => steps.map((step) => `${step.note} ${file}`)).sort();
+
+  test('notes sent with one that asks for versions wait while a version is in the code, and come in turn once it is used', async () => {
+    const from = runs().length;
+    plan({ mode: 'apply', notes: { ...CHANGES, 'Try something': { ...asked, delay: 250 } } });
+    await call('POST', '/api/edits', note('v', 'Try something', { versions: { count: 2 } }));
+    for (const [id, words] of [['a', 'Larger title'], ['b', 'Warmer lead']]) await call('POST', '/api/edits', note(id, words));
+    await call('POST', '/api/send', { ids: ['v', 'a', 'b'] });
+    await until(async () => (await editOf('v')).versions.list.length, 'the first version to be said');
+    assert.equal((await showing(1)).versions.live, 1);
+    await until(async () => (await editOf('v')).status === 'landed', 'the versions to be done');
+    await showing(2);
+    await pause(700);
+    // The version that did not fit was asked for in the same turn, and neither of the others has begun.
+    assert.deepEqual(runs().slice(from).map((run) => workOf(run).edits[0].id), ['v', 'v']);
+    assert.deepEqual([(await editOf('a')).status, (await editOf('b')).status], ['sent', 'sent']);
+    assert.deepEqual([app(), css()], [with_(APP, ...FOOTERS[1].changes), CSS]);
+
+    await call('POST', '/api/versions/use', { id: 'v', version: 2 });
+    await allDone(['a', 'b']);
+    assert.deepEqual(runs().slice(from).map((run) => workOf(run).edits[0].id), ['v', 'v', 'a', 'b']);
+    const [withBoth, styles] = only(['Larger title', 'Warmer lead']);
+    assert.deepEqual([app(), css()], [with_(withBoth, ...FOOTERS[1].changes), styles]);
+    // The version is one of three changes now, and goes like the others.
+    for (const id of ['v', 'b', 'a']) {
+      assert.equal((await reject(id)).direct, true, id);
+      if (id === 'v') assert.deepEqual([app(), css()], [withBoth, styles]);
+    }
+    assert.deepEqual([app(), css()], [APP, CSS]);
+    assert.equal(runs().length, from + 4);
+  });
+
+  test('a version that is looked at between two runs is taken for nobody\'s change', async () => {
+    plan({ mode: 'apply', notes: { ...CHANGES, 'Try something': asked } });
+    await call('POST', '/api/edits', note('v', 'Try something', { versions: { count: 2 } }));
+    await call('POST', '/api/send', { ids: ['v'] });
+    await settled('v');
+    for (const [id, words] of [['a', 'Larger title'], ['b', 'Warmer lead'], ['c', 'Cards side by side']]) {
+      await showing(1);
+      await call('POST', '/api/edits', note(id, words));
+      await call('POST', '/api/send', { ids: [id] });
+      assert.equal((await editOf(id)).status, 'sent');
+      await showing(0);
+      await settled(id);
+    }
+    assert.deepEqual(kept(), ['a src/App.tsx', 'a src/styles.css', 'b src/App.tsx', 'b src/styles.css', 'c src/App.tsx', 'c src/styles.css']);
+    const from = runs().length;
+    await showing(1);
+    assert.equal((await reject('b')).direct, true);
+    assert.equal((await editOf('v')).versions.live, 1);
+    const left = only(['Larger title', 'Cards side by side']);
+    assert.deepEqual([app(), css()], left.map((text, index) => with_(text, FOOTERS[0].changes[1 - index])));
+    await showing(0);
+    assert.deepEqual([app(), css()], left);
+    assert.deepEqual([kept(), runs().length], [['a src/App.tsx', 'a src/styles.css', 'c src/App.tsx', 'c src/styles.css'], from]);
+  });
+
   test('a hub that is killed in the middle of the second does not do the first again', async () => {
     await sent(WORDS, { notes: { ...CHANGES, 'Warmer lead': { ...CHANGES['Warmer lead'], hangAfter: true } } });
     await until(() => app().includes('lead warm') && css().includes('brown'), 'the second to change the code');

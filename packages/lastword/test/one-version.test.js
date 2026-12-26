@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { describeEdit } from '../dist/agent/describe.js';
@@ -376,6 +376,166 @@ test('a text typed under a version is written into the code without it, and the 
   assert.equal(it.hub.work.waiting().edits, 0, 'nothing is handed out while the version is in');
 });
 
+/** What is kept of each file's changes: which note each was for, by file. */
+const kept = ({ root }) => {
+  const dir = join(root, '.lastword/files');
+  const all = existsSync(dir) ? readdirSync(dir).map((name) => JSON.parse(readFileSync(join(dir, name), 'utf8'))) : [];
+  return Object.fromEntries(all.map(({ file, steps }) => [file, steps.map(({ note }) => note)]).sort());
+};
+const windows = (text) => text.replaceAll('\n', '\r\n');
+
+test('a version is in the history of no file while it is looked at, and one change of its note once it is used', () => {
+  const it = project();
+  answered(it, 'foot', 'footer', 'src/App.tsx', 'Made with care', 'Made with love');
+  ask(it, 'title', 'h1', HEADINGS, it.read('src/App.tsx'));
+  ask(it, 'hint', 'p', HINTS, it.read('src/App.tsx'));
+  for (const [id, number] of [['title', 1], ['title', 2], ['hint', 1], ['hint', 0], ['title', 1]]) {
+    it.show(id, number);
+    assert.deepEqual(kept(it), { 'src/App.tsx': ['foot'] });
+  }
+  it.hub.rounds.use('title', 1);
+  assert.deepEqual(kept(it), { 'src/App.tsx': ['foot', 'title'], 'src/styles.css': ['title'] });
+  // It is not counted once more when the hub starts again.
+  it.hub.edits.save();
+  it.open();
+  assert.deepEqual(kept(it), { 'src/App.tsx': ['foot', 'title'], 'src/styles.css': ['title'] });
+});
+
+for (const [what, files, number] of [
+  ['of two files', FILES, 1],
+  ['with a new file', FILES, 2],
+  ['of files with Windows line ends and a byte-order mark', { 'src/App.tsx': `\ufeff${windows(APP)}`, 'src/styles.css': windows(CSS) }, 1],
+]) {
+  test(`a version ${what} that was used is rejected by Last Word, and what was changed in its files since stays`, () => {
+    const it = project(files);
+    ask(it, 'title', 'h1', HEADINGS);
+    it.hub.rounds.use('title', number);
+    // Another note, a text that is retyped, and the person, all in the file that the version changed.
+    answered(it, 'foot', 'footer', 'src/App.tsx', 'Made with care', 'Made with love');
+    it.hub.work.save(typed(it, 't1', 'p', 'Prices leave out taxes.', 'Prices without taxes.'));
+    it.hub.work.send(['t1']);
+    assert.deepEqual([it.note('t1').status, it.note('t1').direct], ['landed', true]);
+    const eol = files['src/App.tsx'].includes('\r\n') ? '\r\n' : '\n';
+    it.write('src/App.tsx', it.read('src/App.tsx').replace('import', `// Mine${eol}import`));
+
+    const rejected = it.hub.notes.reject('title');
+    assert.deepEqual([rejected.status, rejected.direct, rejected.notWritten], ['landed', true, undefined]);
+    assert.match(rejected.result, /^Last Word took what was changed for this note out of the code: .* Your other changes there stay\.$/);
+    const mine = (text) => text.replace('import', `// Mine${eol}import`).replace('Prices leave out taxes.', 'Prices without taxes.');
+    assert.equal(it.read('src/App.tsx'), mine(files['src/App.tsx']).replace('Made with care', 'Made with love'));
+    assert.equal(it.read('src/styles.css'), files['src/styles.css']);
+    assert.equal(existsSync(join(it.root, 'src/parts')), false);
+    assert.equal(it.hub.notes.reject('foot').direct, true);
+    assert.equal(it.read('src/App.tsx'), mine(files['src/App.tsx']));
+  });
+}
+
+test('versions of two notes that were both used in one file are rejected in any order', () => {
+  for (const order of [['title', 'hint'], ['hint', 'title']]) {
+    const it = project();
+    ask(it, 'title', 'h1', HEADINGS);
+    ask(it, 'hint', 'p', HINTS);
+    it.hub.rounds.use('title', 1);
+    it.hub.rounds.use('hint', 1);
+    for (const id of order) assert.equal(it.hub.notes.reject(id).direct, true, `${id} of ${order}`);
+    it.asOriginal(String(order));
+  }
+});
+
+test('a version that was used is left to the agent when something was built on it, and nothing is written', () => {
+  const it = project();
+  ask(it, 'title', 'h1', HEADINGS);
+  it.hub.rounds.use('title', 1);
+  answered(it, 'foot', 'footer', 'src/App.tsx', '<b>New</b>', '<b>Brand new</b>');
+  const was = [it.read('src/App.tsx'), it.read('src/styles.css')];
+  const rejected = it.hub.notes.reject('title');
+  assert.deepEqual([rejected.status, rejected.notWritten], ['sent', { code: 'built-on', file: 'src/App.tsx' }]);
+  assert.deepEqual([it.read('src/App.tsx'), it.read('src/styles.css')], was);
+});
+
+for (const shown of [false, true]) {
+  test(`a hub killed at any moment of a version being used, ${shown ? 'on show' : 'not on show'} by then, has it whole or not at all`, () => {
+    let whole = false;
+    for (let nth = 1; !whole; nth++) {
+      const it = project();
+      const where = `killed at change ${nth}`;
+      answered(it, 'foot', 'footer', 'src/App.tsx', 'Made with care', 'Made with love');
+      const before = it.read('src/App.tsx');
+      ask(it, 'title', 'h1', HEADINGS, before);
+      if (shown) it.show('title', 1);
+      it.hub.edits.save();
+      whole = !killedAt(nth, () => it.hub.rounds.use('title', 1));
+      it.open();
+      // Killed once more as soon as it has started.
+      it.open();
+      const { chosen, live } = it.note('title').versions;
+      assert.deepEqual([it.note('title').status, live, existsSync(join(it.root, '.lastword/live.json'))], ['landed', undefined, false], where);
+      if (whole) assert.equal(chosen, 1);
+      assert.deepEqual(kept(it), chosen ? { 'src/App.tsx': ['foot', 'title'], 'src/styles.css': ['title'] } : { 'src/App.tsx': ['foot'] }, where);
+      assert.equal(it.read('src/App.tsx'), chosen ? before.replace('<h1>', '<b>New</b>\n      <h1>') : before, where);
+      if (!chosen) it.show('title', 1);
+      if (!chosen) assert.equal(it.hub.rounds.use('title', 1).versions.chosen, 1, where);
+      assert.equal(it.hub.notes.reject('title').direct, true, where);
+      assert.deepEqual([it.read('src/App.tsx'), it.read('src/styles.css')], [before, CSS], where);
+      assert.equal(it.hub.notes.reject('foot').direct, true, where);
+      it.asOriginal(where);
+    }
+  });
+}
+
+test('a hub killed at any moment of a used version being rejected can finish it, and leaves the other note alone', () => {
+  let whole = false;
+  for (let nth = 1; !whole; nth++) {
+    const it = project();
+    const where = `killed at change ${nth}`;
+    ask(it, 'title', 'h1', HEADINGS);
+    it.hub.rounds.use('title', 2);
+    answered(it, 'foot', 'footer', 'src/App.tsx', 'Made with care', 'Made with love');
+    it.hub.edits.save();
+    whole = !killedAt(nth, () => it.hub.notes.reject('title'));
+    it.open();
+    if (!it.note('title').undo) it.hub.notes.reject('title');
+    assert.deepEqual([it.note('title').status, it.note('title').direct], ['landed', true], where);
+    assert.equal(it.read('src/App.tsx'), APP.replace('Made with care', 'Made with love'), where);
+    assert.deepEqual(kept(it), { 'src/App.tsx': ['foot'] }, where);
+    assert.equal(it.hub.notes.reject('foot').direct, true, where);
+    it.asOriginal(where);
+  }
+});
+
+test('a note is taken out from between the changes of others while a version of one more is on show', () => {
+  const it = project();
+  answered(it, 'foot', 'footer', 'src/App.tsx', 'Made with care', 'Made with love');
+  answered(it, 'main', 'main', 'src/App.tsx', '<main>', '<main id="top">');
+  ask(it, 'title', 'h1', HEADINGS, it.read('src/App.tsx'));
+  it.show('title', 1);
+  // The text goes on record as it is written into the code without the version.
+  it.hub.work.save(typed(it, 't1', 'p', 'Prices leave out taxes.', 'Prices without taxes.'));
+  it.hub.work.send(['t1']);
+  assert.deepEqual([it.note('t1').direct, kept(it)], [true, { 'src/App.tsx': ['foot', 'main', ''] }]);
+  assert.equal(it.hub.notes.reject('foot').direct, true);
+  assert.match(it.read('src/App.tsx'), /<main id="top">\n {6}<b>New<\/b>[^]*Prices without taxes[^]*Made with care/);
+  assert.equal(it.note('title').versions.live, 1);
+  assert.equal(it.hub.notes.reject('main').direct, true);
+  assert.equal(it.note('title').versions.live, 1);
+  it.show('title', 0);
+  assert.equal(it.read('src/App.tsx'), APP.replace('Prices leave out taxes.', 'Prices without taxes.'));
+  assert.equal(it.read('src/styles.css'), CSS);
+});
+
+test('a version that is only looked at is no use of what a note brought, and one that was used is', () => {
+  for (const used of [false, true]) {
+    const it = project();
+    answered(it, 'foot', 'footer', 'src/styles.css', '.plan {', '.badge { color: red; }\n.plan {');
+    ask(it, 'title', 'h1', [{ says: 'A badge', changes: [to('src/App.tsx', '<h1>', '<h1 className="badge">')] }, HEADINGS[1]]);
+    if (used) it.hub.rounds.use('title', 1);
+    else it.show('title', 1);
+    const { status, direct, notWritten } = it.hub.notes.reject('foot');
+    if (used) assert.deepEqual([status, notWritten], ['sent', { code: 'built-on', file: 'src/App.tsx' }]);
+    else assert.deepEqual([status, direct, it.note('title').versions.live, it.read('src/styles.css')], ['landed', true, 1, CSS]);
+  }
+});
+
 test('a text typed under a version is never written where the same words stand by chance', () => {
   const label = "const label = 'Start now';\n\n";
   const app = label + APP.replace('<Plans />', '<button>{label}</button>').replace('Made with care', '<a href="/signup">Create an account</a>');
@@ -507,7 +667,6 @@ test('a text that was typed and not sent stays with its element while versions a
 });
 
 test('a file with Windows line ends and a byte-order mark takes a version of several lines, and keeps both', () => {
-  const windows = (text) => text.replaceAll('\n', '\r\n');
   const files = { 'src/App.tsx': `\ufeff${windows(APP)}`, 'src/styles.css': windows(CSS) };
   const it = project(files);
   const several = { says: 'Hint and footer in one', changes: [to('src/App.tsx', '<p className="hint">Prices leave out taxes.</p>\n      <footer>Made with care</footer>', '<footer>\n        Made with care\n      </footer>')] };
