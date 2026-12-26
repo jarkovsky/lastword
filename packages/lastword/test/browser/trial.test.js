@@ -170,6 +170,7 @@ describe('a version being tried', () => {
     assert.equal(demo.lines('claude.jsonl').length, runs);
     // It is an answered note now, to resolve or reject: rejected, it goes back at once.
     await cardButton(page, 'Reject').waitFor();
+    assert.match(await head(page), /Done by Last Word/);
     await click(page, cardButton(page, 'Reject'));
     await until(() => read(source) === demo.original[source], 'the code to be back');
     assert.equal(demo.lines('claude.jsonl').length, runs);
