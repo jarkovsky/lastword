@@ -154,6 +154,75 @@ describe('one note at a time', () => {
     assert.deepEqual([app(), css()], only(['Cards side by side']));
   });
 
+  test('a run that breaks off after it changed the code says so, and what it left is rejected like any other change', async () => {
+    await sent(WORDS, { notes: { ...CHANGES, 'Warmer lead': { ...CHANGES['Warmer lead'], breaksOff: true } } });
+    await allDone(IDS);
+    const { status, stopped, result } = await editOf('b');
+    assert.deepEqual([status, stopped, result], ['failed', true, 'Claude Code stopped before it was done: API Error: 529 Overloaded. What it had changed is in the code: src/styles.css, src/App.tsx.']);
+    assert.ok((await activity()).includes('failed: Claude Code stopped before it was done: API Error: 529 Overloaded. What it had changed is in the code.'));
+    assert.deepEqual([app(), css()], only(WORDS));
+
+    // Sent again, it breaks off before it does anything. What the first run left is still there to reject.
+    plan({ mode: 'fail' });
+    await call('POST', '/api/send', { ids: ['b'] });
+    await until(async () => (await editOf('b')).status === 'failed' && /Invalid API key/.test((await editOf('b')).result), 'the second run to fail');
+    assert.match((await editOf('b')).result, /What it had changed is in the code: src\/styles.css, src\/App.tsx\.$/);
+
+    // Taken back while it waits to be sent again, it stands as it did.
+    plan({ mode: 'hang' });
+    await call('POST', '/api/follow', { id: 'a', note: 'Larger still' });
+    await until(async () => (await editOf('a')).status === 'working', 'the agent to be busy');
+    const stands = ({ status, stopped, result }) => [status, stopped, result];
+    const before = stands(await editOf('b'));
+    await call('POST', '/api/send', { ids: ['b'] });
+    assert.equal((await editOf('b')).status, 'sent');
+    assert.deepEqual(stands(await call('POST', '/api/recall', { id: 'b' })), before);
+    await agent.stop();
+
+    const back = await reject('b');
+    assert.deepEqual([back.status, back.direct], ['landed', true]);
+    assert.deepEqual([app(), css()], only(['Larger title', 'Cards side by side']));
+  });
+
+  test('a note the agent gave up on after it changed the code is rejected like any other', async () => {
+    await sent(['Warmer lead'], { notes: { 'Warmer lead': { ...CHANGES['Warmer lead'], gaveUp: 'The colour is set by a package' } } });
+    await until(async () => (await editOf('a')).status === 'failed', 'the note to fail');
+    assert.equal((await editOf('a')).result, 'The colour is set by a package. What it had changed is in the code: src/styles.css, src/App.tsx.');
+    assert.equal((await reject('a')).direct, true);
+    assert.deepEqual([app(), css()], [APP, CSS]);
+  });
+
+  test('a note that is to be put back by the agent goes before the others that wait', async () => {
+    // One that was pinned before it, and waits for longer.
+    await call('POST', '/api/edits', note('c', 'Cards side by side'));
+    await sent(['Larger title']);
+    await settled('a');
+    // Changed by the person since, right where the note was: Last Word leaves it to the agent.
+    writeFileSync(join(root, 'src/styles.css'), css().replace('font-size: 48px', 'font-size: 50px'));
+    const from = runs().length;
+    plan({ mode: 'apply', notes: { ...CHANGES, 'Warmer lead': { ...CHANGES['Warmer lead'], delay: 300 } } });
+    await call('POST', '/api/edits', note('b', 'Warmer lead'));
+    await call('POST', '/api/send', { ids: ['b'] });
+    await until(async () => (await editOf('b')).status === 'working', 'the agent to be busy');
+    await call('POST', '/api/send', { ids: ['c'] });
+    assert.equal((await reject('a')).status, 'sent');
+    await allDone(IDS);
+    assert.deepEqual(runs().slice(from).map((run) => workOf(run).edits[0].id), ['b', 'a', 'c']);
+  });
+
+  test('versions that are taken back while one is built stop alone, and what waits is done', async () => {
+    plan({ mode: 'apply', hangAt: 1, versions: [{ says: 'Tall', changes: [inCss('display: block', 'display: flex')] }, { says: 'Wide', changes: [] }], notes: { 'Warmer lead': CHANGES['Warmer lead'] } });
+    await call('POST', '/api/edits', note('v', 'Try something', { versions: { count: 2 } }));
+    await call('POST', '/api/edits', note('b', 'Warmer lead'));
+    await call('POST', '/api/send', { ids: ['v', 'b'] });
+    await until(() => css().includes('flex'), 'the first version to be written');
+    await call('POST', '/api/recall', { id: 'v' });
+    await settled('b');
+    // The hub took out what was built of the version, and the note waits to be sent again.
+    assert.deepEqual([(await editOf('v')).status, (await editOf('b')).status], ['pending', 'landed']);
+    assert.deepEqual([app(), css()], only(['Warmer lead']));
+  });
+
   test('a hub that is killed in the middle of the second does not do the first again', async () => {
     await sent(WORDS, { notes: { ...CHANGES, 'Warmer lead': { ...CHANGES['Warmer lead'], hangAfter: true } } });
     await until(() => app().includes('lead warm') && css().includes('brown'), 'the second to change the code');

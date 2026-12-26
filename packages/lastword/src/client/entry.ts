@@ -193,7 +193,8 @@ export class Entry {
 
   /** Whether what an agent made of a note is there for the person to judge. */
   private get judged(): boolean {
-    return answered(this.edit) && (this.edit.status === 'landed' || !!this.edit.thread?.length);
+    const { edit } = this;
+    return answered(edit) && (edit.status === 'landed' || !!edit.thread?.length || !!edit.stopped);
   }
 
   /** Whether a note was rejected, and its change put back. */

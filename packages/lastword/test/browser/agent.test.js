@@ -206,6 +206,22 @@ describe('the agent', () => {
     await until(async () => !read(source).includes('#fde68a') && (await edits())[0].undo && (await edits())[0].status === 'landed', 'the change to be put back');
   });
 
+  test('a note whose agent broke off halfway says what is in the code, and can be rejected', async (page) => {
+    const changes = [{ file: source, from: '<header className="hero">', to: '<header className="hero" style={{ background: "#fde68a" }}>' }];
+    plan({ mode: 'apply', changes, breaksOff: true });
+    const hero = page.locator('header.hero');
+    await pinNote(page, hero, 'Make this warmer', 0.5, 0.03);
+    await recorded();
+    await click(page, ui(page, '.dock .send'));
+    await clickMarker(page, hero, 'A note. Could not be done. The code has some changes');
+    await ui(page, '.popover .error:text("What it had changed is in the code: src/App.tsx.")').waitFor();
+    assert.deepEqual([await cardButton(page, 'Reject').count(), await cardButton(page, 'Resolve').count(), await cardButton(page, 'Send again').count(), await cardButton(page, 'Discard').count()], [1, 1, 1, 0]);
+    // It is one of those to go through, and has a picture of how it was.
+    await until(async () => (await cardButton(page, 'Hold to see original').count()) === 1, 'the original to be there to see');
+    await click(page, cardButton(page, 'Reject'));
+    await until(async () => !read(source).includes('#fde68a') && (await edits())[0].undo && (await edits())[0].status === 'landed', 'the change to be put back');
+  });
+
   test('the message box grows with what is typed, then scrolls, with Send in view', async (page) => {
     const runs = lines('claude.jsonl').length;
     const box = ui(page, '.dock .composer textarea[aria-label="Message for the agent"]');

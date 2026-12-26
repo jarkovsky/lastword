@@ -95,7 +95,7 @@ export class Work {
       // Versions that came to nothing are made anew.
       edit.versions = newRound(edit.versions);
       this.ledger.endVersions(edit.id);
-    }
+    } else if (edit.stopped) this.notes.remember(edit);
     this.edits.handOver(edit);
   }
 
@@ -330,30 +330,30 @@ export class Work {
   }
 
   /**
-   * Records what an agent did with each edit, and looks in the code for the texts among them. `seen` says that the hub
-   * watched it work, as it does its own agent: what it replaced is then on record.
+   * Records what an agent did with each edit, and looks in the code for the texts among them. `wrote` are the files it
+   * changed, when the hub watched it work, as it does its own agent: what it replaced is then on record.
    */
-  report(results: EditResult[], seen = false): Reported[] {
+  report(results: EditResult[], wrote?: string[]): Reported[] {
     // What an agent session of the person's own wrote, no one has told the dev server of.
-    const write = seen ? undefined : this.devServers.look();
+    const write = wrote ? undefined : this.devServers.look();
     if (results.some((result) => this.edits.get(result.id)?.kind === 'text')) this.index.refresh(true);
     const reported = results.map((result): Reported => {
       const edit = this.edits.get(result.id);
       if (!edit) return { id: result.id, status: 'unknown' };
       if (write) edit.code = write;
-      const version = this.reportOne(edit, result, seen);
+      const version = this.reportOne(edit, result, wrote);
       return { id: edit.id, status: edit.status, ...(version ? { version } : {}) };
     });
     this.edits.changed();
     return reported;
   }
 
-  private reportOne(edit: Edit, result: EditResult, seen: boolean): Reported['version'] {
+  private reportOne(edit: Edit, result: EditResult, wrote?: string[]): Reported['version'] {
     const held = this.taken.delete(edit.id);
     const failed = result.status === 'failed';
     // One the person took back meanwhile, or that is finished, stays as it is.
     if (!['working', 'sent', 'landed'].includes(edit.status)) return undefined;
-    if (inRound(edit)) return held && edit.status === 'working' && edit.versions.turn ? this.rounds.report(edit, result, seen) : undefined;
+    if (inRound(edit)) return held && edit.status === 'working' && edit.versions.turn ? this.rounds.report(edit, result, !!wrote) : undefined;
     if (edit.kind === 'note' && edit.status === 'landed') return undefined;
     if (messageOnPage(edit)) {
       // It lives on in the activity, not in the list of changes.
@@ -368,9 +368,13 @@ export class Work {
     this.notes.settled(edit.id);
     if (edit.kind === 'note') {
       if (edit.undo && !failed) this.notes.atBefore(edit);
-      else if (!seen) {
+      else if (!wrote) {
         this.ledger.markPartial(edit.id);
         this.ledger.unseen(edit.id);
+      } else if (failed && !edit.undo) {
+        // One that is sent again may have been left half done by the run before.
+        const left = wrote.length || edit.thread?.length ? wrote : [...new Set(this.ledger.changedFor(edit.id))];
+        if (left.length) this.notes.leftHalf(edit, left);
       }
     }
     // The page may have shown a new text already, while the agent was at work.

@@ -25,7 +25,7 @@ Both hold on a page that was loaded since.
 
 `Decisions` in `src/client/decisions.ts` keeps the order, what was decided and what was put off. Tests: `test/browser/to-decide.test.js`, and "resolving a note leads to the next one" in `next.test.js`.
 
-- **What waits** is a note that an agent has answered, a rejection that could not be put back, and versions of a text to pick from (`waits` in `src/client/status.ts`).
+- **What waits** is a note that an agent has answered, a rejection that could not be put back, a note that failed and left changes in the code, and versions of a text to pick from (`waits` in `src/client/status.ts`).
 - **What counts as a decision** is **Resolve**, **Reject**, **Keep the original**, and picking from the versions of a text. An answer to the agent is not, and neither is **Use this one** on a note: the person goes on with the same note.
 - **The order** is the one the page is read in, from the note that was decided and then from the top. After it come notes whose element is not on the page, then other pages, and last what was skipped.
 - **A rejection holds nothing up.** The next one opens while the code is put back. If that fails, the note waits again.

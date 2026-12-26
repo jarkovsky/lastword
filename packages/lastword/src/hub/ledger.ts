@@ -198,6 +198,11 @@ export class Ledger {
     return this.notes.get(id)?.turns ?? [];
   }
 
+  /** The files that were changed for a note, as far as that is known: each as often as it was. */
+  changedFor(id: string): string[] {
+    return this.of(id).flatMap((turn) => turn.changed ?? []);
+  }
+
   /** What was replaced in the code for a note so far. */
   madeFor(id: string): MadeLog | undefined {
     return this.notes.get(id)?.made;
@@ -274,7 +279,7 @@ export class Ledger {
     const missing = turns.find((turn) => turn.incomplete)?.incomplete;
     if (missing) return { ok: false, why: missing };
     for (const file of this.histories.of(id)) if (!this.settle(file)) return refused('being-changed', file);
-    const lost = notIn(turns.flatMap((turn) => turn.changed ?? []), this.histories.changesOf(id));
+    const lost = notIn(this.changedFor(id), this.histories.changesOf(id));
     if (lost !== undefined) return refused('record-gone', lost);
     const held = new Map<string, string | null>();
     for (const file of this.histories.of(id)) {

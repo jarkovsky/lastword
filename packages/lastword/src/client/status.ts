@@ -29,8 +29,8 @@ export function shorten(text: string, length = 60): string {
  */
 export const toDecide = (edit: Edit): boolean => edit.kind === 'note' && !aboutPage(edit) && edit.status === 'landed' && !edit.undo;
 
-/** Whether a note is on the list of what is to decide: also one that was turned down and could not be put back. */
-export const waits = (edit: Edit): boolean => toDecide(edit) || (edit.kind === 'note' && !!edit.undo && edit.status === 'failed');
+/** Whether a note is on the list of what is to decide: also one that has failed and left something of it in the code. */
+export const waits = (edit: Edit): boolean => toDecide(edit) || (edit.kind === 'note' && edit.status === 'failed' && !!(edit.undo || edit.stopped));
 
 /** Whether there is nothing left to do about a change. */
 export const isDone = (edit: Edit): boolean => edit.status === 'landed' && !toDecide(edit);
@@ -91,7 +91,7 @@ export function statusLine(edit: Edit, agent: HubState['agent']): string {
       if (edit.direct) return edit.confirmedBy === 'page' ? 'Landed. Written straight into the code' : 'Written into the code. Checking the page';
       return edit.confirmedBy === 'page' ? 'Landed. The page shows it' : 'Landed. Found in the code';
     case 'failed':
-      return edit.undo ? 'Could not be put back' : 'Could not be done';
+      return edit.undo ? 'Could not be put back' : edit.stopped ? 'Could not be done. The code has some changes' : 'Could not be done';
     case 'mismatch':
       return 'The page shows something else';
   }

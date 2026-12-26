@@ -12,6 +12,7 @@ import { Census } from './census.js';
 import { type Ended, Told, endClaude, failureOf, madeBy, startClaude } from './claude.js';
 import { clipFile } from './clips.js';
 import { ownEnvironment } from './environment.js';
+import { sentence } from './notes.js';
 import { fromRoot } from './paths.js';
 import type { Parts } from './project.js';
 import { type Call, Turn } from './record.js';
@@ -277,17 +278,17 @@ export class Runner {
     const { work } = this.hub;
     const answer = result?.structured_output as { results?: unknown; reply?: unknown } | undefined;
     const given = Array.isArray(answer?.results) ? (answer.results as Record<string, unknown>[]) : null;
+    // Otherwise every file a write was made to or begun on.
+    const wrote = changed ?? [...new Set(calls.flatMap(({ done, input }) => (done !== false && typeof input.file_path === 'string' ? this.shown(input.file_path) : [])))];
     if (this.stopping && !given) {
-      // Otherwise every file a write was made to or begun on.
-      const begun = calls.flatMap(({ done, input }) => (done !== false && typeof input.file_path === 'string' ? this.shown(input.file_path) : []));
-      const { back, kept } = work.stopped(OWN_AGENT, changed ?? [...new Set(begun)]);
+      const { back, kept } = work.stopped(OWN_AGENT, wrote);
       this.say('stopped', `Stopped.${kept ? ' What it had changed is in the code, to resolve or reject.' : ''}${back + this.unsent ? ' What it had not finished is waiting on the page again.' : ''}`);
       return;
     }
     if (!given || result?.is_error === true) {
       const why = `Claude Code stopped before it was done: ${failureOf(ended, result)}`;
-      work.report(edits.map(({ id }) => ({ id, status: 'failed', note: why })), true);
-      this.say('failed', why);
+      work.report(edits.map(({ id }) => ({ id, status: 'failed', note: why })), wrote);
+      this.say('failed', `${sentence(why)}${edits.some((edit) => edit.stopped) ? ' What it had changed is in the code.' : ''}`);
       return;
     }
     const results = edits.map(({ id }): EditResult => {
@@ -295,7 +296,7 @@ export class Runner {
       if (!said) return { id, status: 'failed', note: 'The agent did not say what it did with this.' };
       return { id, status: said.status === 'failed' ? 'failed' : 'applied', note: noteOf(said.note) };
     });
-    work.report(results, true);
+    work.report(results, wrote);
     if (typeof answer?.reply === 'string') this.say('say', answer.reply);
     const failed = results.filter((one) => one.status === 'failed').length;
     this.say(failed ? 'failed' : 'done', `Finished in ${seconds} s.${failed ? ` ${failed} could not be done.` : ''}`);
@@ -324,7 +325,7 @@ export class Runner {
     if (this.child) endClaude(this.child);
     this.child = null;
     ledger.lost(edits);
-    work.report(edits.filter(({ id }) => work.holds(OWN_AGENT, id)).map(({ id }) => ({ id, status: 'failed', note: why })), true);
+    work.report(edits.filter(({ id }) => work.holds(OWN_AGENT, id)).map(({ id }) => ({ id, status: 'failed', note: why })), []);
     this.say('failed', why);
     this.over();
   }

@@ -16,6 +16,9 @@ type Stood = Pick<Edit, (typeof STANDS)[number]> & {
   added: number;
 };
 
+/** What was said, with the full stop that it may lack. */
+export const sentence = (text: string): string => (/[.!?…]$/.test(text) ? text : `${text}.`);
+
 /** Notes as conversations: what was asked and answered stays with the note, and the person answers back or turns it down. */
 export class Notes {
   readonly looks: Looks;
@@ -83,7 +86,7 @@ export class Notes {
   /** The person turns down what was made of a note: the hub puts the code back when it is certain, and an agent otherwise. */
   reject(id: string): Edit | null {
     const edit = this.answered(id);
-    if (!edit || edit.undo || inRound(edit) || (edit.status === 'failed' && !edit.thread?.length)) return null;
+    if (!edit || edit.undo || inRound(edit) || (edit.status === 'failed' && !edit.thread?.length && !edit.stopped)) return null;
     this.turnOver(edit);
     edit.undo = true;
     const why = this.ledger.direct ? this.putBack(edit) : undefined;
@@ -144,6 +147,12 @@ export class Notes {
     } satisfies Partial<Edit>);
   }
 
+  /** The agent could not do what a note asks, and had changed the code for it by then: that is said, and can be rejected. */
+  leftHalf(edit: Edit, files: string[]): void {
+    edit.stopped = true;
+    edit.result = `${sentence(edit.result ?? 'The agent could not do this')} What it had changed is in the code: ${listOf(files)}.`;
+  }
+
   /** Moves what was asked and answered last into the note's history, and remembers how the note stood. */
   turnOver(edit: Edit): void {
     const now = Date.now();
@@ -152,10 +161,15 @@ export class Notes {
     if (edit.undo) thread.push({ by: 'person', text: '', at: edit.updatedAt, undo: true });
     else if (edit.note) thread.push({ by: 'person', text: edit.note, at: edit.updatedAt, ...(edit.clip ? { clip: edit.clip } : {}) });
     if (edit.result) thread.push({ by: edit.direct || edit.stopped ? 'lastword' : 'agent', text: edit.result, at: now });
-    const stood = Object.fromEntries(STANDS.map((key) => [key, edit[key]])) as Omit<Stood, 'added'>;
-    this.stood.set(edit.id, { ...stood, versions: structuredClone(edit.versions), added: thread.length - before });
+    this.remember(edit, thread.length - before);
     // It is sent as something new: what the agent said last is history, not a reason to try again.
     Object.assign(edit, { notWritten: undefined, clip: undefined, thread: thread.slice(-MAX_TURNS), status: 'pending' } satisfies Partial<Edit>);
+  }
+
+  /** Remembers how a note stands, for when the person takes back what is sent now. */
+  remember(edit: Edit, added = 0): void {
+    const stood = Object.fromEntries(STANDS.map((key) => [key, edit[key]])) as Omit<Stood, 'added'>;
+    this.stood.set(edit.id, { ...stood, versions: structuredClone(edit.versions), added });
   }
 
   /** Puts an edit an agent had, or was to get, back to where the person left it: waiting, or a note as it was answered. */

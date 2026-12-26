@@ -27,6 +27,8 @@ When a retyped text goes to the agent, its card says why in one line, such as "t
 | Done, says the agent | Look at the result, then answer, resolve or reject it. |
 | Done by Last Word | It did what you asked itself, such as keeping the version you picked. |
 | Stopped. The code has its changes | You stopped the agent half way. Resolve to keep what is there, or reject it. |
+| Could not be done | The agent's reason is shown. Send it again, or say it another way. |
+| Could not be done. The code has some changes | The agent broke off or gave up after it had changed the code. The card names the files. Reject the note to take the changes out, resolve it to keep them, or send it again. |
 | Put back by Last Word | You rejected it, and the code is as it was. |
 | Put back, says the agent | The same, done by the agent. |
 | Could not be put back | The agent's reason is shown. |
