@@ -63,7 +63,7 @@ export class Entry {
       { class: 'head' },
       inHand(edit) ? h('span', { class: 'spinner' }) : glyph(edit.kind === 'note' ? 'note' : 'pencil'),
       edit.kind === 'note' ? 'Note' : 'Text',
-      h('span', { class: 'state' }, `· ${statusLine(edit, session.state.agent)}`),
+      h('span', { class: 'state' }, `· ${statusLine(edit, session.state)}`),
       this.goOn(),
       code,
     );
@@ -115,8 +115,9 @@ export class Entry {
   }
 
   private versions(round: Edit & { versions: Versions }): HTMLElement {
-    const { flip, versionsCard } = this.editor;
-    return versionsPart(round, flip.of(round.id), {
+    const { flip, styleReach, versionsCard } = this.editor;
+    const on = flip.of(round.id);
+    return versionsPart(round, on, styleReach.of(round, on), {
       show: (number, held) => {
         versionsCard.show(round.id, number);
         if (held) versionsCard.makeWay('mouse');

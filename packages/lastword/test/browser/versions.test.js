@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe } from 'node:test';
 import { pause, until } from '../support.js';
 import { viteDemo } from './support/demo.js';
-import { click, clickMarker } from './support/input.js';
+import { click, clickMarker, pinNote } from './support/input.js';
 import { cardButton, problemsOf, ui } from './support/ui.js';
 import { askForVersions, inFeatures, tab } from './support/versions.js';
 
@@ -200,6 +200,27 @@ describe('versions of an element, in the code itself', () => {
     assert.deepEqual(problems, [], 'the page wrote no error');
   });
 
+  test("the first shows by itself too when an agent of the person's own says them all at once", async (page) => {
+    const mine = (path, body) => demo.api(`/agent/${path}?agent=mine`, body && { method: 'POST', body: JSON.stringify(body) });
+    await mine('waiting', { waiting: true });
+    try {
+      await features(page).evaluate((element) => element.scrollIntoView({ block: 'start' }));
+      await askForVersions(demo, page, await inFeatures(page), 'Show the features in another way', 3);
+      const work = await until(async () => {
+        const got = await mine('work');
+        return got.edits?.length ? got : null;
+      }, "the agent of the person's own to be handed the note");
+      await clickMarker(page, features(page), 'A note');
+      await ui(page, '.popover .versions .tab').first().waitFor();
+      await mine('results', { results: [{ id: work.edits[0].id, status: 'applied', versions: VERSIONS }] });
+      await showing(page, 1);
+      assert.equal(await tab(page, '1').getAttribute('class'), 'tab on live');
+    } finally {
+      await mine('waiting', { waiting: false });
+      await mine('bye', {});
+    }
+  });
+
   test('keys pressed faster than the page follows end with the page, the files and the card on the same version', async (page, t) => {
     const problems = problemsOf(page);
     let loads = 0;
@@ -261,7 +282,13 @@ describe('versions of an element, in the code itself', () => {
     assert.equal(await shows(page), 3);
     assert.match(read(source), /<Tally \/>/);
     assert.equal(demo.lines('claude.jsonl').length, runs, 'no agent was started for it');
-    // It is a note like any other now: rejected, the code is put back by the dev server.
+    // That was the decision: nothing waits any more, and the card closes, as when a note is resolved.
+    await ui(page, '.toast.on:has-text("All decided")').waitFor();
+    await ui(page, '.popover .item').waitFor({ state: 'detached' });
+    assert.match(await ui(page, '.dock .changes').getAttribute('title'), /^1 landed\. /);
+    // It is still there to be rejected: the code is put back by the dev server.
+    await click(page, ui(page, '.dock .changes'));
+    await click(page, ui(page, '.dock .list .row').first());
     await click(page, cardButton(page, 'Reject'));
     await showing(page, 0);
     asItWas();
@@ -276,6 +303,45 @@ describe('versions of an element, in the code itself', () => {
     await showing(page, 0);
     await until(async () => (await edits()).length === 0, 'the note to go');
     asItWas();
+  });
+
+  test('choosing a version, or the original, opens the next note that waits, and what waits for a version says so', async (page) => {
+    const waits = [];
+    for (const [text, selector] of [['Make the heading calmer', 'main h1'], ['Say it in fewer words', '.lead']]) {
+      await pinNote(page, page.locator(selector), text);
+      await page.keyboard.press('Escape');
+      waits.push(text);
+    }
+    await click(page, ui(page, '.dock .send'));
+    await until(async () => (await edits()).filter((edit) => edit.status === 'landed').length === 2, 'the notes to be answered', 60_000);
+
+    const [first, second] = ['Show the features in another way', 'And once more'];
+    for (const [text, decide] of [[first, 'Keep the original'], [second, 'Use this one']]) {
+      plan({ mode: 'apply', versions: VERSIONS });
+      await features(page).evaluate((element) => element.scrollIntoView({ block: 'start' }));
+      await askForVersions(demo, page, await inFeatures(page), text, 3);
+      const asked = await until(async () => (await edits()).find((edit) => edit.note === text && edit.status === 'landed'), 'the versions to be said', 60_000);
+      await click(page, ui(page, '.dock .changes'));
+      await click(page, ui(page, `.dock .list .row:has-text("${text}")`));
+      await tab(page, '1').waitFor();
+      await page.keyboard.press('ArrowRight');
+      await until(async () => (await edits()).find((edit) => edit.id === asked.id).versions.live === 1, 'the version to be in the code');
+
+      // Another note is sent meanwhile. No agent gets it while the code holds a version.
+      const sent = { id: `later-${decide.length}`, kind: 'note', note: 'And this later', page: '/', target: { callers: [], tag: 'p' }, before: '', after: '', reach: 0, status: 'pending', createdAt: Date.now(), updatedAt: Date.now() };
+      await demo.api('/api/edits', { method: 'POST', body: JSON.stringify(sent) });
+      await demo.api('/api/send', { method: 'POST', body: JSON.stringify({ ids: [sent.id] }) });
+      await until(async () => (await ui(page, '.dock .changes').getAttribute('title')).includes('1 waiting for version 1'), 'the dock to say what it waits for');
+      await demo.api(`/api/edits/${sent.id}`, { method: 'DELETE' });
+
+      await click(page, cardButton(page, decide));
+      const next = waits.shift();
+      await ui(page, `.popover .item:has-text("${next}")`).waitFor();
+      await click(page, cardButton(page, 'Resolve'));
+      await until(async () => !(await edits()).some((edit) => edit.note === next), 'the next one to be resolved');
+      await page.keyboard.press('Escape');
+    }
+    await until(async () => (await edits()).every((edit) => edit.versions?.chosen), 'only the one whose version was chosen to be left');
   });
 
   test('a page loaded again keeps the version, another tab shows the same code, and with the last page gone it comes out', async (page) => {
@@ -309,29 +375,39 @@ describe('versions of an element, in the code itself', () => {
     asItWas();
   });
 
-  test('a version that breaks the page is flipped away from, and a hub that was killed puts the code back', async (page) => {
+  test('a version that does not run is marked on its tab, and stepping back works', async (page) => {
     const broken = [
       { says: 'Throws as it draws', changes: [{ file: source, from: GRID, to: `<div className="grid" data-version={(() => { throw new Error('version one throws'); })()}>` }] },
-      { says: 'Does not compile', changes: [{ file: source, from: GRID, to: '<div className="grid" data-version="columns"' }] },
+      { says: 'Needs a file that is not there', changes: [{ file: source, from: "import { Card } from './components/Card';", to: "import { Card } from './components/Missing';" }] },
       VERSIONS[0],
     ];
     await compare(page, { versions: broken });
+    let loads = 0;
+    page.on('load', () => loads++);
+    const marked = async (number) => /\bbroken\b/.test(await tab(page, number).getAttribute('class'));
+    const says = () => ui(page, '.popover .versions .says').textContent();
     await page.keyboard.press('ArrowRight');
-    await until(async () => (await note()).versions.live === 1, 'the one that throws to be in the code');
     await until(async () => (await shows(page)) === 'gone', 'the page to break');
-    // The card is the editor's own, outside the app: the keys still flip.
+    await until(() => marked(1), 'the one that throws to be marked');
+    assert.equal(await says(), 'Throws as it draws. It does not run: version one throws');
+    // The card is the editor's own, outside the app: the keys still flip. The app is drawn anew, and the card moves over to it.
     await page.keyboard.press('ArrowLeft');
     await showing(page, 0);
-    // The app is drawn anew, and the card has moved over to the new element.
     await tab(page, '1').waitFor();
+    assert.equal(await marked(1), true, 'the mark stays');
+
     await page.keyboard.press('ArrowRight');
     await until(async () => (await note()).versions.live === 1, 'the one that throws to be in again');
     await page.keyboard.press('ArrowRight');
-    await until(async () => (await note()).versions.live === 2, 'the one that does not compile to be in the code');
-    await pause(500);
+    await until(() => marked(2), 'the one that does not compile to be marked');
+    assert.match(await says(), /^Needs a file that is not there\. It does not run: Failed to resolve import "\.\/components\/Missing"/);
     await page.keyboard.press('ArrowRight');
     await showing(page, 1);
     assert.equal((await note()).versions.live, 3);
+    await pause(400);
+    assert.equal(await marked(3), false, 'what was said of another version is not said of this one');
+    assert.deepEqual((await note()).versions.list.map((version) => !!version.broken), [true, true, false]);
+    assert.equal(loads, 0, 'the page was never loaded again');
 
     // The hub is killed with the version in the code, and started again: it takes it out, and Vite hears of it
     // though it was not listening at that moment.
@@ -341,6 +417,32 @@ describe('versions of an element, in the code itself', () => {
     await showing(page, 0);
     asItWas();
     assert.equal((await note()).versions.live, undefined);
+  });
+
+  test('a version that reaches beyond the element says so', async (page) => {
+    const further = [
+      { says: 'Round buttons', changes: [{ file: 'src/components/Button.tsx', from: '<button className=', to: '<button data-round className=' }] },
+      { says: 'Larger headings', changes: [{ file: styles, from: 'h2 { font-size: 28px;', to: 'h2 { font-size: 34px;' }] },
+      { says: 'Another accent', changes: [{ file: styles, from: '--accent: #2f5bea;', to: '--accent: #0a7d5a;' }] },
+    ];
+    await compare(page, { versions: further });
+    const says = (line) => until(async () => (await ui(page, '.popover .versions .says').textContent()) === line, `the card to say: ${line}`);
+    await page.keyboard.press('ArrowRight');
+    await says('Round buttons. It also changes Button in 5 other places.');
+    const others = await page.locator('h2').evaluateAll((all) => all.filter((one) => !one.closest('.features')).length);
+    await page.keyboard.press('ArrowRight');
+    await says(`Larger headings. It also changes ${others} other elements on this page.`);
+    await page.keyboard.press('ArrowRight');
+    await says('Another accent. It also changes the whole page.');
+    // The first page to show the versions has them all, and one that stays with the element says nothing of others.
+    await demo.discardEdits();
+    await page.keyboard.press('Escape');
+    await compare(page);
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await showing(page, 2);
+    await pause(400);
+    await says('Cards that lift under the mouse. It is in your code now: use the page.');
   });
 
   // The last test here: Vite watches nothing, so it never hears that the file saved in this one was put back afterwards.

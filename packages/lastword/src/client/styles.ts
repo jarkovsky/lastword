@@ -273,6 +273,10 @@ button.field:hover { border-color: var(--edge-on); }
 .versions .tab.live { position: relative; }
 .versions .tab.live::after { content: ''; position: absolute; top: 4px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--ink); }
 .versions .tab.live.on::after { background: var(--ink-text); }
+/* One that did not run has a red mark in that place. */
+.versions .tab.broken { position: relative; color: var(--bad); }
+.versions .tab.broken.on { color: var(--ink-text); }
+.versions .tab.broken::after { content: '!'; position: absolute; top: 1px; right: 2px; width: 9px; height: 9px; border-radius: 50%; background: var(--bad); color: var(--glass); font-size: 8px; line-height: 9px; font-weight: 700; text-align: center; }
 /* What a version in the code means for the person, said once under the tabs, by the same dot. */
 .item .meta .live { color: var(--text); padding-left: 12px; position: relative; }
 .item .meta .live::before { content: ''; position: absolute; left: 1px; top: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 18%, transparent); }

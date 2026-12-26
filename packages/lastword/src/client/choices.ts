@@ -26,6 +26,8 @@ interface TabLook {
   dropped?: boolean;
   /** In the code now. */
   live?: boolean;
+  /** It was put in the code, and did not run. */
+  broken?: boolean;
   title: string;
 }
 
@@ -38,8 +40,8 @@ export interface TabActions {
 
 /** Draws a tab the way it stands now. */
 export function drawTab(tab: HTMLButtonElement, look: TabLook): void {
-  const { on, disabled = false, busy, dropped, live, title } = look;
-  const state = Object.entries({ on: on && !disabled, busy, not: dropped, live });
+  const { on, disabled = false, busy, dropped, live, broken, title } = look;
+  const state = Object.entries({ on: on && !disabled, busy, not: dropped, live, broken });
   tab.className = ['tab', ...state.flatMap(([name, is]) => (is ? [name] : []))].join(' ');
   tab.toggleAttribute('disabled', disabled);
   tab.setAttribute('aria-pressed', String(on && !disabled));

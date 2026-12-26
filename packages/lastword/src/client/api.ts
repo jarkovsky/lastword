@@ -76,6 +76,11 @@ export class HubClient {
     return this.call('POST', '/api/versions/show', { id, version, tab, page });
   }
 
+  /** Says of the version on show here that it does not run, with what was said of it, or, with nothing, that it does. */
+  versionRan(id: string, version: number, broken: string): Promise<unknown> {
+    return this.call('POST', '/api/versions/ran', { id, version, broken });
+  }
+
   /** Keeps the original: a version in the code comes out, and the versions go with the note. */
   keepOriginal(id: string): Promise<{ gone: boolean }> {
     return this.call('POST', '/api/versions/keep', { id });

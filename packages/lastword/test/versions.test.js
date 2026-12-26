@@ -28,6 +28,8 @@ const VERSIONS = [
     ],
   },
 ];
+/** What the page is told of each. */
+const LISTED = [{ says: VERSIONS[0].says }, { says: VERSIONS[1].says, styles: true }, { says: VERSIONS[2].says }];
 
 const root = writeFiles(folder('versions'), { 'src/App.tsx': ORIGINAL, 'src/styles.css': STYLES, '.env': 'KEY=1\n' });
 const agent = await agentHub(root, { direct: true });
@@ -106,7 +108,7 @@ test('versions are said in one run that can change no file, and the code stays a
   assert.match(run.prompt, /Change no file for it/);
   asOriginal();
   assert.equal(edit.status, 'landed');
-  assert.deepEqual(edit.versions, { count: 3, list: VERSIONS.map(({ says }) => ({ says })) });
+  assert.deepEqual(edit.versions, { count: 3, list: LISTED });
   assert.equal(edit.result, 'Versions to compare: 1. Cards in a 2×2 grid 2. One row that scrolls 3. A badge of its own');
   await clear();
 });
@@ -161,7 +163,7 @@ test('a version said while another is in the code is made from the code without 
   assert.equal((await show('n3b', 1)).versions.live, 1);
   assert.equal(badge(), true);
   const done = await settled('n3b');
-  assert.deepEqual(done.versions.list, [{ says: 'A badge of its own' }, { says: 'One row that scrolls' }, { says: 'Cards in a 2×2 grid' }]);
+  assert.deepEqual(done.versions.list, [LISTED[2], LISTED[1], LISTED[0]]);
   assert.equal(done.versions.live, 1, 'it stays in while the agent ends');
   assert.equal((await show('n3b', 2)).versions.live, 2);
   assert.equal(source(), ORIGINAL.replace('className="cards"', 'className="cards row"'), 'made from the original, not from version 1');
@@ -231,7 +233,7 @@ test('versions that do not fit the code are asked for once more, with the reason
   assert.deepEqual((await editOf('n20')).versions.again, [1]);
 
   const edit = await settled('n20');
-  assert.deepEqual(edit.versions.list, [{ says: 'One row that scrolls' }, { says: 'Cards in a 2×2 grid' }, { says: 'A badge of its own' }]);
+  assert.deepEqual(edit.versions.list, [LISTED[1], LISTED[0], LISTED[2]]);
   assert.deepEqual([edit.status, edit.versions.again, edit.versions.live], ['landed', undefined, 2]);
   assert.equal(runs().length, from + 2);
   const run = runs().at(-1);
@@ -257,6 +259,29 @@ test('versions that do not fit the code are asked for once more, with the reason
   await call('POST', '/api/recall', { id: 'n22' });
   const stopped = await settled('n22');
   assert.deepEqual([stopped.status, stopped.versions.again, stopped.versions.list.map((version) => !version.notKept)], ['landed', undefined, [false, true]]);
+  await clear();
+});
+
+test('a version says what it reaches besides the element, and the page says when it does not run', async () => {
+  // The heading is only in the element. The badge is used in another file too, once the person has made one.
+  writeFiles(root, { 'src/parts/Badge.tsx': 'export const Badge = () => <b>new</b>;\n', 'src/Team.tsx': "import { Badge } from './parts/Badge';\nexport const Team = () => <p><Badge /></p>;\n" });
+  const bold = { says: 'A bold badge', changes: [{ file: 'src/parts/Badge.tsx', from: '<b>new</b>', to: '<b className="bold">new</b>' }] };
+  const edit = await made('n23', 2, [VERSIONS[0], bold]);
+  assert.deepEqual(edit.versions.list.map((version) => version.reach), [undefined, [{ component: 'Badge', places: 1 }]]);
+
+  const ran = (version, broken) => call('POST', '/api/versions/ran', { id: 'n23', version, broken });
+  await show('n23', 1);
+  await ran(1, 'x is not defined');
+  // Only the page that shows a version can tell.
+  await ran(2, 'x is not defined');
+  assert.deepEqual((await editOf('n23')).versions.list.map((version) => version.broken), ['x is not defined', undefined]);
+  await show('n23', 2);
+  assert.equal((await editOf('n23')).versions.list[0].broken, 'x is not defined', 'the mark stays when the person flips on');
+  await show('n23', 1);
+  await ran(1);
+  assert.equal((await editOf('n23')).versions.list[0].broken, undefined);
+  await show('n23', 0);
+  rmSync(join(root, 'src/Team.tsx'));
   await clear();
 });
 

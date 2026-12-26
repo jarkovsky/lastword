@@ -20,7 +20,7 @@ const MAX_SHEETS = 2;
 const MAX_COMPONENTS = 3;
 /** How many lines of the element are read for the classes and components it names. */
 const ELEMENT_LINES = 80;
-const SHEET = /\.(css|scss|sass|less)$/;
+export const SHEET = /\.(css|scss|sass|less)$/;
 const SKIPPED = new Set(['node_modules', '.git', '.lastword', '.next', '.vite', 'dist', 'build', 'out', 'coverage']);
 const EXTENSIONS = ['', '.tsx', '.jsx', '.ts', '.js', '/index.tsx', '/index.jsx', '/index.ts', '/index.js'];
 

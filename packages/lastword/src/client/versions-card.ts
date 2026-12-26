@@ -45,8 +45,11 @@ export class VersionsCard {
 
   /** Puts a version of a note on show, 0 the original, and marks it on the card. */
   show(id: string, number: number): void {
-    const { flip, popover, trials } = this.editor;
-    if (flip.of(id) !== number) flip.show(id, number);
+    const { flip, popover, styleReach, trials } = this.editor;
+    if (flip.of(id) !== number) {
+      styleReach.before();
+      flip.show(id, number);
+    }
     if (number) {
       // The page is the person's to use while it shows a version: the editor's tools step back, and the card stays.
       this.editor.setMode('off');

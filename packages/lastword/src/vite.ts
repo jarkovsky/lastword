@@ -133,6 +133,8 @@ export default function lastWord(options: HubChoices = {}): Plugin[] {
   const decided = new Map<string, Passed>();
   /** What a write of several files changed so far. The page gets it with the last of them, as one update. */
   const held = new Set<EnvironmentModuleNode>();
+  /** The files that a running page replaces by themselves when they change. */
+  const replaced = new WeakSet<EnvironmentModuleNode>();
 
   const passed = (file: string, timestamp: number): Passed => {
     const key = `${timestamp} ${file}`;
@@ -240,7 +242,12 @@ export default function lastWord(options: HubChoices = {}): Plugin[] {
       // A page that runs a file which is gone would ask for it again, in vain. What used it is told of as well.
       const left = type === 'delete' ? fresh.filter((module) => module.file !== file) : fresh;
       if (this.environment.name !== 'client') return left;
-      for (const module of left) held.add(module);
+      for (const module of left) {
+        if (module.isSelfAccepting) replaced.add(module);
+        // Vite takes that back when an import in it was not found, and would load the page again for what comes after.
+        else if (!module.transformResult && replaced.has(module)) module.isSelfAccepting = true;
+        held.add(module);
+      }
       if (more) return [];
       // Vite loads the page again for a file of HTML, unless something else came with it.
       const all = file.endsWith('.html') ? [] : [...held];

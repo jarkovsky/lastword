@@ -221,6 +221,18 @@ export interface Version {
   says: string;
   /** Why it cannot be put in the code: a change of it does not fit the code as it is. */
   notKept?: Refusal;
+  /** The components it changes that are also used away from the element. */
+  reach?: Reach[];
+  /** It changes a style sheet. What its rules apply to besides the element, only the page can tell. */
+  styles?: boolean;
+  /** What the page or its dev server said when the version did not run. */
+  broken?: string;
+}
+
+/** A component that is also used in other places, and in how many. */
+export interface Reach {
+  component: string;
+  places: number;
 }
 
 /**

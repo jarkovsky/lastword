@@ -24,7 +24,8 @@ When a retyped text goes to the agent, its card says why in one line, such as "t
 | It says | It means |
 |---|---|
 | Done, says the agent | Look at the result, then answer, resolve or reject it. |
-| Done by Last Word | It did what you asked itself, such as keeping the version you picked. |
+| Done by Last Word | It kept the version you chose. You can still answer or reject the note. |
+| Sent. It waits while version 2 is in the code | The agent gets it once that version is out, or you have chosen it. |
 | Stopped. The code has its changes | You stopped the agent half way. Resolve to keep what is there, or reject it. |
 | Put back by Last Word | You rejected it, and the code is as it was. |
 | Put back, says the agent | The same, done by the agent. |
@@ -41,3 +42,5 @@ When a retyped text goes to the agent, its card says why in one line, such as "t
 | Version 2 is in the code now | It is the one your page shows. |
 | Version 2 is still in the code | A file changed since, so Last Word did not take the version out. The card names the file. |
 | Putting the code back | The agent takes that version out, because Last Word was not certain it could. |
+
+On the tabs of the versions, a dot marks the one in your code, a red mark one that did not run, and a line through the number one that does not fit your code. A number that pulses is being made.

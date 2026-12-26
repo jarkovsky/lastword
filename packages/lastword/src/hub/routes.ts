@@ -15,9 +15,10 @@ import type { HubOptions } from './server.js';
 
 /** A request that carries a clip, its pictures and film each as text, and the words with them. */
 const MAX_CLIP_BODY = Math.ceil((MAX_CLIP_BYTES * 4) / 3) + 64 * 1024;
-/** How long the name of a tab and the path of a page may be. */
+/** How long the name of a tab and the path of a page may be, and what a page says of a version that does not run. */
 const MAX_TAB = 64;
 const MAX_PAGE = 2000;
+const MAX_BROKEN = 300;
 /** How long an address that opens a film works: long enough to watch a ten-second film a few times. */
 export const FILM_ADDRESS_MS = 5 * 60 * 1000;
 /** How long a ticket to open the stream of events is good for, and how many wait to be used at most. */
@@ -132,6 +133,7 @@ export function routesOf(parts: Parts, runner: Runner | null, options: HubOption
     'POST /api/versions/use': ({ body }) => rounds.use(said(body.id), Number(body.version)) ?? refuse(409, 'Only a version that is ready to compare can be used.'),
     'POST /api/versions/show': ({ body }) =>
       trial.show(said(body.id), Number(body.version) || 0, said(body.tab, MAX_TAB), said(body.page, MAX_PAGE)) ?? refuse(409, 'Only a version that is there to compare can be shown.'),
+    'POST /api/versions/ran': ({ body }) => ok(rounds.ran(said(body.id), Number(body.version), said(body.broken, MAX_BROKEN) || undefined)),
     'POST /api/versions/keep': ({ body }) => ({ gone: rounds.keepOriginal(said(body.id)) }),
     'POST /api/variations': ({ body }) => (body.id && body.text ? work.saveVariation(body as VariationRequest) : refuse(400, 'A variation request needs an id and a text.')),
     'DELETE /api/variations/:id': ({ params }) => ok(work.removeVariation(params[0])),

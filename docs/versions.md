@@ -16,10 +16,12 @@ In the box of a note, switch on **Ask for versions**. You get three; choose from
 
 The agent works the versions out in one go and changes none of your files. Each version is real code. Last Word puts one at a time into your source files while you look at it, and your running page shows it. Nothing is a picture: hover it, click it, open its menus, resize the window.
 
-- The first version shows by itself as soon as it is there, if the note's card is open. The others follow.
+- The first version shows by itself as soon as it is there, if you keep the note's card open. The others follow.
 - <kbd>←</kbd> and <kbd>→</kbd> flip. Each press swaps the version in your files for the next one, and the page follows without loading again. The first tab, or <kbd>O</kbd> held, is your code as it was.
-- **Use this one** keeps the version you see. It is already in your code, so nothing more is written. The note then waits for you to answer, resolve or reject it like any other.
+- **Use this one** keeps the version you see. It is already in your code, so nothing more is written. The note is done. It stays in the list until you clear it, so you can still answer or reject it.
 - **Keep the original** ends the note with your code as it was, byte for byte.
+
+Both are decisions: the [next note that waits](notes.md#go-through-what-waits) opens.
 
 What the rest of your page holds stays where the framework keeps it: a form you filled in, a dialog that is open. What is inside the element you compare starts anew when its code changes.
 
@@ -40,15 +42,24 @@ What your code was is saved before a version goes in. If that cannot be done, fo
 
 Last Word swaps or takes out a version only if every file it changed is still exactly as it put it in. If you saved one of them meanwhile, it writes nothing, and the card names the file. **Use this one** then keeps the code as it is, and **Put the code back** asks the agent to undo the version. If you undid the version yourself, for example with `git checkout`, it is out.
 
-You can go on meanwhile. A text you retype, or another note you reject, is written into your code without the version, and the version is put in again. If it no longer fits, it stays out and its tab says why. Nothing is sent to the agent while a version is in your code: that goes out once you have decided.
+You can go on meanwhile. A text you retype, or another note you reject, is written into your code without the version, and the version is put in again. If it no longer fits, it stays out and its tab says why. The agent gets nothing while a version is in your code: what you send goes out once the version is out or you have chosen it. The agent's card then says "1 waiting for version 2".
+
+### What else a version changes
+
+The card says when the version you look at changes more than its element:
+
+- **A component used elsewhere:** "It also changes Card in 3 other places."
+- **A style rule that applies to other elements too:** "It also changes 5 other elements on this page."
+
+It says only what it is certain of, so there can be more. A component is looked up in your code, but one wrapped in a call such as `memo()` is not. Style rules are looked up on the page you are on.
 
 ### When a version does not fit or does not run
 
-A version that does not fit your code is made once more, and its tab shows that it is being worked on. You can look at the others meanwhile. If it still does not fit, its tab is struck through and says why.
+A version that does not fit your code is made once more, and its tab shows that it is being worked on. You can look at the others meanwhile. If it still does not fit, its tab is struck through and says why. Click that tab to try it again, for example after you changed the file back.
 
 A version is made from your code as it was when you asked. If you change a file afterwards, a version that touches it is made again from your new code, where what it replaces still stands there. Where it does not, its tab is struck through and says why.
 
-A version can be wrong code: it may not compile, or break the page. Flip to another, or to the original, and the page is right again. The card stays open for that, even when the element it belongs to is gone from the page.
+A version can be wrong code: it may not compile, or break the page. Its tab then gets a red mark, and the card says what went wrong. Flip to another, or to the original, and the page is right again. The card stays open for that, even when the element it belongs to is gone from the page.
 
 ### Other agents
 

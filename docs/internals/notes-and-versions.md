@@ -25,8 +25,9 @@ Both hold on a page that was loaded since.
 
 `Decisions` in `src/client/decisions.ts` keeps the order, what was decided and what was put off. Tests: `test/browser/to-decide.test.js`, and "resolving a note leads to the next one" in `next.test.js`.
 
-- **What waits** is a note that an agent has answered, a rejection that could not be put back, and versions of a text to pick from (`waits` in `src/client/status.ts`).
-- **What counts as a decision** is **Resolve**, **Reject**, **Keep the original**, and picking from the versions of a text. An answer to the agent is not, and neither is **Use this one** on a note: the person goes on with the same note.
+- **What waits** is a note that an agent has answered or said versions for, a rejection or a version that could not be put back, and versions of a text to pick from (`waits` in `src/client/status.ts`).
+- **What counts as a decision** is **Resolve**, **Reject**, **Use this one**, **Keep the original**, and picking from the versions of a text. An answer to the agent is not: the person goes on with the same note.
+- **A note whose version was chosen is done** (`versionChosen` in `src/client/status.ts`). It is kept until it is cleared, so that it can still be rejected. Answered, it is a note like any other, and what the agent makes of it is to decide again.
 - **The order** is the one the page is read in, from the note that was decided and then from the top. After it come notes whose element is not on the page, then other pages, and last what was skipped.
 - **A rejection holds nothing up.** The next one opens while the code is put back. If that fails, the note waits again.
 - **Nothing typed is lost.** `Decisions.open` leaves the page only when nothing on it would go: no unsent words, no recording, and no words typed into a field of the app. Otherwise it says why and opens the list. Someone who is typing in the page when a decision lands is left alone.
@@ -86,9 +87,9 @@ A note can ask for two to four versions (`Edit.versions`). There is no second ro
 
 **What does not fit is asked for once more**, with the reason, and never a third time. Claude Code gets a second run for those alone (`Runner.makeVersions`), with the files as they are without any version, since the person may have one on show. The others can be looked at meanwhile, and `versions.again` says which are being made again. An agent of the person's own hears it in the answer of `report_edits`. It reads the files itself, so no version may be in them, and the page is shown none before its second report (`Rounds.leftOff`).
 
-**No other work while a version is in the code** (`versions.live`). The page cannot dismiss or overwrite that note. Work that is sent meanwhile waits (`Work.offered`).
+**No other work while a version is in the code** (`versions.live`). The page cannot dismiss or overwrite that note. Work that is sent meanwhile waits (`Work.offered`), and the head of the agent's card says for which version (`waitsFor` in `src/client/status.ts`).
 
-**Use this one** leaves the version in the code, or puts it in. No agent is needed. After that the note is like any other, and a rejection puts the code back from the record of the version.
+**Use this one** leaves the version in the code, or puts it in. No agent is needed. A rejection afterwards puts the code back from the record of the version.
 
 ### The version on show is the code
 
@@ -117,6 +118,24 @@ More rules:
 - **The page is the person's while a version is on show.** The editor's tools step back (`VersionsCard.show`), and the card stays open over clicks on the page.
 - **Recording a clip is not hiding the editor.** The version stays in, to be recorded, and its card comes back afterwards.
 - **A flip is not news.** It is no line of the activity and is not told to agents. Only **Use this one** is (`Ledger.tellAgents`).
+
+### A version that does not run
+
+Code that does not parse is not offered at all. The rest only the page can tell (`Ran` in `src/client/ran.ts`). It tells the hub, which keeps it (`Version.broken`), so the mark outlives the page.
+
+- **It does not compile:** Vite says so to the page (`PageCode.broken`). It counts only if it was said after the version went in. Under Next.js it is read from Next's own dialog.
+- **It breaks the page:** the note's element is gone, and an error that nothing caught came since, or the page is empty. An element that is only gone may be what the version is about, and nothing is said.
+
+A version that is marked can still be flipped to and used. The mark goes when the page shows the element with it after all.
+
+Vite loads the page again for the change that follows an import it could not find. The plugin keeps it from that for writes of the hub (`replaced` in `src/vite.ts`), since stepping away from a version must not cost the person their page.
+
+### What a version changes besides the element
+
+- **Components** (`src/hub/reach.ts`), when the version is said: which components its changes are in, and where else in the code those are used. A use on the way to the element does not count, nor one inside a component that only the element uses, nor one in a test or a story. The code is read without any version.
+- **Style rules** (`src/client/reach.ts`), on the page, for a version that changes a style sheet (`Version.styles`): the rules the page has with the version, held against those it had before. The elements outside the note's that the changed rules apply to are counted, in any state such as `:hover`. A rule for the whole page counts as that. Nothing is said when the page was loaded with the version, until the original has been on show.
+
+The card says it on the line of the version, which keeps its size. Never add a line for it: the card would move while the person flips.
 
 ### Comparing versions
 

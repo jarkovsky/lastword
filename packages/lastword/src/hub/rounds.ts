@@ -1,8 +1,12 @@
-import { type Edit, type EditResult, type Reported, type SaidVersion, type Versions, inRound, offered, versionsToAsk } from '../shared/protocol.js';
+import type { ProjectIndex } from '../core/project.js';
+import { type Change, type Edit, type EditResult, type Reported, type SaidVersion, type Version, type Versions, inRound, offered, versionsToAsk } from '../shared/protocol.js';
 import { plainTry } from '../shared/why.js';
 import { type Edits, type InRound, listOf, pinned, withAgent } from './edits.js';
+import { SHEET } from './handed.js';
 import type { Ledger } from './ledger.js';
 import type { Notes } from './notes.js';
+import { reachOf } from './reach.js';
+import type { FileTurn } from './record.js';
 import { parsed } from './said.js';
 import { OUT_OF_CODE, type Trial, settle } from './trial.js';
 
@@ -31,6 +35,7 @@ export class Rounds {
 
   constructor(
     private readonly edits: Edits,
+    private readonly index: ProjectIndex,
     private readonly ledger: Ledger,
     private readonly notes: Notes,
     private readonly trial: Trial,
@@ -56,13 +61,33 @@ export class Rounds {
     for (const [index, number] of numbers.slice(0, all.length).entries()) {
       if (versions.again ? !versions.again.includes(number) : versions.list[number - 1]) continue;
       const { says, changes } = all[index];
-      const { incomplete: notKept } = parsed(this.trial.workOut(changes));
+      const { incomplete: notKept, files } = parsed(this.trial.workOut(changes));
       this.ledger.setVersion(edit.id, number, changes);
-      versions.list[number - 1] = { says: says || `Version ${number}`, ...(notKept ? { notKept } : {}) };
+      versions.list[number - 1] = { says: says || `Version ${number}`, ...(notKept ? { notKept } : this.reach(edit, changes, files)) };
       versions.again = versions.again?.filter((one) => one !== number);
       edit.updatedAt = Date.now();
       this.edits.log('say', `Version ${number}: ${says}${notKept ? ' (does not fit the code)' : ''}`);
     }
+    this.edits.changed();
+  }
+
+  /** What a version changes that is used away from the note's element as well, looked up in the code without any version. */
+  private reach(edit: InRound, changes: Change[], files: FileTurn[]): Pick<Version, 'reach' | 'styles'> {
+    const { target } = this.trial.without(edit) ?? {};
+    const textOf = (file: string): string | null | undefined => {
+      const turn = files.find((one) => one.file === file);
+      return turn ? turn.before : this.trial.before(file);
+    };
+    const reach = target ? reachOf(this.index, changes, target, textOf) : [];
+    return { ...(reach.length ? { reach } : {}), ...(files.some(({ file }) => SHEET.test(file)) ? { styles: true } : {}) };
+  }
+
+  /** The page that shows a version says that it does not run, and what was said of it, or that it runs after all. */
+  ran(id: string, number: number, broken?: string): void {
+    const edit = this.edits.get(id);
+    const version = edit && inRound(edit) && edit.versions.live === number ? edit.versions.list[number - 1] : undefined;
+    if (!version || version.broken === broken) return;
+    version.broken = broken;
     this.edits.changed();
   }
 

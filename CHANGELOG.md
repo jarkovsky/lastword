@@ -16,10 +16,13 @@ After an update, restart your dev server.
 - **Your code is safe under a version.** One version is in your code at a time, in the whole project. What was there is on disk before it goes in, and comes back byte for byte, also after a crash.
 - A text you retype, or another note you reject, is written at once while a version is on show. The version steps aside for it.
 - A version that does not fit your code is asked for once more by itself. Versions work in files with Windows line ends.
+- **A version that does not run says so.** Its tab gets a red mark, and the card says what went wrong. Flip on, and the page is right again without loading.
+- **A version that changes more than its element says so:** a component that is also used elsewhere, or a style rule that applies to other elements on the page.
+- While a version is in your code, the agent's card says what waits for it.
 - An editor that you left open is there sooner on the first load after an update. The browser asks for all of its scripts at once.
 - **Hold to see original** no longer stays away from a note's card that you closed and opened again while the picture was on its way.
 - **Nothing the editor draws is cut off by the edge of the window**, also when you edit a header at the very top. A card that has no room beside its text scrolls inside itself, and does not cover the text.
-- **What waits for you to decide is a list to go through.** When you resolve or reject a note, the next one opens, also when it is on another page of your app. The list says how many are left and what you have decided. **Skip** leaves one for the end.
+- **What waits for you to decide is a list to go through.** When you resolve or reject a note, or choose one of its versions or the original, the next one opens, also when it is on another page of your app. The list says how many are left and what you have decided. **Skip** leaves one for the end.
 
 ## 0.6.0 (2026-12-26)
 

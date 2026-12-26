@@ -88,7 +88,7 @@ describe('a version of a server component', () => {
   test('is sent by the server when flipped to, and gone when another is', async (page, t) => {
     plan({ mode: 'apply', delay: 300, versions: VERSIONS });
     await build(page);
-    assert.deepEqual((await edits())[0].versions.list, VERSIONS.map(({ says }) => ({ says })));
+    assert.deepEqual((await edits())[0].versions.list.map(({ says }) => says), VERSIONS.map(({ says }) => says));
     await page.evaluate(() => (window.__kept = true));
     const first = await showFirst(page);
 

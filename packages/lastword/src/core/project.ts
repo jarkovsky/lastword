@@ -189,6 +189,11 @@ export class ProjectIndex implements Files {
     return [];
   }
 
+  /** The files with an element of this name, as it is written there. */
+  using(tag: string): string[] {
+    return [...this.files].flatMap(([file, { analysis }]) => ([...(analysis?.elements.values() ?? [])].some((element) => element.tag === tag) ? [file] : []));
+  }
+
   /** How many places in source hold exactly this text. */
   count(text: string): number {
     this.refresh();

@@ -66,14 +66,18 @@ export class Decisions implements Part {
     this.waiting = this.inOrder();
     if (!popover.card) this.at = null;
 
-    // Whatever was pressed, a note is decided on when it goes from its open card, or is turned down there.
+    // Whatever was pressed, a note is decided on when it goes from its open card, is turned down there, or has its version.
     const before = this.judged;
     this.judged = new Map();
     let done: Decided | null = null;
     for (const id of popover.card?.ids ?? []) {
       const was = before.get(id);
       const now = session.edits.get(id);
-      if (was && (!now || (now.undo && !was.undo))) done = { id, text: shorten(was.note ?? ''), how: now ? 'Rejected' : inRound(was) ? 'Original kept' : 'Resolved' };
+      const chosen = was && inRound(was) ? now?.versions?.chosen : undefined;
+      if (was && (!now || chosen || (now.undo && !was.undo))) {
+        const how = chosen ? `Version ${chosen} used` : now ? 'Rejected' : inRound(was) ? 'Original kept' : 'Resolved';
+        done = { id, text: shorten(was.note ?? ''), how };
+      }
       else if (now && (was || waits(now))) this.judged.set(id, waits(now) ? now : was!);
     }
 
@@ -151,10 +155,14 @@ export class Decisions implements Part {
   }
 
   private goOn(done: Decided, order: Waiting[]): void {
-    const { session, toast } = this.editor;
+    const { popover, session, toast } = this.editor;
     this.keep([...this.decided.filter((one) => one.id !== done.id), done], this.later);
     const next = this.after(done.id, order);
-    if (!next) return toast.show('All decided');
+    if (!next) {
+      // Nothing is left to do on the card of a note whose version was chosen. One that was turned down shows its code going back.
+      if (session.edits.get(done.id)?.versions?.chosen && !session.edits.get(done.id)?.undo) popover.close();
+      return toast.show('All decided');
+    }
     // Whoever is typing in the page by now is left alone.
     if (!session.typing.active) this.open(next);
   }

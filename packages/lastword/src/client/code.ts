@@ -42,11 +42,14 @@ export class Code {
   private readonly asked = new Set<number>();
   /** Whether what the page missed was asked for once more since it last had everything. */
   private askedAll = false;
+  /** When the dev server last said that the code does not compile, by `performance.now()`. */
+  brokenAt = 0;
   /** Looks again whether a write that is waited for has arrived. */
   private readonly waiting = new Set<() => void>();
 
   constructor(private readonly session: Session) {
     window.addEventListener(CODE_EVENT, () => {
+      if (this.broken) this.brokenAt = performance.now();
       this.heard();
       session.later(0);
     });
@@ -102,6 +105,11 @@ export class Code {
   /** The code does not compile now, so the page runs what it had: what the dev server said of it. */
   get broken(): string | undefined {
     return window.__lastWordCode?.broken;
+  }
+
+  /** The last write there is. */
+  get written(): number | undefined {
+    return this.state?.written;
   }
 
   /** Whether the page has write `number`: nothing it runs is older. */

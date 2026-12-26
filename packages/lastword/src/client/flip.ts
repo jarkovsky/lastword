@@ -3,6 +3,8 @@ import type { Editor } from './editor.js';
 
 /** How long a page is given to draw the version that was put in the code. */
 const SETTLE_MS = 3000;
+/** The same when nothing tells that it has, as under Turbopack: after that long, what it shows is taken for the version. */
+const DRAWN_MS = 1500;
 
 /**
  * Which version of a note is on show: the one its code holds, so the page itself shows it, to hover, click and
@@ -17,9 +19,12 @@ export class Flip {
   private asking = false;
   /** The write that put the last version in, or took it out. */
   private write: number | undefined;
-  private askedAt = -SETTLE_MS;
+  /** When a version was last asked for, by `performance.now()`. */
+  askedAt = -SETTLE_MS;
   /** The notes whose first version was put on show by itself, or whose person flipped. */
   private readonly begun = new Set<string>();
+  /** The notes whose card was open before there was a version to look at. */
+  private readonly awaited = new Set<string>();
   /** The most room the element has taken on this card, whichever version was on show. */
   private most: { id: string; width: number; height: number } | null = null;
 
@@ -37,6 +42,16 @@ export class Flip {
   /** Whether a version was asked for a moment ago: the page may still be on its way to it. */
   get justAsked(): boolean {
     return this.asking || performance.now() - this.askedAt < SETTLE_MS;
+  }
+
+  /** Whether the page shows what was put in the code last for a note. */
+  drawn({ code: write }: Edit): boolean {
+    const { session } = this.editor;
+    if (session.code.shows(write)) return true;
+    if (session.code.told) return false;
+    const left = this.askedAt + DRAWN_MS - performance.now();
+    if (left > 0) session.later(left);
+    return left <= 0;
   }
 
   /** Puts a version of a note in the code, in place of the one that is there. 0 takes it out. */
@@ -88,13 +103,15 @@ export class Flip {
   }
 
   /**
-   * The version to put on show by itself, if there is one: the first that fits, while the others are still being
-   * made and the person has not flipped yet. They asked to see versions, and need not wait for the rest.
+   * The version to put on show by itself, if there is one: the first that fits, once it comes while the note's card is
+   * open. The person asked to see versions, and need not wait for the rest. A card opened on versions that are all there
+   * shows the original first.
    */
   first(edit: Edit | undefined): number | undefined {
-    if (!edit || !inRound(edit) || this.begun.has(edit.id)) return undefined;
+    if (!edit || !inRound(edit) || this.begun.has(edit.id) || edit.page !== this.editor.session.page) return undefined;
     const [first] = offered(edit);
     const making = edit.status === 'working' && edit.versions.turn === 'make';
-    return making && !edit.versions.live && edit.page === this.editor.session.page ? first : undefined;
+    if (!first && making) this.awaited.add(edit.id);
+    return !edit.versions.live && (making || (edit.status === 'landed' && this.awaited.has(edit.id))) ? first : undefined;
   }
 }

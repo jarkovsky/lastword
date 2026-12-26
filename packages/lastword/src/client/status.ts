@@ -17,6 +17,15 @@ export const comparing = (edit: Edit): boolean => inRound(edit) && edit.status !
 /** Whether the code holds a version of a note that the person has not chosen: one tried, or one left in. */
 export const versionInCode = (edit: Edit): boolean => !!edit.versions?.live && !edit.versions.chosen;
 
+/** The version in the code that what was sent waits for: an agent gets no other work while the code holds one. */
+export function waitsFor({ edits }: HubState): number | undefined {
+  const holder = edits.find(versionInCode);
+  return holder && edits.some((edit) => edit.status === 'sent' && edit !== holder) ? holder.versions!.live : undefined;
+}
+
+/** Whether the person chose a version of a note, and nothing was asked of it since. */
+const versionChosen = (edit: Edit): boolean => !!edit.versions?.chosen && !!edit.direct;
+
 /** A text on one line, cut to so many characters. */
 export function shorten(text: string, length = 60): string {
   const flat = normalize(text);
@@ -24,13 +33,13 @@ export function shorten(text: string, length = 60): string {
 }
 
 /**
- * Whether what an agent made of a note waits for the person's yes or no. Until they resolve it,
- * reject it or answer it, the note is unfinished: it keeps its marker and is not cleared with the rest.
+ * Whether what an agent made of a note waits for the person's yes or no. Until they resolve it, reject it, answer it
+ * or choose one of its versions, the note is unfinished: it keeps its marker and is not cleared with the rest.
  */
-export const toDecide = (edit: Edit): boolean => edit.kind === 'note' && !aboutPage(edit) && edit.status === 'landed' && !edit.undo;
+export const toDecide = (edit: Edit): boolean => edit.kind === 'note' && !aboutPage(edit) && edit.status === 'landed' && !edit.undo && !versionChosen(edit);
 
-/** Whether a note is on the list of what is to decide: also one that was turned down and could not be put back. */
-export const waits = (edit: Edit): boolean => toDecide(edit) || (edit.kind === 'note' && !!edit.undo && edit.status === 'failed');
+/** Whether a note is on the list of what is to decide: also one whose code, or whose version, could not be put back. */
+export const waits = (edit: Edit): boolean => toDecide(edit) || (edit.kind === 'note' && edit.status === 'failed' && (!!edit.undo || versionInCode(edit)));
 
 /** Whether there is nothing left to do about a change. */
 export const isDone = (edit: Edit): boolean => edit.status === 'landed' && !toDecide(edit);
@@ -60,7 +69,8 @@ function versionsLine(edit: Edit): string | null {
   return null;
 }
 
-export function statusLine(edit: Edit, agent: HubState['agent']): string {
+export function statusLine(edit: Edit, state: HubState): string {
+  const { agent } = state;
   const versions = versionsLine(edit);
   if (versions) return versions;
   switch (edit.status) {
@@ -69,6 +79,7 @@ export function statusLine(edit: Edit, agent: HubState['agent']): string {
     case 'sent':
       // A retyped text may yet be written by the dev server itself: it is the agent's once the hub says why.
       if (edit.kind === 'text' && !edit.notWritten) return 'Sent';
+      if (waitsFor(state)) return `Sent. It waits while version ${waitsFor(state)} is in the code`;
       if (agent.waiting) return 'Sent. Your agent is picking it up';
       if (agent.own?.enabled && agent.own.available) return 'Sent. Claude Code is starting';
       return agent.connected ? 'Sent. Waiting for your agent' : 'Sent. No agent is there to take it';
@@ -110,6 +121,8 @@ export interface Tally {
   edits: Edit[];
   pending: number;
   sent: number;
+  /** The version in the code that these wait for. */
+  waitsFor?: number;
   /** With the agent. */
   moving: number;
   /** The agent is done with these: the page has yet to show them. */
@@ -128,6 +141,7 @@ export function tally(state: HubState): Tally {
     edits,
     pending: count('pending'),
     sent: count('sent'),
+    waitsFor: waitsFor(state),
     moving: count('working'),
     checking: count('applied'),
     bad: count('failed', 'mismatch'),

@@ -17,6 +17,8 @@ import { Peek } from './peek.js';
 import { Pointing } from './pointing.js';
 import { Popover } from './popover.js';
 import { Rail } from './rail.js';
+import { Ran } from './ran.js';
+import { StyleReach } from './reach.js';
 import { Session } from './session.js';
 import { Spots } from './spots.js';
 import { Stage } from './stage.js';
@@ -58,6 +60,7 @@ export class Editor {
   readonly wordings: Wordings;
   readonly peek: Peek;
   readonly flip: Flip;
+  readonly styleReach: StyleReach;
 
   readonly outbox: Outbox;
   readonly clips: Clips;
@@ -92,6 +95,7 @@ export class Editor {
     this.popover = new Popover(this);
     this.peek = new Peek(this);
     this.flip = new Flip(this);
+    this.styleReach = new StyleReach(this);
     this.versionsCard = new VersionsCard(this);
     this.elementCards = new ElementCards(this);
     this.decisions = new Decisions(this);
@@ -105,7 +109,7 @@ export class Editor {
     launcher.el.before(h('slot'), agentCard.el, toast.el, rail.el);
     launcher.el.after(clips.recorder.el, stage.tips.el);
     const button = { update: () => launcher.update(this.session.state, this.session.edits.online, this.open) };
-    stage.parts = [clips, button, this.decisions, agentCard, this.pointing, this.textTool, this.markers, this.trials, this.elsewhere, this.peek, this.popover, rail, this.outbox];
+    stage.parts = [clips, button, this.decisions, agentCard, this.pointing, this.textTool, this.markers, this.trials, new Ran(this), this.elsewhere, this.peek, this.popover, rail, this.outbox];
 
     window.addEventListener('resize', () => {
       agentCard.spot.place();
