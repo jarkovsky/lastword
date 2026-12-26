@@ -1,21 +1,25 @@
 import assert from 'node:assert/strict';
-import { statSync, writeFileSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
-import { Demo, cardButton, click, clickMarker, markerDot, noteField, pictures, point, switchOn, ui, until, viteDev } from './support.js';
+import { describe } from 'node:test';
+import { until } from '../support.js';
+import { viteDemo } from './support/demo.js';
+import { click, clickMarker, point } from './support/input.js';
+import { cardButton, markerDot, pictures, ui } from './support/ui.js';
+import { askForVersions, head, inFeatures, tab } from './support/versions.js';
 
 /**
- * Versions of an element that are tried in the code itself, on the Vite demo with a real mouse and keyboard. The dev
- * server writes into the code here, as it does for a person: it takes each version out once it is pictured, puts the
- * one the person tries in, and takes it out again when they walk away. `support.js` says what these tests need.
+ * Versions of an element that are tried in the code itself. The dev server writes into the code here, as it does for
+ * a person: it takes each version out once it is pictured, puts the one the person tries in, and takes it out again.
  */
 
+const demo = viteDemo();
+const { api, edits, open, plan, read, test, write } = demo;
+
 const source = 'src/App.tsx';
-const demo = await Demo.prepare('vite-demo');
-const { skip, api, edits, recorded, plan, open, tidy, read } = demo;
-const TIMEOUT = 120_000;
 const HEADING = 'Everything you need to succeed';
 const BAND = 'rgb(254, 243, 199)';
+
 /** How long a page may be gone before the version it tried comes out: the hub's grace for a reload, and a little. */
 const GONE = 8_000 + 4_000;
 
@@ -24,11 +28,13 @@ const VERSIONS = [
   { says: 'A warm band behind it', changes: [{ file: source, from: '<section className="features" id="features">', to: `<section className="features" id="features" style={{ background: '#fef3c7' }}>` }] },
   { says: 'A heading that says more', changes: [{ file: source, from: `<h2>${HEADING}</h2>`, to: '<h2>Everything you need to get paid on time</h2>' }] },
 ];
+
 const holds = {
   1: (code) => code.includes('repeat(2, 1fr)'),
   2: (code) => code.includes("background: '#fef3c7'"),
   3: (code) => code.includes('get paid on time'),
 };
+
 /** Whether the real element shows each version (`real`). */
 const shows = {
   1: (now) => now.columns === 2,
@@ -36,27 +42,9 @@ const shows = {
   3: (now) => now.heading === 'Everything you need to get paid on time',
 };
 
-before(() => demo.start(viteDev));
-after(() => demo.stop());
-
-/** Pins a note to the features section that asks for `count` versions, and sends it. */
-async function askForVersions(page, count) {
-  await switchOn(page, 'note');
-  const heading = await point(page.locator('section.features h2'), 0.5, 1);
-  await page.mouse.click(heading.x, heading.y + 10);
-  await noteField(page).waitFor();
-  await page.keyboard.type('Show the features in another way');
-  await click(page, ui(page, '.ask .go'));
-  for (let at = 3; at !== count; at += count > at ? 1 : -1) await click(page, ui(page, `.ask .stepper button[aria-label="${count > at ? 'More' : 'Fewer'}"]`));
-  await page.keyboard.press('Enter');
-  await noteField(page).waitFor({ state: 'detached' });
-  await recorded();
-  await click(page, ui(page, '.dock .send'));
-}
-
-const tab = (page, label) => ui(page, `.popover .versions .tab:text-is("${label}")`);
 const note = async () => (await edits())[0];
 const features = (page) => page.locator('section.features');
+
 /** What the real element shows now, not a picture of it. */
 const real = (page) =>
   features(page).evaluate((element) => ({
@@ -65,6 +53,7 @@ const real = (page) =>
     heading: element.querySelector('h2').textContent,
     veiled: !!element.closest('[data-lw-veiled]') || element.hasAttribute('data-lw-veiled'),
   }));
+
 /**
  * The dot on the tab of the version in the code and the one before the line that says so, and the ink and the ink's
  * text of the tone the editor is in, all as the browser paints them.
@@ -89,8 +78,9 @@ const liveMark = (page) =>
       inkText: paint('var(--ink-text)'),
     };
   });
-const head = (page) => ui(page, '.popover .item .head').textContent();
+
 const meta = (page) => ui(page, '.popover .item .meta').textContent();
+
 /** The lines under the note on its card, or nothing when it has none: the card draws them only when there are some. */
 const metaNow = (page) => ui(page, '.popover .item .meta').evaluateAll((all) => all.map((one) => one.textContent).join(''));
 const runsSince = (from) => demo.lines('claude.jsonl').slice(from).map((run) => JSON.parse(run.prompt.slice(run.prompt.lastIndexOf('\n{\n') + 1)).edits[0]);
@@ -98,7 +88,7 @@ const runsSince = (from) => demo.lines('claude.jsonl').slice(from).map((run) => 
 /** Has `count` versions built and pictured, and opens the note's card with all of them ready to look at. */
 async function ready(page, count) {
   await features(page).evaluate((element) => element.scrollIntoView({ block: 'start' }));
-  await askForVersions(page, count);
+  await askForVersions(demo, page, await inFeatures(page), 'Show the features in another way', count);
   await until(async () => (await note())?.status === 'landed', 'the versions to be ready', 60_000);
   assert.equal(read(source), demo.original[source]);
   await clickMarker(page, features(page), 'A note');
@@ -118,11 +108,10 @@ async function tryIt(page, number) {
   await until(async () => shows[number](await real(page)), `the page to show version ${number}`);
 }
 
-test('versions are built and taken out by the dev server one by one, flipped as pictures with nothing written, tried in the code, and the one tried is kept as it is', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 300, versions: VERSIONS });
-  const page = await open();
-  const from = demo.lines('claude.jsonl').length;
-  try {
+describe('a version being tried', () => {
+  test('versions are built and taken out by the dev server one by one, flipped as pictures with nothing written, tried in the code, and the one tried is kept as it is', async (page) => {
+    plan({ mode: 'apply', delay: 300, versions: VERSIONS });
+    const from = demo.lines('claude.jsonl').length;
     await ready(page, 3);
     const { id } = await note();
     // Each version was built from the code as it was, which means the one before had been taken out, and the agent
@@ -184,15 +173,10 @@ test('versions are built and taken out by the dev server one by one, flipped as 
     await click(page, cardButton(page, 'Reject'));
     await until(() => read(source) === demo.original[source], 'the code to be back');
     assert.equal(demo.lines('claude.jsonl').length, runs);
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('"Use this one" from a picture has the dev server put that version in, and "Keep the original" takes a version being tried out', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
-  const page = await open();
-  try {
+  test('"Use this one" from a picture has the dev server put that version in, and "Keep the original" takes a version being tried out', async (page) => {
+    plan({ mode: 'apply', delay: 100, versions: VERSIONS });
     await ready(page, 2);
     await click(page, tab(page, '1'));
     const runs = demo.lines('claude.jsonl').length;
@@ -211,15 +195,10 @@ test('"Use this one" from a picture has the dev server put that version in, and 
     await until(async () => (await edits()).length === 0, 'the note to be done');
     assert.equal(read(source), demo.original[source]);
     await until(async () => (await real(page)).band !== BAND, 'the page to show the code as it was');
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('walking away takes the version out: hiding the editor, and closing the page, but not loading it again', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
-  let page = await open();
-  try {
+  test('walking away takes the version out: hiding the editor, and closing the page, but not loading it again', async (page) => {
+    plan({ mode: 'apply', delay: 100, versions: VERSIONS });
     await ready(page, 2);
     await tryIt(page, 2);
     // Hidden, the editor shows no version.
@@ -250,15 +229,10 @@ test('walking away takes the version out: hiding the editor, and closing the pag
     await page.goto(demo.url);
     await ui(page, '.rail').waitFor();
     assert.equal((await note()).versions.live, undefined);
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('a version being tried outlives its card: closed, it stays in the code, through a load of the page too, and the marker carries the dot of its tab; opened again, the card shows it; flipped, the original is back and the dot goes', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
-  const page = await open();
-  try {
+  test('a version being tried outlives its card: closed, it stays in the code, through a load of the page too, and the marker carries the dot of its tab; opened again, the card shows it; flipped, the original is back and the dot goes', async (page) => {
+    plan({ mode: 'apply', delay: 100, versions: VERSIONS });
     await ready(page, 2);
     assert.equal(await markerDot(page), null);
     await tryIt(page, 2);
@@ -312,15 +286,10 @@ test('a version being tried outlives its card: closed, it stays in the code, thr
     await until(async () => (await markerDot(page)) === null, 'the dot to go');
     await click(page, cardButton(page, 'Keep the original'));
     await until(async () => (await edits()).length === 0, 'the note to be done');
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('hiding the editor still takes out a version being tried with its card closed', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
-  const page = await open();
-  try {
+  test('hiding the editor still takes out a version being tried with its card closed', async (page) => {
+    plan({ mode: 'apply', delay: 100, versions: VERSIONS });
     await ready(page, 2);
     await tryIt(page, 1);
     await page.keyboard.press('Escape');
@@ -336,15 +305,10 @@ test('hiding the editor still takes out a version being tried with its card clos
     await ui(page, '.marker[title^="A note"]').waitFor();
     assert.equal(await markerDot(page), null);
     assert.equal((await note()).versions.live, undefined);
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('a hub that stops takes the version out on its way down, and one that was killed takes it out first thing when it starts again', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
-  const page = await open();
-  try {
+  test('a hub that stops takes the version out on its way down, and one that was killed takes it out first thing when it starts again', async (page) => {
+    plan({ mode: 'apply', delay: 100, versions: VERSIONS });
     await ready(page, 2);
     await tryIt(page, 2);
     await demo.stopHub('SIGTERM');
@@ -367,20 +331,15 @@ test('a hub that stops takes the version out on its way down, and one that was k
     assert.deepEqual([back.status, back.versions.live], ['landed', undefined]);
     const lines = (await api('/api/state')).activity.map((line) => line.text);
     assert.ok(lines.includes('Version 2 was still in the code when the dev server stopped. It was taken out.'));
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('a file changed underneath a version being tried is left as it is, and the card says which version is in the code and which file changed', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
-  const page = await open();
-  try {
+  test('a file changed underneath a version being tried is left as it is, and the card says which version is in the code and which file changed', async (page) => {
+    plan({ mode: 'apply', delay: 100, versions: VERSIONS });
     await ready(page, 2);
     await tryIt(page, 1);
     // The person saves the file in their editor meanwhile.
     const changed = read(source).replace(`<h2>${HEADING}</h2>`, '<h2>Everything you need, and more</h2>');
-    writeFileSync(join(demo.root, source), changed);
+    write(source, changed);
     await click(page, tab(page, '2'));
     await until(async () => (await head(page)).includes('Version 1 is still in the code'), 'the card to say the version is still in');
     assert.equal(read(source), changed);
@@ -389,19 +348,14 @@ test('a file changed underneath a version being tried is left as it is, and the 
     await click(page, cardButton(page, 'Put the code back'));
     await until(async () => (await note()).status === 'landed' && !(await note()).versions.live, 'the agent to put it back', 30_000);
     assert.equal(read(source), demo.original[source].replace(`<h2>${HEADING}</h2>`, '<h2>Everything you need, and more</h2>'));
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('a version whose file was saved since it was built is not put in: the card says which file, until another version is looked at or one is put in', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
-  const page = await open();
-  try {
+  test('a version whose file was saved since it was built is not put in: the card says which file, until another version is looked at or one is put in', async (page) => {
+    plan({ mode: 'apply', delay: 100, versions: VERSIONS });
     await ready(page, 2);
     // The person saves the file in their editor once the versions are built.
     const changed = demo.original[source].replace(`<h2>${HEADING}</h2>`, '<h2>Everything you need, and more</h2>');
-    writeFileSync(join(demo.root, source), changed);
+    write(source, changed);
     await until(async () => (await features(page).locator('h2').textContent()) === 'Everything you need, and more', 'the page to show the saved file');
     const written = statSync(join(demo.root, source)).mtimeMs;
     await click(page, tab(page, '2'));
@@ -424,21 +378,16 @@ test('a version whose file was saved since it was built is not put in: the card 
     // Pressed again, it is not put in again; once the file is as it was, it is, and the line goes.
     await click(page, cardButton(page, 'Try it'));
     await until(async () => said.test(await metaNow(page)), 'the card to say why again');
-    writeFileSync(join(demo.root, source), demo.original[source]);
+    write(source, demo.original[source]);
     await click(page, cardButton(page, 'Try it'));
     await until(() => holds[2](read(source)), 'the second version to be in the code');
     await until(async () => (await head(page)).includes('Version 2 is in the code now'), 'the card to say so');
     assert.doesNotMatch(await metaNow(page), /did not put it in/);
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('a version being tried stays in the code while a clip is recorded, its card comes back on it after, and a message with that clip waits until the trial is over', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
-  const page = await open();
-  const words = 'The warm band hides the cards when they are hovered';
-  try {
+  test('a version being tried stays in the code while a clip is recorded, its card comes back on it after, and a message with that clip waits until the trial is over', async (page) => {
+    plan({ mode: 'apply', delay: 100, versions: VERSIONS });
+    const words = 'The warm band hides the cards when they are hovered';
     await ready(page, 2);
     await tryIt(page, 2);
     await until(async () => (await real(page)).band === BAND, 'the page to show the second version itself');
@@ -486,15 +435,10 @@ test('a version being tried stays in the code while a clip is recorded, its card
     assert.match(run.prompt, /A "clip" is what the person recorded of the page/);
     await click(page, cardButton(page, 'Keep the original'));
     await until(async () => !(await edits()).some((edit) => edit.id !== message.id && edit.versions), 'the note to be done');
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('a version being tried stays in the code when the page, which went elsewhere in the app before, loses its connection for a moment', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
-  const page = await open('', 'off');
-  try {
+  test('a version being tried stays in the code when the page, which went elsewhere in the app before, loses its connection for a moment', { mode: 'off' }, async (page) => {
+    plan({ mode: 'apply', delay: 100, versions: VERSIONS });
     await page.addInitScript(() => {
       window.EventSource = class extends window.EventSource {
         constructor(...given) {
@@ -514,15 +458,10 @@ test('a version being tried stays in the code when the page, which went elsewher
     await page.waitForTimeout(1000);
     assert.ok(holds[1](read(source)));
     assert.equal((await note()).versions.live, 1);
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('a tab opened from the one that tries a version, with a copy of all it remembers, is another tab: closed, it leaves the version in', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
-  const page = await open();
-  try {
+  test('a tab opened from the one that tries a version, with a copy of all it remembers, is another tab: closed, it leaves the version in', async (page) => {
+    plan({ mode: 'apply', delay: 100, versions: VERSIONS });
     await ready(page, 2);
     await tryIt(page, 1);
     const [copy] = await Promise.all([page.waitForEvent('popup'), page.evaluate(() => void window.open(location.href))]);
@@ -539,16 +478,11 @@ test('a tab opened from the one that tries a version, with a copy of all it reme
     // Loaded again, the first tab is still the one that tries it.
     await page.reload();
     await until(async () => (await meta(page)).includes('Version 1 is in your code now: use the page to try it'), 'the first tab to go on with it');
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('two tabs that try versions of one note: the one that pressed last has its version in the code, and the other says so in words and leaves it in', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 100, versions: VERSIONS });
-  const first = await open();
-  const second = await open();
-  try {
+  test('two tabs that try versions of one note: the one that pressed last has its version in the code, and the other says so in words and leaves it in', async (first) => {
+    plan({ mode: 'apply', delay: 100, versions: VERSIONS });
+    const second = await open();
     await ready(first, 2);
     await clickMarker(second, features(second), 'A note');
     await until(async () => !(await tab(second, '2').isDisabled()), 'the versions to be there in the other tab');
@@ -587,8 +521,5 @@ test('two tabs that try versions of one note: the one that pressed last has its 
     await until(() => read(source) === demo.original[source], 'the version to come out');
     await click(second, cardButton(second, 'Keep the original'));
     await until(async () => (await edits()).length === 0, 'the note to be done');
-  } finally {
-    await second.context().close();
-    await tidy(first);
-  }
+  });
 });

@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
-import { after, before, test } from 'node:test';
-import { Demo, cardButton, click, clickMarker, markerDot, nextDev, noteField, switchOn, ui, until } from './support.js';
+import { describe } from 'node:test';
+import { until } from '../support.js';
+import { nextDemo } from './support/demo.js';
+import { click, clickMarker, point, retype } from './support/input.js';
+import { cardButton, markerDot, problemsOf, ui, untilShown } from './support/ui.js';
+import { askForVersions, head } from './support/versions.js';
 
-/**
- * A version of a card that a server component renders, tried in the code on the Next.js demo, with a real mouse and
- * keyboard: the server sends the element anew, and the page shows the version itself. The dev server writes into the
- * code here, as it does for a person. `support.js` says what these tests need.
- */
+/** What the dev server writes by itself on a page the server renders: a retyped text, and a version being tried. */
 
+const demo = nextDemo();
+const { edits, lines, open, plan, read, recorded, test } = demo;
+
+const home = 'app/page.tsx';
 const card = 'components/PlanCard.tsx';
-const demo = await Demo.prepare('next-demo');
-const { skip, edits, recorded, plan, open, tidy, read } = demo;
-const TIMEOUT = 150_000;
 const RED = 'rgb(220, 20, 60)';
 
 const VERSIONS = [
@@ -19,26 +20,13 @@ const VERSIONS = [
   { says: 'Says it can be cancelled', changes: [{ file: card, from: '<p className="fine">No credit card required.</p>', to: '<p className="fine">Cancel whenever you like.</p>' }] },
 ];
 
-before(() => demo.start(nextDev), { timeout: 150_000 });
-after(() => demo.stop());
-
 const growthCard = (page) => page.locator('.card').nth(1);
 const price = (page) => growthCard(page).locator('.price').evaluate((element) => getComputedStyle(element).color);
-const head = (page) => ui(page, '.popover .item .head').textContent();
 
 /** Pins a note to the growth plan's card that asks for two versions, sends it, and waits until they are built. */
-async function askForVersions(page) {
+async function build(page) {
   const growth = growthCard(page);
-  await growth.evaluate((element) => element.scrollIntoView({ block: 'center' }));
-  await switchOn(page, 'note');
-  await click(page, growth, 0.5, 0.03);
-  await noteField(page).waitFor();
-  await page.keyboard.type('Make this one stand out');
-  await click(page, ui(page, '.ask .go'));
-  await click(page, ui(page, '.ask .stepper button[aria-label="Fewer"]'));
-  await page.keyboard.press('Enter');
-  await recorded();
-  await click(page, ui(page, '.dock .send'));
+  await askForVersions(demo, page, await point(growth, 0.5, 0.03), 'Make this one stand out', 2);
   await until(async () => (await edits())[0].status === 'landed', 'the versions to be ready', 90_000);
   assert.equal(read(card), demo.original[card]);
 }
@@ -53,11 +41,49 @@ async function tryFirst(page) {
   await until(async () => (await head(page)).includes('Version 1 is in the code now'), 'the card to say so');
 }
 
-test('a version of a card a server component renders is tried in the code, the server sends it, and the original comes back when another is looked at', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 300, versions: VERSIONS });
-  const page = await open();
-  try {
-    await askForVersions(page);
+describe('a page the server renders', () => {
+  test('on a page the server rendered, the hidden editor adds its button and nothing else', { opens: false }, async () => {
+    const sent = await (await fetch(demo.url)).text();
+    assert.doesNotMatch(sent, /data-lw-pin|data-lw-clone|last-word-pin|data-lw-mode/);
+
+    const page = await open({ hidden: true });
+    const problems = problemsOf(page);
+    await page.reload();
+    await ui(page, '.launcher').waitFor();
+    await untilShown(page, false);
+    // The page is as the app made it: no mark of the editor's on any element, and React had nothing to complain about.
+    assert.equal(await page.locator('[data-lw-pin], [data-lw-clone], [data-lw-mode]').count(), 0);
+    assert.equal(await page.locator('last-word-pin').evaluateAll((pins) => pins.filter((pin) => pin.style.display !== 'none').length), 0);
+    await page.keyboard.press('Alt+L');
+    await untilShown(page, true);
+    await page.keyboard.press('Alt+L');
+    await untilShown(page, false);
+    assert.deepEqual(problems, []);
+  });
+
+  test("a text of a server component is written into its file, and the page shows it without loading again", async (page) => {
+    const runsBefore = lines('claude.jsonl').length;
+    await page.evaluate(() => (window.__kept = true));
+    await retype(page, page.locator('main h1'), 'Get paid sooner');
+    await recorded();
+    await page.keyboard.press('ControlOrMeta+Enter');
+    const landed = await until(async () => {
+      const [edit] = await edits();
+      return edit.status === 'landed' && edit.confirmedBy === 'page' ? edit : null;
+    }, 'the page to show what was written', 30_000);
+    assert.equal(landed.direct, true);
+    assert.match(read(home), /<h1>Get paid sooner<\/h1>/);
+    assert.equal(await page.locator('main h1').textContent(), 'Get paid sooner');
+    assert.equal(await page.evaluate(() => window.__kept === true), true, 'the page was not loaded again');
+    assert.equal(lines('claude.jsonl').length, runsBefore, 'Claude Code was not started');
+    await ui(page, '.marker.quiet').waitFor({ timeout: 8000 });
+  });
+});
+
+describe('a version of a server component', () => {
+  test('a version of a card a server component renders is tried in the code, the server sends it, and the original comes back when another is looked at', async (page) => {
+    plan({ mode: 'apply', delay: 300, versions: VERSIONS });
+    await build(page);
     assert.deepEqual((await edits())[0].versions.list.map((version) => version.kept), [true, true]);
     await tryFirst(page);
 
@@ -68,16 +94,11 @@ test('a version of a card a server component renders is tried in the code, the s
     await click(page, cardButton(page, 'Keep the original'));
     await until(async () => (await edits()).length === 0, 'the note to be done');
     assert.equal(read(card), demo.original[card]);
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('a version of a server component stays in the code with its card closed, the marker carries the dot, the card opens on it again, and flipping puts the original back', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 300, versions: VERSIONS });
-  const page = await open();
-  try {
-    await askForVersions(page);
+  test('a version of a server component stays in the code with its card closed, the marker carries the dot, the card opens on it again, and flipping puts the original back', async (page) => {
+    plan({ mode: 'apply', delay: 300, versions: VERSIONS });
+    await build(page);
     await tryFirst(page);
 
     // Escape closes the card, and the server goes on sending the version.
@@ -99,7 +120,5 @@ test('a version of a server component stays in the code with its card closed, th
     await until(async () => (await markerDot(page)) === null, 'the dot to go');
     await click(page, cardButton(page, 'Keep the original'));
     await until(async () => (await edits()).length === 0, 'the note to be done');
-  } finally {
-    await tidy(page);
-  }
+  });
 });

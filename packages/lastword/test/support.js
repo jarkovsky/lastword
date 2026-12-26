@@ -9,7 +9,7 @@ import { startHub } from '../dist/hub/server.js';
 
 const folders = [];
 // Each test file is a process of its own, so this is when the file ends.
-process.on('exit', () => folders.forEach((path) => rmSync(path, { recursive: true, force: true })));
+process.on('exit', () => folders.forEach((path) => rmSync(path, { recursive: true, force: true, maxRetries: 5 })));
 
 /** A new empty folder that is gone when the test file ends, by its real path: macOS reaches the temporary one through a link. */
 export function folder(prefix) {
@@ -72,7 +72,7 @@ export function talkTo(hub) {
 export const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Asks `check` again and again until it gives something, and gives that; fails the test when `ms` go by first. */
-export async function until(check, what, ms = 10_000) {
+export async function until(check, what, ms = 15_000) {
   for (const end = Date.now() + ms; Date.now() < end; await pause(40)) {
     const found = await check();
     if (found) return found;

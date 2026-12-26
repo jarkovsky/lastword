@@ -1,24 +1,23 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
-import { Demo, click, clickMarker, noteField, pictures, point, switchOn, ui, until, viteDev } from './support.js';
+import { describe } from 'node:test';
+import { until } from '../support.js';
+import { viteDemo } from './support/demo.js';
+import { click, clickMarker, point, switchOn } from './support/input.js';
+import { noteField, pictures, ui } from './support/ui.js';
 
 /**
- * A clip of the page for the agent, recorded in a real browser with the real mouse and keyboard. The browser
- * here answers its own question about recording the tab (`test/browser/support.js`); the question itself,
- * as a person sees it, is the browser's and is not shown in a browser that a program drives.
+ * A clip of the page for the agent. The browser here answers its own question about recording the tab
+ * (`support/demo.js`); the question itself is the browser's, and is not shown in one that a program drives.
  */
 
-const demo = await Demo.prepare('vite-demo');
-const { skip, root, edits, recorded, plan, lines, open, tidy } = demo;
-const TIMEOUT = 60_000;
-
-before(() => demo.start(viteDev, '', { LASTWORD_DIRECT: 'off' }));
-after(() => demo.stop());
+const demo = viteDemo({ LASTWORD_DIRECT: 'off' });
+const { discardEdits, edits, lines, plan, recorded, test } = demo;
 
 const visible = (page, selector) => ui(page, selector).isVisible();
 const stop = (page) => ui(page, '.recording');
+
 /** Keeps every stream the page is given, so that a test can see whether its tracks were stopped. */
 const watchStreams = (page) =>
   page.evaluate(() => {
@@ -30,7 +29,9 @@ const watchStreams = (page) =>
       return stream;
     };
   });
+
 const tracks = (page) => page.evaluate(() => window.__streams.flatMap((stream) => stream.getTracks().map((track) => track.readyState)));
+
 /** Writes a note on the heading and leaves its box open. */
 const startNote = async (page, words) => {
   const heading = page.locator('h1');
@@ -40,11 +41,30 @@ const startNote = async (page, words) => {
   await page.keyboard.type(words);
 };
 
-test('a clip is recorded from a note while the page is used as it is, and the agent gets the pictures that are shown', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply' });
-  const page = await open();
-  let id = '';
-  try {
+/**
+ * How light each picture of the strip in a box is at a point of the window, from 0 to 255. The pictures there are
+ * the page's own, before they are sent, so the page can read them.
+ */
+const lightAt = (page, within, at) =>
+  ui(page, `${within} .clip img`).evaluateAll(async (images, at) => {
+    const light = [];
+    for (const image of images) {
+      await image.decode().catch(() => {});
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      const scale = image.naturalWidth / innerWidth;
+      const [r, g, b] = context.getImageData(Math.round(at.x * scale), Math.round(at.y * scale), 1, 1).data;
+      light.push(Math.round((r + g + b) / 3));
+    }
+    return light;
+  }, at);
+
+describe('a clip', () => {
+  test('a clip is recorded from a note while the page is used as it is, and the agent gets the pictures that are shown', async (page) => {
+    let id = '';
     await watchStreams(page);
     await startNote(page, 'The dialog covers the table');
     await click(page, ui(page, '.sheet.note .rec'));
@@ -87,7 +107,7 @@ test('a clip is recorded from a note while the page is used as it is, and the ag
     for (const frame of clip.frames) {
       assert.match(frame.file, new RegExp(`^\\.lastword/clips/${note.id}/1/\\d-\\d+\\.\\d{2}s\\.jpg$`));
       // What the agent opens is what the page showed: a JPEG the browser made.
-      assert.deepEqual([...readFileSync(join(root, frame.file)).subarray(0, 3)], [0xff, 0xd8, 0xff]);
+      assert.deepEqual([...readFileSync(join(demo.root, frame.file)).subarray(0, 3)], [0xff, 0xd8, 0xff]);
     }
     // With no mode on, the page has its clicks again, and the dialog is closed as the person would.
     await page.keyboard.press('Escape');
@@ -104,37 +124,12 @@ test('a clip is recorded from a note while the page is used as it is, and the ag
     const run = lines('claude.jsonl').at(-1);
     assert.match(run.prompt, /A "clip" is what the person recorded of the page/);
     assert.ok(clip.frames.every((frame) => run.prompt.includes(`"file": "${frame.file}"`)));
-  } finally {
-    await tidy(page);
-  }
-  // Taken away with its note, the clip is gone from the disk.
-  assert.equal(existsSync(join(root, '.lastword/clips', id)), false);
-});
+    // Taken away with its note, the clip is gone from the disk.
+    await discardEdits();
+    assert.equal(existsSync(join(demo.root, '.lastword/clips', id)), false);
+  });
 
-/**
- * How light each picture of the strip in a box is at a point of the window, from 0 to 255. The pictures there are
- * the page's own, before they are sent, so the page can read them.
- */
-const lightAt = (page, within, at) =>
-  ui(page, `${within} .clip img`).evaluateAll(async (images, at) => {
-    const light = [];
-    for (const image of images) {
-      await image.decode().catch(() => {});
-      const canvas = document.createElement('canvas');
-      canvas.width = image.naturalWidth;
-      canvas.height = image.naturalHeight;
-      const context = canvas.getContext('2d');
-      context.drawImage(image, 0, 0);
-      const scale = image.naturalWidth / innerWidth;
-      const [r, g, b] = context.getImageData(Math.round(at.x * scale), Math.round(at.y * scale), 1, 1).data;
-      light.push(Math.round((r + g + b) / 3));
-    }
-    return light;
-  }, at);
-
-test('a change that lasts a single frame is in the pictures, with the frame after it that shows it gone', { skip, timeout: TIMEOUT }, async () => {
-  const page = await open();
-  try {
+  test('a change that lasts a single frame is in the pictures, with the frame after it that shows it gone', async (page) => {
     await startNote(page, 'The button flickers');
     await click(page, ui(page, '.sheet.note .rec'));
     await stop(page).waitFor();
@@ -165,16 +160,9 @@ test('a change that lasts a single frame is in the pictures, with the frame afte
     assert.ok(light.slice(dark + 1).some((value) => value > 200), `a later picture shows it white again: ${light}`);
     assert.ok(light.at(-1) > 200, `it ends white: ${light}`);
     await click(page, ui(page, '.sheet.note .btn:has-text("Cancel")'));
-  } finally {
-    await page.evaluate(() => document.querySelector('#flash')?.remove()).catch(() => {});
-    await tidy(page);
-  }
-});
+  });
 
-test('a clip on an element hands the agent how it moved, as numbers: its transitions, and where it stood in each picture', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply' });
-  const page = await open();
-  try {
+  test('a clip on an element hands the agent how it moved, as numbers: its transitions, and where it stood in each picture', async (page) => {
     await page.evaluate(() => {
       const style = document.createElement('style');
       style.id = 'moves';
@@ -227,19 +215,9 @@ test('a clip on an element hands the agent how it moved, as numbers: its transit
     await until(async () => /looks the same at rest/.test(await meta()), 'the card to say what may have changed', 12_000);
     assert.match(await meta(), /What changed may be in how it moves\./);
     assert.equal(await ui(page, '.popover .btn:has-text("Reload the page")').count(), 0);
-  } finally {
-    await page.evaluate(() => {
-      document.querySelector('#moves')?.remove();
-      document.querySelector('h1')?.removeAttribute('style');
-    }).catch(() => {});
-    await tidy(page);
-  }
-});
+  });
 
-test('the card of a note opens the recording in a tab of its own, at an address without the token, where it plays and seeks, and no agent is handed it', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply' });
-  const page = await open();
-  try {
+  test('the card of a note opens the recording in a tab of its own, at an address without the token, where it plays and seeks, and no agent is handed it', async (page) => {
     await startNote(page, 'The dialog covers the table');
     await click(page, ui(page, '.sheet.note .rec'));
     await stop(page).waitFor();
@@ -303,19 +281,14 @@ test('the card of a note opens the recording in a tab of its own, at an address 
     await click(page, ui(page, '.dock .send'));
     await until(async () => (await edits())[0].status === 'landed', 'the note to be answered');
     assert.doesNotMatch(lines('claude.jsonl').at(-1).prompt, /film|webm/i);
-  } finally {
-    await tidy(page);
-  }
-});
-
-test('the pictures of a kept clip are got with the token in a header, shown from addresses of the page, got once while on show, and let go when their strip goes', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply', delay: 1500 });
-  const page = await open();
-  const asked = [];
-  page.on('request', (request) => {
-    if (/\/api\/clips\/.*\.(jpg|png)/.test(request.url())) asked.push(request.url());
   });
-  try {
+
+  test('the pictures of a kept clip are got with the token in a header, shown from addresses of the page, got once while on show, and let go when their strip goes', async (page) => {
+    plan({ mode: 'apply', delay: 1500 });
+    const asked = [];
+    page.on('request', (request) => {
+      if (/\/api\/clips\/.*\.(jpg|png)/.test(request.url())) asked.push(request.url());
+    });
     await startNote(page, 'The heading moves');
     await click(page, ui(page, '.sheet.note .rec'));
     await stop(page).waitFor();
@@ -352,23 +325,16 @@ test('the pictures of a kept clip are got with the token in a header, shown from
     await ui(page, '.popover .clip').waitFor({ state: 'detached' });
     const gone = () => page.evaluate((src) => fetch(src).then(() => false, () => true), shown[0]);
     await until(gone, 'the pictures to be let go', 5000);
-  } finally {
-    await page.evaluate(() => document.querySelector('h1')?.removeAttribute('style')).catch(() => {});
-    await tidy(page);
-  }
-});
-
-test('a picture of a kept clip that did not come is asked for once more when the dev server is back, and then shows on the card that is open', { skip, timeout: TIMEOUT }, async () => {
-  plan({ mode: 'apply' });
-  const page = await open();
-  // Each picture fails the first time the page asks for it, as when the dev server is away.
-  const asked = new Map();
-  await page.route(/\/api\/clips\/.*\.(jpg|png)$/, (route) => {
-    const file = new URL(route.request().url()).pathname;
-    asked.set(file, (asked.get(file) ?? 0) + 1);
-    return asked.get(file) === 1 ? route.abort() : route.continue();
   });
-  try {
+
+  test('a picture of a kept clip that did not come is asked for once more when the dev server is back, and then shows on the card that is open', async (page) => {
+    // Each picture fails the first time the page asks for it, as when the dev server is away.
+    const asked = new Map();
+    await page.route(/\/api\/clips\/.*\.(jpg|png)$/, (route) => {
+      const file = new URL(route.request().url()).pathname;
+      asked.set(file, (asked.get(file) ?? 0) + 1);
+      return asked.get(file) === 1 ? route.abort() : route.continue();
+    });
     await startNote(page, 'The heading moves');
     await click(page, ui(page, '.sheet.note .rec'));
     await stop(page).waitFor();
@@ -390,16 +356,9 @@ test('a picture of a kept clip that did not come is asked for once more when the
     await demo.startHub();
     assert.equal((await pictures(page, '.popover .item')).length, clip.frames.length);
     assert.deepEqual([...asked.values()], clip.frames.map(() => 2));
-  } finally {
-    await page.unrouteAll({ behavior: 'ignoreErrors' });
-    await tidy(page);
-  }
-});
+  });
 
-test('a message about the page and an answer to a note record a clip too, and a recording stops at its limit', { skip, timeout: TIMEOUT * 2 }, async () => {
-  plan({ mode: 'apply' });
-  const page = await open();
-  try {
+  test('a message about the page and an answer to a note record a clip too, and a recording stops at its limit', async (page) => {
     await watchStreams(page);
     // The message about the page, stopped with the mouse.
     const composer = ui(page, '.composer textarea');
@@ -467,15 +426,9 @@ test('a message about the page and an answer to a note record a clip too, and a 
     assert.equal(answered.thread[0].clip, undefined);
     assert.equal(answered.clip.seconds, 10);
     assert.equal(await ui(page, '.popover .answering .clip').count(), 0);
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('a card that holds a clip of the note keeps its box to answer in, and the buttons under it, in view when a clip is recorded for the answer', { skip, timeout: TIMEOUT * 2 }, async () => {
-  plan({ mode: 'apply' });
-  const page = await open();
-  try {
+  test('a card that holds a clip of the note keeps its box to answer in, and the buttons under it, in view when a clip is recorded for the answer', async (page) => {
     // A note on a section in the middle of the page: the card has the room beside it, and no more.
     const section = page.locator('section.dashboard');
     await section.evaluate((element) => element.scrollIntoView({ block: 'center' }));
@@ -568,26 +521,21 @@ test('a card that holds a clip of the note keeps its box to answer in, and the b
     }, 'the card to settle');
     assert.deepEqual(seen, { scrolls: true, box: true, send: true, Reject: true, Resolve: true });
     assert.equal(await field.inputValue(), 'Quicker still, see the clip');
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('the note box holds every one of its buttons, with a clip and without, with Live off and on; and the control that records is quiet, and named on the agent card', { skip, timeout: TIMEOUT }, async () => {
-  const page = await open();
-  /** The buttons of the note box that are shown, and whether each lies inside the box. */
-  const outside = async () => {
-    const box = await ui(page, '.sheet.note').boundingBox();
-    const buttons = await ui(page, '.sheet.note button:visible').all();
-    const out = [];
-    for (const button of buttons) {
-      const at = await button.boundingBox();
-      if (at.x < box.x || at.y < box.y || at.x + at.width > box.x + box.width || at.y + at.height > box.y + box.height) out.push(await button.innerText());
-    }
-    return { count: buttons.length, out };
-  };
-  const control = ui(page, '.sheet.note .rec');
-  try {
+  test('the note box holds every one of its buttons, with a clip and without, with Live off and on; and the control that records is quiet, and named on the agent card', async (page) => {
+    /** The buttons of the note box that are shown, and whether each lies inside the box. */
+    const outside = async () => {
+      const box = await ui(page, '.sheet.note').boundingBox();
+      const buttons = await ui(page, '.sheet.note button:visible').all();
+      const out = [];
+      for (const button of buttons) {
+        const at = await button.boundingBox();
+        if (at.x < box.x || at.y < box.y || at.x + at.width > box.x + box.width || at.y + at.height > box.y + box.height) out.push(await button.innerText());
+      }
+      return { count: buttons.length, out };
+    };
+    const control = ui(page, '.sheet.note .rec');
     for (const live of [false, true]) {
       if (live) {
         await click(page, ui(page, '.dock .switch'));
@@ -622,14 +570,9 @@ test('the note box holds every one of its buttons, with a clip and without, with
       await click(page, ui(page, '.sheet.note .btn:has-text("Cancel")'));
       await noteField(page).waitFor({ state: 'detached' });
     }
-  } finally {
-    await tidy(page);
-  }
-});
+  });
 
-test('a browser that does not let the page be recorded leaves the note as it was, with one quiet line', { skip, timeout: TIMEOUT }, async () => {
-  const page = await open();
-  try {
+  test('a browser that does not let the page be recorded leaves the note as it was, with one quiet line', async (page) => {
     await watchStreams(page);
     // The browser's own no, as when the person turns its question down: what it answers is a NotAllowedError.
     await page.evaluate(() => {
@@ -647,27 +590,22 @@ test('a browser that does not let the page be recorded leaves the note as it was
     await page.keyboard.press('Enter');
     const [note] = await recorded();
     assert.equal(note.clip, undefined);
-    assert.equal(existsSync(join(root, '.lastword/clips', note.id)), false);
-  } finally {
-    await tidy(page);
-  }
-});
+    assert.equal(existsSync(join(demo.root, '.lastword/clips', note.id)), false);
+  });
 
-test('the note box that asks for versions and holds a clip keeps every button inside it, wide and at 375 px, light and dark, its pictures no taller than a wide window\'s, and nothing in it moves under the pointer', { skip, timeout: TIMEOUT * 2 }, async () => {
-  const page = await open();
-  /** The height of each picture of the strip. */
-  const heightsOf = () => ui(page, '.sheet.note .clip .shots figure').evaluateAll((figures) => figures.map((figure) => figure.getBoundingClientRect().height));
-  let wide = 0;
-  /** Where each button of the note box that is shown lies, by what it says or is named. */
-  const buttons = async () => {
-    const found = [];
-    for (const button of await ui(page, '.sheet.note button:visible').all()) {
-      const name = (await button.innerText()) || (await button.getAttribute('aria-label')) || (await button.getAttribute('title')) || '?';
-      found.push({ name, at: await button.boundingBox() });
-    }
-    return found;
-  };
-  try {
+  test('the note box that asks for versions and holds a clip keeps every button inside it, wide and at 375 px, light and dark, its pictures no taller than a wide window\'s, and nothing in it moves under the pointer', async (page) => {
+    /** The height of each picture of the strip. */
+    const heightsOf = () => ui(page, '.sheet.note .clip .shots figure').evaluateAll((figures) => figures.map((figure) => figure.getBoundingClientRect().height));
+    let wide = 0;
+    /** Where each button of the note box that is shown lies, by what it says or is named. */
+    const buttons = async () => {
+      const found = [];
+      for (const button of await ui(page, '.sheet.note button:visible').all()) {
+        const name = (await button.innerText()) || (await button.getAttribute('aria-label')) || (await button.getAttribute('title')) || '?';
+        found.push({ name, at: await button.boundingBox() });
+      }
+      return found;
+    };
     for (const [width, dark] of [[1280, false], [1280, true], [375, false], [375, true]]) {
       const shown = `${width} px, ${dark ? 'dark' : 'light'}`;
       await page.setViewportSize({ width, height: 800 });
@@ -715,7 +653,5 @@ test('the note box that asks for versions and holds a clip keeps every button in
       await noteField(page).waitFor({ state: 'detached' });
       await page.keyboard.press('Escape');
     }
-  } finally {
-    await tidy(page);
-  }
+  });
 });
