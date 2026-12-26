@@ -190,6 +190,13 @@ export class Trial {
     if (left && !('why' in left) && !left.files.length) this.takeOut();
   }
 
+  /** Has the version in the code be there whole, after the person's own tools put some of its files back. Says whether it is. */
+  complete(edit: InRound): boolean {
+    const { wrote, number } = this.held!.into;
+    const left = stillIn(this.edits.root, wrote);
+    return 'why' in left || left.files.length === wrote.files.length || this.swap(edit, number, this.watching?.tab, this.watching?.page);
+  }
+
   /**
    * Does work on files that the version in the code may have changed, on the code without the version. It goes in again
    * when it still fits, and the dev server hears of it all as one write. `work` is told whether the code is without it:

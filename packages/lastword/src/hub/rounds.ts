@@ -200,7 +200,7 @@ export class Rounds {
     if ((edit.status !== 'landed' && !stuck) || !version || version.notKept) return null;
     const tried = versions.live === number;
     if (!tried) this.trial.show(id, number, '', '');
-    if (versions.live !== number) return edit;
+    if (versions.live !== number || !this.trial.complete(edit)) return edit;
 
     const wrote = this.trial.live()!.wrote;
     const files = wrote.files.map((one) => one.file);

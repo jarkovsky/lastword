@@ -265,6 +265,20 @@ test('a version put back by git is out, and nothing waits for it', () => {
   assert.equal(it.note('title').versions.live, undefined);
 });
 
+test('a version that git put back, whole or in part, is in the code once it is used', () => {
+  for (const files of [{ 'src/App.tsx': APP, 'src/styles.css': CSS }, { 'src/styles.css': CSS }]) {
+    const it = project();
+    ask(it, 'title', 'h1', HEADINGS);
+    it.show('title', 1);
+    const whole = ['src/App.tsx', 'src/styles.css'].map(it.read);
+    for (const [file, text] of Object.entries(files)) it.write(file, text);
+    assert.equal(it.hub.rounds.use('title', 1).versions.chosen, 1);
+    assert.deepEqual(['src/App.tsx', 'src/styles.css'].map(it.read), whole);
+    assert.equal(it.hub.notes.reject('title').direct, true);
+    it.asOriginal();
+  }
+});
+
 /** What an agent's run wrote for a note, kept as the hub keeps it. */
 function answered({ hub, root }, id, tag, file, from, into) {
   hub.edits.put(pinned(id, tag, stampOf(APP, 'src/App.tsx', `<${tag}`), { status: 'landed' }));
