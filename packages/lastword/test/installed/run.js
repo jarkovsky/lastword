@@ -68,7 +68,8 @@ if (framework === 'next@14') {
   delete app.files['next.config.ts'];
   app.files['next.config.js'] = "/** @type {import('next').NextConfig} */\nconst nextConfig = {};\n\nmodule.exports = nextConfig;\n";
 }
-const root = realpathSync(mkdtempSync(join(tmpdir(), `lw-installed-${kind}${version}-`)));
+// The name in full: on Windows the temporary folder may be given by its short one, which Vite does not go by.
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), `lw-installed-${kind}${version}-`)));
 const env = { ...process.env, NEXT_TELEMETRY_DISABLED: '1', LASTWORD_AGENT: 'off', TURBOPACK: undefined };
 const say = (text) => console.log(`${framework}${flags.join('')}: ${text}`);
 
@@ -93,6 +94,7 @@ const freePort = () =>
 let server;
 let browser;
 let printed = '';
+const problems = [];
 try {
   writeFiles(root, app.files);
   run('npm', 'install', '--no-audit', '--no-fund');
@@ -110,7 +112,6 @@ try {
 
   browser = await chromium.launch({ channel: 'chromium' }).catch(() => chromium.launch({ channel: 'chrome' }));
   const page = await browser.newPage();
-  const problems = [];
   page.on('pageerror', (error) => problems.push(String(error)));
   page.on('console', (message) => message.type() === 'error' && !/favicon|404/.test(message.text()) && problems.push(message.text()));
   await page.addInitScript(() => {
@@ -141,7 +142,7 @@ try {
   assert.deepEqual([...text].filter(([, code]) => /last-?word|data-lw|__lw/i.test(code)).map(([path]) => path), []);
   say('built: nothing of Last Word is in it');
 } catch (error) {
-  say(`FAILED\n${error.stack}\n--- the dev server said:\n${printed.slice(-3000)}`);
+  say(`FAILED\n${error.stack}\n--- the page said:\n${problems.join('\n')}\n--- the dev server said:\n${printed.slice(-3000)}`);
   process.exitCode = 1;
 } finally {
   await browser?.close();
@@ -154,6 +155,10 @@ try {
     } catch {
       // Gone already.
     }
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try {
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    } catch (error) {
+      say(`left ${root} behind: ${error.code}`);
+    }
   } else say(root);
 }
