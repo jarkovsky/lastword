@@ -3,8 +3,8 @@
   "private": true,
   "packageManager": "pnpm@9.4.0",
   "scripts": {
-    "build": "pnpm --filter lastword build",
-    "test": "pnpm --filter lastword test",
-    "test:browser": "pnpm --filter lastword test:browser"
+    "build": "pnpm --filter the-last-word build",
+    "test": "pnpm --filter the-last-word test",
+    "test:browser": "pnpm --filter the-last-word test:browser"
   }
 }

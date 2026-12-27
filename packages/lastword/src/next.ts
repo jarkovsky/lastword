@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tellsWithin } from './follow.js';
@@ -54,14 +55,13 @@ export function withLastWord<Config extends object = Record<string, unknown>>(
     // Turbopack keeps compiled files between runs and does not notice a new version of
     // a loader. The version is an option so that an upgrade compiles everything again.
     const loader = { loader: fileURLToPath(new URL('./loader.cjs', import.meta.url)), options: { root, version: packageVersion() ?? '' } };
-    const rule = { loaders: [loader], condition: { not: 'foreign' } };
     const loose = resolved as LooseConfig;
     const userWebpack = loose.webpack;
 
     const wrapped: LooseConfig = {
       ...loose,
       ...(await pollingFor(root, loose)),
-      turbopack: { ...loose.turbopack, rules: withRule(rule, loose.turbopack?.rules) },
+      turbopack: { ...loose.turbopack, rules: (nextMajor(root) < 16 ? withOlderRule : withRule)(loader, loose.turbopack?.rules) },
       webpack(webpackConfig, webpackOptions) {
         webpackConfig.module.rules.unshift({
           test: /\.(jsx?|tsx)$/,
@@ -88,19 +88,43 @@ async function pollingFor(root: string, config: LooseConfig): Promise<LooseConfi
   const asked = Number(choice);
   if (!(asked > 0)) {
     if (await tellsWithin(join(root, '.lastword'), IN_TIME_MS)) return {};
-    console.warn(
-      `Last Word: this computer does not tell of a saved file in time, so Turbopack would show a change late or never. It now looks at the files every ${POLL_MS} ms, which costs some processor time. ` +
-        'Set watchOptions.pollIntervalMs in the Next.js config, or LASTWORD_POLL=off, to choose yourself. `next dev --webpack` needs neither.',
-    );
+    // Next.js reads its config several times, in more than one process. Those it starts from here know that it was said.
+    if (!process.env.LASTWORD_POLL_SAID) {
+      console.warn(`Last Word: this computer reports saved files late, so Turbopack now looks for changes every ${POLL_MS} ms. LASTWORD_POLL=off turns that off.`);
+      process.env.LASTWORD_POLL_SAID = '1';
+    }
   }
   return { watchOptions: { ...config.watchOptions, pollIntervalMs: asked > 0 ? asked : POLL_MS } };
+}
+
+/** The major version of the app's Next.js. One that cannot be found counts as the newest. */
+function nextMajor(root: string): number {
+  try {
+    const { version } = createRequire(join(root, 'package.json'))('next/package.json') as { version: string };
+    return Number.parseInt(version, 10) || Infinity;
+  } catch {
+    return Infinity;
+  }
 }
 
 /**
  * Puts a rule before those the app has. Next.js runs every rule that matches a file, in order,
  * and a stamp must name the line as it was written, before another loader changes it.
  */
-function withRule(rule: object, theirs: Record<string, unknown> = {}): Record<string, unknown> {
+function withRule(loader: object, theirs: Record<string, unknown> = {}): Record<string, unknown> {
+  const rule = { loaders: [loader], condition: { not: 'foreign' } };
   const { '*.tsx': tsx = [], '*.jsx': jsx = [], '*.js': js = [], ...others } = theirs;
   return { '*.tsx': [rule, tsx].flat(), '*.jsx': [rule, jsx].flat(), '*.js': [rule, js].flat(), ...others };
+}
+
+/** The same for Next.js 15, which takes one rule for a file and runs its loaders from the last to the first. */
+function withOlderRule(loader: object, theirs: Record<string, unknown> = {}): Record<string, unknown> {
+  const rules = { ...theirs };
+  for (const files of ['*.tsx', '*.jsx', '*.js']) {
+    const own = theirs[files] ?? [];
+    const { loaders, as = files } = (Array.isArray(own) ? { loaders: own } : own) as { loaders?: unknown[]; as?: string };
+    if (loaders) rules[files] = { foreign: false, default: { loaders: [...loaders, loader], as } };
+    else console.warn(`Last Word: your Turbopack rule for ${files} has conditions, so it was left alone. Text in those files cannot be edited. Next.js 16 takes both.`);
+  }
+  return rules;
 }

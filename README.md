@@ -33,14 +33,14 @@ Last Word is not on npm. Do not install `lastword` or `last-word` by name: neith
 
 ```sh
 npm install -D /path/to/lastword/packages/lastword
-npx --no lastword setup
+npx the-last-word setup
 ```
 
 `setup` adds the plugin to your Vite or Next.js config. If it does not recognise the file, it changes nothing and prints the lines to add. You can also add them yourself:
 
 ```ts
 // vite.config.ts
-import lastWord from 'lastword/vite';
+import lastWord from 'the-last-word/vite';
 
 export default defineConfig({
   plugins: [lastWord(), react()],
@@ -49,7 +49,7 @@ export default defineConfig({
 
 ```ts
 // next.config.ts
-import { withLastWord } from 'lastword/next';
+import { withLastWord } from 'the-last-word/next';
 
 export default withLastWord(nextConfig);
 ```
@@ -84,7 +84,7 @@ Read [What Last Word writes](docs/what-it-writes.md) for the exact conditions, a
 - React, with Vite 8 or Next.js 16 (App Router).
 - Text in your components, your data files, Markdown and MDX. Not in translation files or a CMS.
 - Chrome or Edge. Other browsers were not tried.
-- Claude Code for notes, for versions, and for a text whose place is not certain. [Another agent](docs/agents.md#another-agent) can do that work too.
+- Claude Code for notes, for versions, and for a text whose place is not certain. [Another agent](docs/agent.md#another-agent) can do that work too.
 - It installs two packages: a parser and a text patcher.
 
 [Limits](docs/limits.md) has the whole list.
@@ -97,7 +97,7 @@ Read [What Last Word writes](docs/what-it-writes.md) for the exact conditions, a
 | [Notes](docs/notes.md) | Asking for more than new words |
 | [Versions](docs/versions.md) | Trying several before you keep one |
 | [Statuses](docs/statuses.md) | What each line on a change means |
-| [The agent](docs/agents.md) | Claude Code, or an agent session of your own |
+| [The agent](docs/agent.md) | Claude Code, or an agent session of your own |
 | [Configuration](docs/configuration.md) | Options, environment variables and commands |
 | [What Last Word writes](docs/what-it-writes.md) | When it changes a file itself |
 | [Safety](docs/safety.md) | What it runs, reads and keeps |

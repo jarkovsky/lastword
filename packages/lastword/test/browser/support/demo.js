@@ -106,7 +106,7 @@ class Demo {
   #start = async () => {
     this.#browser = await launch();
     if (!this.#browser) {
-      this.#skip = 'No Chromium to drive: install Chrome, or run `pnpm --filter lastword exec playwright-core install --no-shell chromium`';
+      this.#skip = 'No Chromium to drive: install Chrome, or run `pnpm --filter the-last-word exec playwright-core install --no-shell chromium`';
       if (process.env.LASTWORD_REQUIRE_BROWSER === '1') throw new Error(this.#skip);
       return;
     }

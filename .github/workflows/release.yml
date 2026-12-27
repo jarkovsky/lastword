@@ -1,0 +1,43 @@
+name: Release
+
+# A tag such as v1.2.3 is tested, published to npm, and gets a page under Releases.
+# npm knows this workflow as a trusted publisher, so there is no token to keep: https://docs.npmjs.com/trusted-publishers
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.18.0'
+          registry-url: https://registry.npmjs.org
+      - run: pnpm install --frozen-lockfile
+      - name: Check that the tag is the version
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./packages/lastword/package.json').version")"
+      - name: Publish
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if npm view "the-last-word@$version" version >/dev/null 2>&1; then echo "$version is on npm already"; else npm publish; fi
+        working-directory: packages/lastword
+      - name: Write the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node packages/lastword/scripts/release.js --notes > notes.md
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag

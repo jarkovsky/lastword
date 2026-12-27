@@ -100,6 +100,8 @@ async function main(): Promise<void> {
     }, 1500).unref();
   }
 
+  // A dev server that fell over while it started is not there to read it.
+  process.stdout.on('error', () => undefined);
   process.stdout.write(`${JSON.stringify(info)}\n`);
 }
 

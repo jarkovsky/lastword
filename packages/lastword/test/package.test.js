@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from '@babel/parser';
+import { PACKAGE } from '../dist/shared/protocol.js';
+import { forNpm } from '../scripts/pages.js';
+import { dated, notesOf } from '../scripts/release.js';
 
 const here = fileURLToPath(new URL('..', import.meta.url));
 const manifest = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'));
@@ -40,6 +43,12 @@ function packagesOf(source) {
     .map((name) => (name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : name.split('/')[0]));
 }
 
+test('the name that people are told is the name it is published under, and npx finds its command by it', () => {
+  assert.equal(manifest.name, PACKAGE);
+  assert.equal(manifest.bin[PACKAGE], manifest.bin.lastword);
+  assert.notEqual(manifest.private, true);
+});
+
 test('the parser and the text patcher are all that is installed with it', () => {
   assert.deepEqual(Object.keys(manifest.dependencies).sort(), ['@babel/parser', 'magic-string']);
 });
@@ -56,4 +65,25 @@ test('nothing that runs asks for a package the app would have to bring', () => {
     }
   }
   assert.deepEqual(strangers, []);
+});
+
+test('every link of the README that npm shows leads out of the package, and to a file that is there', () => {
+  const top = join(here, '..', '..');
+  const page = readFileSync(join(top, 'README.md'), 'utf8');
+  const links = (text) => [...text.matchAll(/\]\(([^)\s]+)\)|(?:src|srcset|href)="([^"]+)"/g)].map((found) => found[1] ?? found[2]);
+  assert.deepEqual(links(forNpm(page, '1.2.3')).filter((link) => !/^(https:|#)/.test(link)), []);
+  const inside = links(page).filter((link) => !/^(https?:|#)/.test(link));
+  assert.ok(inside.length);
+  assert.deepEqual(inside.filter((link) => !existsSync(join(top, link.split('#')[0]))), []);
+  assert.equal(forNpm('![a](docs/a.gif) [b](docs/b.md#c) [d](https://e.f)', '1.2.3'), '![a](https://raw.githubusercontent.com/jarkovsky/lastword/v1.2.3/docs/a.gif) [b](https://github.com/jarkovsky/lastword/blob/v1.2.3/docs/b.md#c) [d](https://e.f)');
+});
+
+test('a release takes its notes from the changelog, and is not made without any', () => {
+  const changelog = '# Changelog\n\n## Unreleased\n\n- New.\n\n## 1.0.0 (2026-01-02)\n\n- Old.\n';
+  assert.equal(notesOf(changelog, '1.0.0'), '- Old.');
+  assert.equal(notesOf(changelog, '1.0'), null);
+  const after = dated(changelog, '1.1.0', '2026-02-03');
+  assert.match(after, /^## 1\.1\.0 \(2026-02-03\)$/m);
+  assert.equal(notesOf(after, '1.1.0'), '- New.');
+  assert.equal(dated(after, '1.2.0', '2026-03-04'), null);
 });

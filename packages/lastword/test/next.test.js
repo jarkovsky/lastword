@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { findHub, hubFile } from '../dist/hub/ensure.js';
 import { withLastWord } from '../dist/next.js';
-import { folder } from './support.js';
+import { folder, writeFiles } from './support.js';
 
 const started = [];
 const storybook = process.env.STORYBOOK;
@@ -52,6 +52,25 @@ test('a rule the app has for the same files still runs, after the loader', async
   assert.deepEqual(rest['*.svg'], rules['*.svg']);
   // Rules run in the order they are written.
   assert.ok(Object.keys(config.turbopack.rules).indexOf('*.tsx') < Object.keys(config.turbopack.rules).indexOf('*.svg'));
+});
+
+test('Next.js 15 gets one rule for a file, in the form it takes, with the loader before those of the app', async (t) => {
+  delete process.env.STORYBOOK;
+  const root = writeFiles(folder('next-15'), { 'node_modules/next/package.json': { name: 'next', version: '15.5.31' } });
+  const theirs = { '*.svg': { loaders: ['svg-loader'], as: '*.js' }, '*.tsx': ['one-loader'], '*.jsx': { browser: { loaders: ['one-loader'] } } };
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const config = await withLastWord({ turbopack: { rules: theirs } }, { root, agent: false, direct: false })('phase-development-server', {});
+  started.push((await findHub(root)).pid);
+  const { '*.tsx': tsx, '*.js': js, ...rest } = config.turbopack.rules;
+  assert.equal(tsx.foreign, false);
+  assert.equal(tsx.default.as, '*.tsx');
+  // It runs them from the last to the first.
+  assert.equal(tsx.default.loaders[0], 'one-loader');
+  assert.match(tsx.default.loaders[1].loader, /loader\.cjs$/);
+  assert.equal(js.default.loaders.length, 1);
+  // One with conditions cannot be put together with another, so it stays as it is, and that is said.
+  assert.deepEqual(rest, { '*.svg': theirs['*.svg'], '*.jsx': theirs['*.jsx'] });
+  assert.equal(warned.mock.calls.filter((call) => /\*\.jsx has conditions/.test(call.arguments[0])).length, 1);
 });
 
 test('a build gets the config as it was written, and nothing is started', async () => {

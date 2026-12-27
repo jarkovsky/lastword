@@ -1,29 +1,28 @@
 {
-  "name": "lastword",
+  "name": "the-last-word",
   "version": "0.6.0",
-  "private": true,
-  "description": "Edit the text of your running React app in the browser. The change is written to your source files, by Last Word itself or by Claude Code.",
-  "license": "MIT",
+  "description": "Edit your React app right in the browser. Retype any text and it lands in your source code. Ask for anything else and Claude Code builds it.",
+  "keywords": [
+    "react",
+    "nextjs",
+    "vite",
+    "vite-plugin",
+    "copy",
+    "text-editor",
+    "visual-editor",
+    "claude-code",
+    "ai",
+    "mcp"
+  ],
+  "homepage": "https://github.com/jarkovsky/lastword#readme",
+  "bugs": "https://github.com/jarkovsky/lastword/issues",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/jarkovsky/lastword.git",
     "directory": "packages/lastword"
   },
-  "homepage": "https://github.com/jarkovsky/lastword#readme",
-  "bugs": "https://github.com/jarkovsky/lastword/issues",
-  "keywords": [
-    "copy",
-    "editor",
-    "wysiwyg",
-    "mcp",
-    "vite",
-    "nextjs",
-    "react",
-    "agent"
-  ],
-  "engines": {
-    "node": "^22.18.0 || >=24.11.0"
-  },
+  "license": "MIT",
+  "author": "Vlad Jarkovsky (https://github.com/jarkovsky)",
   "type": "module",
   "exports": {
     "./vite": {
@@ -33,20 +32,38 @@
     "./next": {
       "types": "./dist/next.d.ts",
       "default": "./dist/next.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "bin": {
-    "lastword": "./dist/cli.js"
+    "lastword": "./dist/cli.js",
+    "the-last-word": "./dist/cli.js"
   },
   "files": [
     "dist",
-    "!dist/*.tsbuildinfo"
+    "!dist/**/*.tsbuildinfo",
+    "!dist/client/**/*.d.ts",
+    "CHANGELOG.md"
   ],
+  "engines": {
+    "node": "^22.18.0 || >=24.11.0"
+  },
   "scripts": {
     "build": "tsc -b",
     "dev": "tsc -b --watch --preserveWatchOutput",
+    "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
+    "prepack": "npm run clean && npm run build && node scripts/pages.js",
+    "postpack": "node scripts/pages.js --undo",
     "test": "tsc -b && node --test \"test/*.test.js\"",
     "test:browser": "tsc -b && node --test --test-concurrency=1 \"test/browser/*.test.js\""
+  },
+  "peerDependencies": {
+    "vite": "*"
+  },
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    }
   },
   "dependencies": {
     "@babel/parser": "^8.1.0",
@@ -58,5 +75,8 @@
     "playwright-core": "^1.66.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.2"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

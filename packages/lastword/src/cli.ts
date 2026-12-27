@@ -3,22 +3,18 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { packageVersion } from './version.js';
 
-const HELP = `lastword: edit the text of your running app in the browser.
+const HELP = `lastword: edit your React app right in the browser.
 
 Usage
-  lastword setup            Add Last Word to this project's Vite or Next.js config.
-                            The dev server then runs Claude Code for what you send from
-                            the page: there is nothing else to connect.
-  lastword status           Show the running dev servers, their agent, and the edits that
-                            are waiting.
-  lastword mcp              Run the agent bridge. Your agent's app starts this; you don't.
+  lastword setup            Add Last Word to your Vite or Next.js config
+  lastword status           Show the running dev servers and what waits to be done
+  lastword mcp              The bridge to an agent of your own. The agent starts it, not you
 
 Options
-  setup --mcp               Also connect an agent session of your own (writes .mcp.json).
-                            While it listens, what you send goes to it.
-  setup --channel           The same, and edits wake an idle Claude Code session (experimental).
-  setup --agent-dir <dir>   Where your agent is started, if not the root of the git repository.
-  --root <dir>              The project folder, if not the current one.
+  setup --mcp               Also connect an agent session of your own (writes .mcp.json)
+  setup --channel           The same, and what you send wakes it when idle (experimental)
+  setup --agent-dir <dir>   Where your agent is started, if not the root of the repository
+  --root <dir>              The folder of your app, if not this one
   --help, --version
 `;
 

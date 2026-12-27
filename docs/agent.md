@@ -21,7 +21,7 @@ Claude Code gets five tools: read, search by name, search by content, change and
 You may prefer the Claude Code session you have open, with its context and its approvals. Connect it:
 
 ```sh
-npx --no lastword setup --mcp
+npx the-last-word setup --mcp
 ```
 
 This adds Last Word to `.mcp.json` in the root of your repository. Then:
@@ -46,7 +46,7 @@ Any agent that can start an MCP server over stdio can connect:
   "mcpServers": {
     "lastword": {
       "command": "node",
-      "args": ["./node_modules/lastword/dist/cli.js", "mcp"]
+      "args": ["./node_modules/the-last-word/dist/cli.js", "mcp"]
     }
   }
 }
@@ -59,7 +59,7 @@ It gets three tools, `wait_for_edits`, `report_edits` and `submit_variations`, a
 This is experimental. It uses channels, a research preview of Claude Code.
 
 ```sh
-npx --no lastword setup --channel
+npx the-last-word setup --channel
 claude --dangerously-load-development-channels server:lastword
 ```
 

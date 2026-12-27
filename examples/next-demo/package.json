@@ -20,7 +20,7 @@
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "lastword": "workspace:*",
+    "the-last-word": "workspace:*",
     "typescript": "^7.0.2"
   }
 }

@@ -4,12 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A release runs all of this first.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -52,9 +54,41 @@ jobs:
           node-version: '24.11.0'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter lastword exec playwright-core install --with-deps --no-shell chromium
+      - run: pnpm --filter the-last-word exec playwright-core install --with-deps --no-shell chromium
       # Some tests measure words. The runner has neither this font nor another one of about its width.
       - run: sudo apt-get install -y fonts-inter
       - run: pnpm build
       - run: node --test --test-concurrency=1 --test-shard=${{ matrix.part }}/4 "test/browser/*.test.js"
+        working-directory: packages/lastword
+
+  # The package as npm serves it, installed in a new app on each version that the README names.
+  installed:
+    name: Installed (${{ matrix.app }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        app: ['vite@6', 'vite@7', 'vite@8', 'next@15', 'next@15 --turbopack', 'next@16', 'next@16 --webpack']
+        include:
+          - { os: macos-latest, app: 'vite@8' }
+          - { os: macos-latest, app: 'next@16' }
+          - { os: windows-latest, app: 'vite@8' }
+          - { os: windows-latest, app: 'next@16' }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.11.0'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter the-last-word exec playwright-core install --with-deps --no-shell chromium
+      - run: npm pack
+        working-directory: packages/lastword
+      # Packing takes the compiled files along and leaves them, and the test reads two of them.
+      - run: node -e "require('fs').renameSync(require('fs').readdirSync('.').find((name) => name.endsWith('.tgz')), 'packed.tgz')"
+        working-directory: packages/lastword
+      - run: node test/installed/run.js packed.tgz ${{ matrix.app }}
         working-directory: packages/lastword

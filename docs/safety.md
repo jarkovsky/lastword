@@ -25,7 +25,7 @@ Only what [What Last Word writes](what-it-writes.md) describes, only inside your
 
 To find out which editor is open, it lists your running programs with `ps`. It asks `claude` for its version once at the start.
 
-To approve every change by hand, use [your own session](agents.md#use-your-own-session) with `agent: false` and `direct: false`.
+To approve every change by hand, use [your own session](agent.md#use-your-own-session) with `agent: false` and `direct: false`.
 
 ## What the agent is told
 

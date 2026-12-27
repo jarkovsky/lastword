@@ -2,6 +2,9 @@
 
 import type { Refusal } from './why.js';
 
+/** What this package is called on npm: what people import from, and what `npx` runs. */
+export const PACKAGE = 'the-last-word';
+
 export interface SourceRange {
   file: string;
   start: number;
