@@ -1,11 +1,15 @@
 # Changelog
 
-What you would notice when you update. Last Word is not published yet, so a version is a state of this repository.
-
-After an update, restart your dev server.
+What you would notice when you update. After an update, restart your dev server.
 
 ## Unreleased
 
+The first version on npm.
+
+- **Install it with `npm install -D the-last-word`.** If you installed it from a clone, change `lastword/vite` or `lastword/next` in your config to `the-last-word/vite` or `the-last-word/next`. The command is still `lastword`.
+- **Vite 6 and 7, and Next.js 15.3 and newer.** It used to ask for Vite 8 and Next.js 16. With Vite 5 your app runs without the editor, and the terminal says why.
+- `setup` also changes a Next.js config that uses `module.exports`. Before Last Word is installed it changes nothing, and prints the command for your package manager.
+- The notice that Turbopack looks for changes itself is one line, and is shown once.
 - **A change is on the page at once.** The dev server is told of each file Last Word or its Claude Code writes, and no longer waits for the system to notice. With Vite, and with Next.js on webpack, this works on a computer that tells of saved files late or never. What the agent changes shows as it is made, before the run ends.
 - **Reject hardly ever needs the agent now.** Last Word takes the changes of one note out itself, and leaves those of your other notes, the texts you retyped and what you saved yourself. You can reject notes in any order, and a version you used as well. The page has the old code in a fraction of a second. When Last Word is not certain of the result it writes nothing, the agent does it, and the card says why.
 - A note whose change you undid yourself, for example with `git checkout`, no longer goes to the agent when you reject it.

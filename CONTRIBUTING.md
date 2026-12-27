@@ -59,6 +59,15 @@ No test starts the real Claude Code or a real code editor. Please keep it that w
 
 Keep comments for the why, in a line or two.
 
-## Why the package is private
+## Release
 
-`packages/lastword/package.json` has `"private": true`, so that nobody publishes it by accident. The name is not settled: `last-word` on npm is an unrelated package. Until it is, people install from a clone.
+For maintainers. Write what changed under "Unreleased" in [CHANGELOG.md](CHANGELOG.md), merge it, and then on `main`:
+
+```sh
+node packages/lastword/scripts/release.js 1.2.3
+git push --follow-tags
+```
+
+The first command dates the changelog, sets the version, commits and tags. The tag starts [a workflow](.github/workflows/release.yml) that runs every test, publishes to npm, and writes the release on GitHub. npm trusts that workflow, so there is no token to keep.
+
+Which number: the last one for fixes, the middle one for anything new. Until 1.0, the middle one also for a change that breaks something.

@@ -50,10 +50,10 @@ Restart the dev server after you change an option.
 ## Commands
 
 ```sh
-npx the-last-word setup    # add Last Word to your Vite or Next.js config
-npx the-last-word status   # show the running dev servers and what waits to be done
+npx the-last-word setup     # add Last Word to your Vite or Next.js config
+npx the-last-word status    # show the running dev servers and what waits to be done
 ```
 
-`--no` keeps `npx` from downloading anything. Leave it in: the name `lastword` on npm is not this project.
+Once it is installed, the shorter `lastword` works too in the scripts of your `package.json`.
 
 `setup` takes `--root <dir>` when your app is in another folder. `--mcp`, `--channel` and `--agent-dir` connect [your own agent session](agent.md#use-your-own-session).
