@@ -183,7 +183,7 @@ describe('the edges of the window', () => {
       await page.keyboard.type(LONG);
       await page.keyboard.press('Enter');
       await until(async () => !(await field.inputValue()), 'the message to be sent');
-      if (!(await ui(page, '.dock.open').count())) await click(page, ui(page, '.dock .agent'));
+      // Sending opens the conversation. A click on the agent would close it again.
       await ui(page, '.dock.open .thread').waitFor();
       await click(page, field);
       await page.keyboard.type(LONG + LONG);
