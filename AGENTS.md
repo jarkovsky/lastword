@@ -71,7 +71,7 @@ Unit tests are in `packages/lastword/test`, browser tests in `test/browser` belo
 | Anything drawn, clicked, typed or focused in the page | [The editor's interface](docs/internals/editor-ui.md) |
 | What is started, what an agent is told, the server, the bridge | [The agent, the bridge and the local server](docs/internals/agent-and-safety.md) |
 | How a write reaches the dev server and the page, or what the editor waits for | [Telling the dev server of a write](docs/internals/telling.md) |
-| The README | Its GIFs show the real editor. When what they show has changed, record them again. |
+| The README | Its animations show the real editor. When what they show has changed, record them again. |
 | A promise to the user | [What Last Word writes](docs/what-it-writes.md) and [Safety](docs/safety.md), in the same commit |
 
 ## After a change

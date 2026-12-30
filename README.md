@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/retype.gif" width="830" alt="A heading is clicked on a running page and retyped. The same words change in src/App.tsx.">
+  <img src="docs/images/retype.webp" width="830" alt="A headline is clicked on a running page and retyped. When it is sent, the same line changes in src/App.tsx.">
 </p>
 
 Your agent writes the first draft. You get the last word.
@@ -38,8 +38,8 @@ Last Word knows where each text is written: in JSX, in a prop, in a list of obje
 ## Leave a note
 
 <p align="center">
-  <img src="docs/images/note.gif" width="830" alt="A note on a button says: Make this an email sign-up. Claude Code adds the field, and the note is resolved.">
-  <br><sub>Sped up while Claude Code works.</sub>
+  <img src="docs/images/note.webp" width="830" alt="A note on a button says: Make this an email sign-up. Claude Code adds the field, and the note is resolved.">
+  <br><sub>Staged with prepared changes, without the wait for Claude Code.</sub>
 </p>
 
 Press <kbd>⌥</kbd> <kbd>N</kbd>, click anything, and say what should change. Claude Code does it while you stay on the page.
@@ -51,8 +51,8 @@ Not quite right? Answer it. Changed your mind? **Reject** puts your code back as
 ## Compare versions
 
 <p align="center">
-  <img src="docs/images/versions.gif" width="830" alt="Three versions of a page's opening are flipped through with the arrow keys, and one is kept.">
-  <br><sub>Sped up while Claude Code works.</sub>
+  <img src="docs/images/versions.webp" width="830" alt="A note asks for versions of a page's opening. Three are flipped through with the arrow keys, and one is kept.">
+  <br><sub>Staged with prepared changes, without the wait for Claude Code.</sub>
 </p>
 
 Can't decide? Ask for up to four versions of an element and flip through them with <kbd>←</kbd> <kbd>→</kbd>. Each one is real code in your running app. Keep the one you like.
