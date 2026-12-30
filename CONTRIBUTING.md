@@ -70,4 +70,10 @@ git push --follow-tags
 
 The first command dates the changelog, sets the version, commits and tags. The tag starts [a workflow](.github/workflows/release.yml) that runs every test, publishes to npm, and writes the release on GitHub. npm trusts that workflow, so there is no token to keep.
 
+That trust is set up once, by an owner of the package, right before the first release that uses it. npm drops it when nothing is published within two days.
+
+```sh
+npm trust github the-last-word --file release.yml --repo jarkovsky/lastword --allow-publish
+```
+
 Which number: the last one for fixes, the middle one for anything new. Until 1.0, the middle one also for a change that breaks something.
