@@ -8,7 +8,7 @@ When you press **Send**, the dev server starts the [Claude Code](https://code.cl
 
 The agent's card shows what it reads, what it changes and what it says. Click **Agent** to see the whole conversation. What you send next continues it, so "make that shorter again" works.
 
-- **One note at a time.** Notes you send together are done one after another, in the same conversation. Each is ready to look at as soon as it is done, while the agent goes on with the next. The card names the one it is on, and says how many wait. The conversation names those too, as they come and go. Texts that need the agent go together. This is what lets Last Word [take one note back](what-it-writes.md#putting-a-note-back) without the others.
+- **One note at a time.** Notes you send together are done one after another, in the same conversation, and each is ready to look at as soon as it is done. The card names the one it is on and says how many wait. Texts that need the agent go together. This is what lets Last Word [take one note back](what-it-writes.md#putting-a-note-back) without the others.
 - **Stop** stops the one it is on and gives back all that wait: they are on the page again, not sent.
 - **Take back**, on a change that waits, takes only that one from the agent. It is never started.
 - **When the agent breaks off** half way through a note, or gives up on it, the next one starts. If it had changed the code by then, the note names the files, and you can reject it.

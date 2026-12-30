@@ -41,24 +41,6 @@ Other tools let you retype a page and hand the old and the new text to an agent,
 
 **More packages in your lockfile.** Last Word brings two: a parser and a text patcher. It speaks the few MCP messages it needs itself, because the official SDK brings a web server along.
 
-## Changed along the way
-
-**Every change went through the agent.** Now a retyped text is written directly when its place is certain.
-
-**The person had to connect an agent.** Now the dev server starts Claude Code, and connecting your own session is the option.
-
-**Putting code back was the agent's job alone.** Now Last Word does it from exact copies of the files, and leaves what was changed for anything else. An agent that undoes its own work from memory may leave something behind.
-
-**Notes sent together went to the agent in one run.** That took a little less time for the last of them. But no change belonged to a note, so rejecting one meant another run of the agent, and nothing could be looked at before all were done. Now each note has a run of its own.
-
-**A note was one request with one answer.** A change of look is seldom right the first time. So a note is a conversation, and it ends when you resolve or reject it.
-
-**Markers stayed on everything that was changed.** The page then never looked like the app again. Now a marker is for what is unfinished, and a landed text keeps only a dot.
-
-**Closing a card lost the versions.** Now they wait until you choose.
-
-**Changes landed on the agent's word.** Now the page must show a new text before the change counts as proved.
-
 ## Not covered
 
 - Text from translation files, a CMS or a database.

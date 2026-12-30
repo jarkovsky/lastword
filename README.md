@@ -92,10 +92,12 @@ export default withLastWord(nextConfig);
 - [Editing text](docs/editing.md)
 - [Notes](docs/notes.md)
 - [Versions](docs/versions.md)
-- [Statuses](docs/statuses.md)
+- [The agent](docs/agent.md), and [using your own](docs/agent.md#use-your-own-session)
 - [Configuration](docs/configuration.md)
-- [Using your own agent](docs/agent.md#use-your-own-session)
-- [Limits](docs/limits.md)
+- [Statuses](docs/statuses.md): what a change says, and what to do about it
+- [Limits](docs/limits.md): what it works with
+- [What it writes](docs/what-it-writes.md) and [Safety](docs/safety.md)
+- [Changelog](CHANGELOG.md)
 
 ## Contributing
 

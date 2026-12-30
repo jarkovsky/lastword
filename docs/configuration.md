@@ -18,19 +18,26 @@ import { withLastWord } from 'the-last-word/next';
 export default withLastWord(nextConfig, { editor: 'cursor' });
 ```
 
-| Option | What it does |
-|---|---|
-| `agent: false` | The dev server never starts Claude Code. What you send waits for [an agent session of your own](agent.md#use-your-own-session). |
-| `agent: { model: 'sonnet' }` | The model for Claude Code: `haiku`, `sonnet`, `opus`, `fable`, or a full model name. |
-| `agent: { effort: 'high' }` | How hard it thinks: `low`, `medium`, `high`, `xhigh` or `max`. |
-| `agent: { command: '/path/to/claude' }` | The command that starts Claude Code, if it is not `claude`. |
-| `direct: false` | Last Word writes nothing into your source files. Every change goes to the agent. |
-| `editor: 'cursor'` | The command that opens a file in your code editor. Without it, Last Word looks for one that is running. |
-| `root: 'apps/web'` | Next.js only. The folder of the app, if you start `next dev` somewhere else. |
+Restart the dev server after you change an option.
 
-## For one run
+## Options
 
-These environment variables win over the options above:
+| Option | Default | What it does |
+|---|---|---|
+| `agent` | `true` | `false` keeps the dev server from starting Claude Code. What you send waits for [an agent session of your own](agent.md#use-your-own-session). |
+| `agent.model` | Claude Code's own | The model for Claude Code: `haiku`, `sonnet`, `opus`, `fable`, or a full model name. |
+| `agent.effort` | Claude Code's own | How hard it thinks: `low`, `medium`, `high`, `xhigh` or `max`. |
+| `agent.command` | `claude` | The command that starts Claude Code. |
+| `direct` | `true` | `false` keeps Last Word from writing into your source files. Every change goes to the agent. |
+| `editor` | the one that is running | The command that opens a file in your code editor, such as `cursor`. |
+| `root` | where `next dev` starts | Next.js only. The folder of the app. |
+| `origins` | none | Other names you open your app under, such as `['app.test']`. `*.app.test` takes every subdomain. See [below](#when-your-app-has-a-name-of-its-own). |
+
+A model or an effort that you pick on the agent's card wins over the config and the environment. It is kept in `.lastword/settings.json`.
+
+## Environment variables
+
+They hold for one run, and win over the options above.
 
 | Variable | Same as |
 |---|---|
@@ -40,12 +47,26 @@ These environment variables win over the options above:
 | `LASTWORD_EFFORT` | `agent.effort` |
 | `LASTWORD_CLAUDE` | `agent.command` |
 | `LASTWORD_EDITOR` | `editor` |
+| `LASTWORD_POLL` | See [below](#when-turbopack-shows-a-change-late). |
 
-`LASTWORD_POLL` is for Next.js with Turbopack. Turbopack waits for the system to tell it of a saved file. A Mac that has run for long can tell seconds late, and some containers and network drives never do. Last Word measures that when the dev server starts. If it takes more than a quarter of a second, it sets `watchOptions.pollIntervalMs` to 300, so that Turbopack looks at the files itself, and says so. That costs some processor time. `LASTWORD_POLL=off` leaves the config alone, a number sets the milliseconds, and a `pollIntervalMs` of your own in the Next.js config always wins. Vite, and Next.js with `--webpack`, need none of this: they are told of each write.
+## When your app has a name of its own
 
-A model or an effort that you pick on the agent's card wins over both. It is kept in `.lastword/settings.json`.
+The editor works in a page that your own machine serves: one opened as `localhost`, as a name that ends in `.localhost`, or by an address of your machine. Last Word's local server refuses a page of any other site, so that no website can read your project through it or make it write.
 
-Restart the dev server after you change an option.
+If you open your app under another name, such as `https://app.test`, list that name in `origins`. Names that your dev server's config already allows are taken along: `server.allowedHosts` in Vite, and `allowedDevOrigins` in Next.js.
+
+## When Turbopack shows a change late
+
+This is for Next.js with Turbopack only. Vite, and Next.js with `--webpack`, are told of each write.
+
+Turbopack waits for the system to tell it of a saved file. A Mac that has run for long can tell seconds late, and some containers and network drives never do. Last Word measures that when the dev server starts. If it takes more than a quarter of a second, it sets `watchOptions.pollIntervalMs` to 300, so that Turbopack looks at the files itself, and says so in the terminal. That costs some processor time.
+
+| To | Set |
+|---|---|
+| Leave the Next.js config alone | `LASTWORD_POLL=off` |
+| Choose the milliseconds | `LASTWORD_POLL=500` |
+
+A `pollIntervalMs` of your own in the Next.js config always wins.
 
 ## Commands
 
@@ -54,6 +75,11 @@ npx the-last-word setup     # add Last Word to your Vite or Next.js config
 npx the-last-word status    # show the running dev servers and what waits to be done
 ```
 
-Once it is installed, the shorter `lastword` works too in the scripts of your `package.json`.
+| Flag | What it does |
+|---|---|
+| `--root <dir>` | The folder of your app, if it is not the one you are in. |
+| `setup --mcp` | Also connects [an agent session of your own](agent.md#use-your-own-session). |
+| `setup --channel` | The same, and what you send [wakes the session](agent.md#wake-an-idle-session) when it is idle. Experimental. |
+| `setup --agent-dir <dir>` | Where your agent is started, if not the root of the repository. |
 
-`setup` takes `--root <dir>` when your app is in another folder. `--mcp`, `--channel` and `--agent-dir` connect [your own agent session](agent.md#use-your-own-session).
+Once it is installed, the shorter `lastword` works too in the scripts of your `package.json`.
