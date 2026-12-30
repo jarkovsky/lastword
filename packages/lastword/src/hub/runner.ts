@@ -20,6 +20,7 @@ import type { Parts } from './project.js';
 import { type Call, Turn } from './record.js';
 import type { Missed } from './rounds.js';
 import { saidSoFar, saidVersion } from './said.js';
+import { refusedToClaude } from './secrets.js';
 
 export interface RunnerOptions {
   /** The command that starts Claude Code. */
@@ -37,7 +38,11 @@ const MAX_WORDING_MS = 2 * 60_000;
 /** A conversation is kept across runs, so "make it shorter" has something to refer to. Not for ever: it grows with each. */
 const MAX_TURNS = 25;
 const MAX_WORDINGS_AT_ONCE = 2;
-const ALONE = ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--disable-slash-commands'];
+/**
+ * What every run is started with: no MCP server and no command of the person's, and rules that refuse it the files
+ * that may hold secrets. The rules add to the person's own settings and take none away.
+ */
+const ALONE = ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--disable-slash-commands', '--settings', JSON.stringify({ permissions: { deny: refusedToClaude() } })];
 
 const RESULTS_SCHEMA = JSON.stringify({
   type: 'object',
@@ -306,6 +311,8 @@ export class Runner {
       '--include-partial-messages',
       '--json-schema', VERSIONS_SCHEMA,
       '--tools', 'Read,Grep,Glob',
+      // Named, so that a mode of the person's own that asks nothing does not let it read outside the project.
+      '--permission-mode', 'acceptEdits',
       ...ALONE,
       '--no-session-persistence',
       ...(this.model ? ['--model', this.model] : []),

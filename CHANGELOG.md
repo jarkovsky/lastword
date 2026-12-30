@@ -10,6 +10,9 @@ What you would notice when you update. After an update, restart your dev server.
 - A `.lastword/hub.json` with an empty or damaged token no longer gives a local server that answers without one.
 - The files handed to the agent with a note are files of your project only. A request that made up the note's place in the code could add any file that your user can read.
 - An agent session of your own no longer connects to a local server named by a file in a folder above your project.
+- **Claude Code is refused files that may hold secrets**, to read and to write: `.env` files, keys and saved logins, in your project and in your home folder. Until now it could read them, and a page that shows text from elsewhere could have talked it into that. `.env.example` is refused too, since the rules know no exception.
+- The agent that makes versions no longer reads files outside your project when your own Claude Code runs in a mode that asks no permission.
+- A request with a very long text and no tag could keep the local server busy for hours. It is read at once now.
 - More files count as files that may hold secrets, which Last Word never writes and keeps no copy of: `.env-…` and `.env_…`, `.yarnrc.yml`, `.pypirc`, `.htpasswd`, `*.tfvars`, and a file named `credentials`.
 
 ## 0.7.0 (2026-12-30)

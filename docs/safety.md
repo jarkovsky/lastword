@@ -29,6 +29,8 @@ Only what [What Last Word writes](what-it-writes.md) describes, only inside your
 ## What it starts
 
 - **Claude Code**, when you send something that needs it. It can read, search and change files. It cannot run commands, browse the web, or use your other MCP servers. What it changes is code that your dev server then runs. It changes files without asking, since you asked by pressing **Send**. Your own Claude Code settings and permission rules still apply.
+
+  It is refused every file that may hold secrets, to read and to write: `.env` files, keys, and saved logins such as `.npmrc`. That holds in your project and in your home folder, where `.ssh`, `.aws` and the like are refused whole. The files are known by their names, so a secret in a file with a plain name is not kept from it.
 - **Your code editor**, when you open a place in the code. Only files inside your project can be opened.
 
 To find out which editor is open, it lists your running programs with `ps`. It asks `claude` for its version once at the start.

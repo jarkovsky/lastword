@@ -6,6 +6,8 @@ Read this before you change `src/agent`, `src/mcp`, or `runner.ts`, `claude.ts`,
 
 They are Claude Code (`src/hub/claude.ts`) and the person's code editor (`src/hub/open.ts`). Claude Code gets the tools to read, search and change files, and no others. For the versions of a note it gets only those that read and search (`Runner.sayVersions`): it says the versions, and the hub writes the one on show.
 
+Every run gets rules that refuse it the files that may hold secrets (`refusedToClaude` in `src/hub/secrets.ts`, passed with `--settings`): in the project, below the home folder, and the folders there that hold keys and logins. Claude Code applies a rule for reading to its searches as well, and a rule for changing to writing. The rules name files in Claude Code's way, so the list is written twice in that file, and a test holds the two together. A rule knows no exception, so `.env.example` is refused too. A rule that fits the name of a folder closes all that is in it, so the list holds no name that an app gives a folder. Every run also names its permission mode. Left to the person's own default, a mode that asks nothing lets a run read any file of the machine.
+
 Besides these, the dev server starts the hub itself (`src/hub/ensure.ts`), asks `claude` for its version, and runs `ps` to see which editor is open.
 
 If you start anything else, or give Claude Code more, change [Safety](../safety.md) in the same commit.
