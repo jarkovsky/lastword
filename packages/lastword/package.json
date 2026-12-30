@@ -1,6 +1,6 @@
 {
   "name": "the-last-word",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Edit your React app right in the browser. Retype any text and it lands in your source code. Ask for anything else and Claude Code builds it.",
   "keywords": [
     "react",

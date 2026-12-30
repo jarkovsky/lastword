@@ -2,7 +2,7 @@
 
 What you would notice when you update. After an update, restart your dev server.
 
-## Unreleased
+## 0.7.0 (2026-12-30)
 
 The first version on npm.
 
