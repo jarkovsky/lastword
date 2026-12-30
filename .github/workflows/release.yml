@@ -13,21 +13,27 @@ jobs:
   test:
     uses: ./.github/workflows/ci.yml
 
+  # The one job that npm trusts. It can publish and do nothing else.
   publish:
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Only a run for a v* tag may use this environment, and npm trusts a run only when it does.
+    environment: npm
     permissions:
-      contents: write
+      contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.18.0'
           registry-url: https://registry.npmjs.org
-      - run: pnpm install --frozen-lockfile
+      # No package that is installed runs a script of its own in the job that can publish.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Check that the tag is the version
         run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./packages/lastword/package.json').version")"
       - name: Publish
@@ -35,6 +41,21 @@ jobs:
           version=$(node -p "require('./package.json').version")
           if npm view "the-last-word@$version" version >/dev/null 2>&1; then echo "$version is on npm already"; else npm publish; fi
         working-directory: packages/lastword
+
+  # Writes the page under Releases. It installs nothing and cannot publish.
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.18.0'
       - name: Write the release
         env:
           GH_TOKEN: ${{ github.token }}

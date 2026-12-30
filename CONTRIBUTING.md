@@ -68,12 +68,14 @@ node packages/lastword/scripts/release.js 1.2.3
 git push --follow-tags
 ```
 
-The first command dates the changelog, sets the version, commits and tags. The tag starts [a workflow](.github/workflows/release.yml) that runs every test, publishes to npm, and writes the release on GitHub. npm trusts that workflow, so there is no token to keep.
+The first command dates the changelog, sets the version, commits and tags. The tag starts [a workflow](.github/workflows/release.yml) that runs every test, publishes to npm, and writes the release on GitHub.
 
-That trust is set up once, by an owner of the package, right before the first release that uses it. npm drops it when nothing is published within two days.
+A release tag is never moved or deleted. If the workflow failed for a reason that is not in the code, run it again. Otherwise fix the code and release the next number.
+
+npm trusts that workflow, so there is no token to keep. It trusts only a run in the `npm` environment, which GitHub gives to `v*` tags alone. The trust is set up once, by an owner of the package, right before the first release that uses it. npm drops it when nothing is published within two days.
 
 ```sh
-npm trust github the-last-word --file release.yml --repo jarkovsky/lastword --allow-publish
+npm trust github the-last-word --file release.yml --repo jarkovsky/lastword --environment npm --allow-publish
 ```
 
 Which number: the last one for fixes, the middle one for anything new. Until 1.0, the middle one also for a change that breaks something.
