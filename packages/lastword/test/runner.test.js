@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { startHub } from '../dist/hub/server.js';
 import { DATA_NOTICE } from '../dist/agent/guide.js';
+import { refusedToClaude } from '../dist/hub/secrets.js';
 import { CLAUDE, FILM, agentHub, clipOf, folder, pause, talkTo, until, workOf, writeFiles } from './support.js';
 
 // Claude Code is never started here: a script stands in for it.
@@ -67,6 +68,10 @@ test('what the person sends is made in the code, and the page can follow it', as
   assert.equal(flag(run, '--permission-mode'), 'acceptEdits');
   assert.ok(run.args.includes('--strict-mcp-config'));
   assert.ok(!run.args.includes('--resume'));
+  // It is refused the files that may hold secrets, by rules of its own that it adds to the person's.
+  const { deny } = JSON.parse(flag(run, '--settings')).permissions;
+  assert.deepEqual(deny, refusedToClaude());
+  for (const rule of ['Read(**/.env)', 'Edit(**/.env)', 'Read(**/.env.*)', 'Read(~/**/.npmrc)', 'Read(~/.ssh/**)']) assert.ok(deny.includes(rule), rule);
   // What the person typed reaches it as data, after the notice that says so.
   assert.ok(run.prompt.indexOf(DATA_NOTICE) > 0);
   assert.ok(run.prompt.indexOf('"to": "New words"') > run.prompt.indexOf(DATA_NOTICE));

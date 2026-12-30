@@ -35,7 +35,8 @@ const TIMEOUT = 200_000;
  */
 const CAPTURE = '--auto-accept-this-tab-capture';
 
-async function launch() {
+/** A browser to drive, started with `more` arguments of its own, or null when there is none. */
+export async function launch(more = []) {
   let chromium;
   try {
     ({ chromium } = await import('playwright-core'));
@@ -45,7 +46,7 @@ async function launch() {
   // Named, since without a channel Playwright takes its headless shell where there is one, which cannot record a tab.
   for (const options of [{ channel: 'chromium' }, { channel: 'chrome' }]) {
     try {
-      return await chromium.launch({ ...options, args: [CAPTURE] });
+      return await chromium.launch({ ...options, args: [CAPTURE, ...more] });
     } catch {
       // Try the next browser.
     }

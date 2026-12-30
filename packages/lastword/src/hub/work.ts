@@ -426,8 +426,10 @@ export class Work {
 const messageOnPage = (edit: Edit): boolean => edit.kind === 'note' && aboutPage(edit);
 
 /** The first run of words in a piece of HTML, as the text node that holds it reads. */
-function firstWords(html: string): string {
-  const run = />([^<>]*[^<>\s][^<>]*)</.exec(html)?.[1] ?? '';
+export function firstWords(html: string): string {
+  // From the first character that is not space: a pattern that lets the space before it be read in two ways takes
+  // hours over a long text with no tag after it.
+  const run = />\s*([^<>\s][^<>]*)</.exec(html)?.[1] ?? '';
   return run
     .replace(/&(lt|gt|quot|#39|nbsp|amp);/g, (_, name: string) => ({ lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: '\u00a0', amp: '&' })[name] ?? '')
     .trim();

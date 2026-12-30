@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -18,7 +18,7 @@ import { FILM, clipOf, folder, writeFiles } from './support.js';
 import { CHANNEL_INSTRUCTIONS, CHANNEL_MESSAGE, DATA_NOTICE, INSTRUCTIONS } from '../dist/agent/guide.js';
 import { describeSelfWrites } from '../dist/agent/describe.js';
 import { stepsFor } from '../dist/agent/steps.js';
-import { Hubs } from '../dist/mcp/hubs.js';
+import { Hubs, runningHubs } from '../dist/mcp/hubs.js';
 import { workMessage } from '../dist/mcp/messages.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -564,6 +564,24 @@ test('two looks for dev servers at once share one, and open one link to a hub', 
     assert.equal(first.length, 1);
     // A second link to the same hub would replace the first in the list and leave its stream open.
     assert.equal(second[0], first[0]);
+  } finally {
+    await hubs.close();
+  }
+});
+
+test('the bridge takes a hub file only for the folder it lies in', async () => {
+  // Whoever can write to a folder above the project puts a hub file there. It names a hub that answers, as the hub
+  // of the folder the file says: here the one of this test, where it could be any that they run themselves.
+  const above = folder('mcp-above');
+  const project = join(above, 'project');
+  writeFiles(above, { 'project/package.json': '{}', '.lastword/hub.json': { port: hub.port, token: hub.token, pid: process.pid, root: app } });
+  const hubs = new Hubs(project);
+  try {
+    assert.deepEqual(await hubs.discover(), []);
+    assert.deepEqual(await runningHubs(project), []);
+    // The folder it lies in may be reached through a link: it is the same folder.
+    symlinkSync(app, join(above, 'linked'));
+    assert.deepEqual((await runningHubs(join(above, 'linked'))).map((found) => [found.port, found.root]), [[hub.port, app]]);
   } finally {
     await hubs.close();
   }

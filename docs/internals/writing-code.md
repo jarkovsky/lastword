@@ -104,7 +104,7 @@ When you change `without`, try it on many made-up files as well: make a file, le
 
 ## Never copy or write a file that may hold secrets
 
-`secretLike` in `src/hub/secrets.ts` is the one list of them. No census reads one, no record keeps one, nothing writes one. A copy kept by an earlier release is dropped when it is read. Only the pieces an agent replaced in one are kept, like any replacement (`Made`).
+`secretLike` in `src/hub/secrets.ts` is the one list of them. No census reads one, no record keeps one, nothing writes one. The Claude Code that the hub starts is refused them by rules of its own, from the same file. A copy kept by an earlier release is dropped when it is read. Only the pieces an agent replaced in one are kept, like any replacement (`Made`).
 
 ## Reject: the hub if there is no doubt, an agent if there is
 

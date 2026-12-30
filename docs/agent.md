@@ -14,7 +14,7 @@ The agent's card shows what it reads, what it changes and what it says. Click **
 - **When the agent breaks off** half way through a note, or gives up on it, the next one starts. If it had changed the code by then, the note names the files, and you can reject it.
 - The button under the message box picks the **model** and the **effort**. Both hold from the next run on.
 
-Claude Code gets five tools: read, search by name, search by content, change and create files. It cannot run commands. [Safety](safety.md) has the details.
+Claude Code gets five tools: read, search by name, search by content, change and create files. It cannot run commands, and it is refused files that may hold secrets, such as `.env`. [Safety](safety.md) has the details.
 
 ## Use your own session
 

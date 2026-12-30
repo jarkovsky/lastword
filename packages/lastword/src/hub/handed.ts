@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseStamp } from '../core/stamp.js';
 import type { Edit } from '../shared/protocol.js';
-import { fromRoot } from './paths.js';
+import { fromRoot, plainPath, realPath, safeName } from './paths.js';
 import { secretLike } from './secrets.js';
 
 /**
@@ -27,8 +27,13 @@ const EXTENSIONS = ['', '.tsx', '.jsx', '.ts', '.js', '/index.tsx', '/index.jsx'
 export function handedCode(root: string, edit: Edit, first: string[], before: (file: string) => string | null | undefined): Record<string, string> {
   const code: Record<string, string> = {};
   let size = 0;
-  const hand = (file: string | null): string | null => {
-    if (!file || secretLike(file)) return null;
+  // The project itself may be reached through a link. What lies inside it may not.
+  const real = realPath(root) ?? root;
+  const hand = (named: string): string | null => {
+    // A stamp comes from the page, and what an agent said from the agent. Only a file that could be written is handed
+    // over: one inside the project, in no folder that is never written in, reached through no link.
+    const file = fromRoot(root, named);
+    if (file === null || !safeName(file) || !plainPath(real, file) || secretLike(file)) return null;
     if (file in code) return code[file];
     const under = before(file);
     const text = under === undefined ? read(join(root, file)) : under;
@@ -37,7 +42,7 @@ export function handedCode(root: string, edit: Edit, first: string[], before: (f
     return (code[file] = text);
   };
 
-  for (const file of first) hand(fromRoot(root, file));
+  for (const file of first) hand(file);
   const places = [edit.target.parent, ...edit.target.callers].flatMap((stamp) => parseStamp(stamp ?? '') ?? []);
   if (!places.length) return code;
   const [{ file, line }] = places;
@@ -52,7 +57,7 @@ export function handedCode(root: string, edit: Edit, first: string[], before: (f
     if (!from) continue;
     const base = join(dirname(join(root, file)), from);
     const found = EXTENSIONS.map((extension) => base + extension).find((path) => isFile(path));
-    if (found) hand(fromRoot(root, found));
+    if (found) hand(found);
   }
 
   const classes = [...new Set([...element.matchAll(/class(?:Name)?=["'`]([^"'`]+)["'`]/g)].flatMap((found) => found[1].split(/\s+/)).filter((name) => /^[\w-]+$/.test(name)))];

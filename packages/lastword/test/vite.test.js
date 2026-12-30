@@ -1,12 +1,24 @@
 import assert from 'node:assert/strict';
-import { afterEach, test } from 'node:test';
-import { resolveConfig } from 'vite';
+import { after, afterEach, test } from 'node:test';
+import { createServer, resolveConfig } from 'vite';
+import { findHub } from '../dist/hub/ensure.js';
 import lastWord from '../dist/vite.js';
-import { folder } from './support.js';
+import { folder, pageFrom, until } from './support.js';
 
 const saved = { ...process.env };
 afterEach(() => {
   process.env = { ...saved };
+});
+
+const started = [];
+after(() => {
+  for (const pid of started) {
+    try {
+      process.kill(pid);
+    } catch {
+      // Already gone.
+    }
+  }
 });
 
 /** Whether Vite uses the plugin when it runs a command with this environment. */
@@ -45,4 +57,19 @@ test('a Vite that is too old runs the app without the editor, and says so', () =
   plugin.configureServer({ config: { logger: { warn: (text) => warnings.push(text) } } });
   assert.deepEqual(warnings, ['Last Word needs Vite 6 or newer. Your app runs without the editor.']);
   assert.equal(plugin.transform.call({}, 'export const A = () => <p>Hi</p>;', '/app/src/A.tsx'), null);
+});
+
+test('the hosts Vite serves the app under are named to the hub, with those the plugin was given', async () => {
+  const root = folder('vite-hosts');
+  const plugins = [lastWord({ agent: false, direct: false, origins: ['app.test'] })];
+  const server = await createServer({ configFile: false, logLevel: 'silent', root, plugins, server: { middlewareMode: true, ws: false, watch: null, allowedHosts: ['.tunnel.test', 'shop.test'] } });
+  try {
+    const hub = await until(() => findHub(root), 'the hub');
+    started.push(hub.pid);
+    const page = pageFrom(hub);
+    for (const origin of ['http://app.test:5173', 'https://tunnel.test', 'https://mine.tunnel.test', 'http://shop.test:5173']) assert.equal((await page(origin)).status, 200, origin);
+    for (const origin of ['http://below.shop.test', 'https://example.com']) assert.equal((await page(origin)).status, 403, origin);
+  } finally {
+    await server.close();
+  }
 });

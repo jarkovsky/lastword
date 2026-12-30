@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http';
 import { TOKEN_HEADER } from '../shared/protocol.js';
 import { Refused, readJson, refuse, send } from './http.js';
+import { NOT_SERVED_HERE, Origins } from './origins.js';
 import { type Parts, openProject } from './project.js';
 import { HELD, type Route, routesOf } from './routes.js';
 import { Runner, type RunnerOptions } from './runner.js';
@@ -28,6 +29,8 @@ export interface HubOptions {
   editor?: string;
   /** Lets the hub write into source files by itself, where it is certain. Left out, every change waits for an agent. */
   direct?: boolean;
+  /** The hosts the app is opened under besides this machine's own names and addresses: see `Origins`. */
+  origins?: string[];
 }
 
 /** Starts the hub for one project: a server on this machine alone, which the page and the agent's bridge both talk to. */
@@ -45,12 +48,19 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
   const parts = openProject(root, !!options.direct);
   void parts.index.warm();
   const runner = options.agent ? new Runner(parts, options.agent) : null;
-  const find = finder(routesOf(parts, runner, options));
+  const origins = new Origins(options.origins);
+  const find = finder(routesOf(parts, runner, options, origins));
 
   const answer = async (request: IncomingMessage, response: ServerResponse): Promise<unknown> => {
     // A page on another site can reach a local port by name; refuse anything not addressed to this machine.
     if (!['127.0.0.1', 'localhost', '[::1]'].includes((request.headers.host ?? '').replace(/:\d+$/, ''))) refuse(403, 'This server only answers on the local machine.');
-    allowOrigin(request, response);
+    // A page says which site it is from. The bridge, the dev server and a film that plays say nothing, and are answered as ever.
+    const { origin } = request.headers;
+    if (origin !== undefined) {
+      // Before all else: a page of another site gets no script, no stream, and no leave to send the token.
+      if (!origins.allows(origin)) refuse(403, NOT_SERVED_HERE);
+      allowOrigin(origin, response);
+    }
     if (request.method === 'OPTIONS') {
       response.writeHead(204).end();
       return HELD;
@@ -87,16 +97,16 @@ export async function startHub(root: string, options: HubOptions = {}): Promise<
   return { ...parts, port, token, runner, close };
 }
 
-/** Whether a request holds the token, in a header: see `Keys` for why never in an address. */
+/** Whether a request holds the token, in a header: see `Keys` for why never in an address. No token at all is never the right one. */
 function holds(request: IncomingMessage, token: string): boolean {
   const given = Buffer.from(String(request.headers[TOKEN_HEADER] ?? ''));
   const right = Buffer.from(token);
-  return given.length === right.length && timingSafeEqual(given, right);
+  return given.length > 0 && given.length === right.length && timingSafeEqual(given, right);
 }
 
-function allowOrigin(request: IncomingMessage, response: ServerResponse): void {
-  if (!request.headers.origin) return;
-  response.setHeader('Access-Control-Allow-Origin', request.headers.origin);
+/** Lets the browser of a page that this machine serves hand it the answer. */
+function allowOrigin(origin: string, response: ServerResponse): void {
+  response.setHeader('Access-Control-Allow-Origin', origin);
   response.setHeader('Vary', 'Origin');
   response.setHeader('Access-Control-Allow-Headers', `content-type, ${TOKEN_HEADER}`);
   response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');

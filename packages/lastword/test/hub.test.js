@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
+import os from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { dependOn } from '../dist/hub/ensure.js';
 import { TICKETS_KEPT, TICKET_MS } from '../dist/hub/routes.js';
 import { startHub } from '../dist/hub/server.js';
-import { folder, talkTo, writeFiles } from './support.js';
+import { folder, pageFrom, talkTo, writeFiles } from './support.js';
 
 let hub;
 let root;
@@ -62,6 +65,124 @@ test('refuses callers without the token, and hosts that are not this machine', a
   assert.equal((await call('GET', '/api/state', undefined, 'wrong')).status, 401);
   assert.equal(await raw('/health', { host: 'evil.example' }), 403);
   assert.equal(await raw('/health'), 200);
+});
+
+test('no token is never the right one, whatever the token of the hub is', async () => {
+  const open = await startHub(folder('hub-no-token'), { token: '' });
+  try {
+    const state = `http://127.0.0.1:${open.port}/api/state`;
+    assert.equal((await fetch(state)).status, 401);
+    assert.equal((await fetch(state, { headers: { 'x-lastword-token': '' } })).status, 401);
+  } finally {
+    await open.close();
+  }
+});
+
+test('a page is answered only when this machine serves it, whatever token it holds', async () => {
+  const page = pageFrom(hub);
+  // Every page the dev server serves holds the token, so whoever can load one has it. A page of theirs, opened in
+  // the browser here, reaches this machine: it is turned away before anything else, the scripts of the editor included.
+  const others = ['https://example.com', 'http://example.com:5173', 'http://localhost.example.com', 'http://notlocalhost:5173', 'http://127.0.0.1.example.com', 'http://128.0.0.1', 'http://192.0.2.7:5173', 'http://[2001:db8::7]:5173'];
+  // A page in a sandbox or opened from a file says `null`. What does not read as the site of a page is none.
+  const none = ['null', '', 'file://', 'ftp://localhost', 'chrome-extension://abcdefgh', 'localhost:5173', 'http://localhost, https://example.com'];
+  const asked = [['GET', '/api/state'], ['POST', '/api/ticket'], ['POST', '/api/parent'], ['OPTIONS', '/api/state'], ['GET', '/health'], ['GET', '/client/start.js']];
+  for (const origin of [...others, ...none]) {
+    for (const [method, path] of asked) {
+      const { status, allowed } = await page(origin, { method, path });
+      // Without a site named in the answer, the browser hands the page nothing of it.
+      assert.deepEqual([status, allowed], [403, undefined], `${method} ${path} from ${origin}`);
+    }
+  }
+  assert.match(JSON.parse((await page('https://example.com')).body).error, /only when this machine serves it.*"origins" option/);
+
+  // The port of the page does not matter: a dev server takes the next free one.
+  for (const origin of ['http://localhost:5173', 'https://localhost', 'http://app.localhost:3000', 'http://127.0.0.1:5173', 'http://127.8.9.10', 'http://[::1]:5173']) {
+    assert.deepEqual([(await page(origin)).status, (await page(origin)).allowed], [200, origin]);
+    assert.deepEqual([(await page(origin, { method: 'OPTIONS' })).status, (await page(origin, { method: 'OPTIONS' })).allowed], [204, origin]);
+    assert.equal((await page(origin, { path: '/client/start.js' })).status, 200);
+    // It still needs the token.
+    assert.equal((await page(origin, { token: 'wrong' })).status, 401);
+  }
+
+  // The bridge, the dev server and a film that plays name no site, and are answered as before.
+  assert.deepEqual([(await page(undefined)).status, (await page(undefined)).allowed], [200, undefined]);
+  assert.equal((await page(undefined, { token: 'wrong' })).status, 401);
+});
+
+test('a page opened under an address of this machine is answered, for as long as the machine has that address', async () => {
+  const page = pageFrom(hub);
+  const written = (address) => `http://${address.includes(':') ? `[${address.split('%')[0]}]` : address}:5173`;
+  for (const { address } of Object.values(os.networkInterfaces()).flat()) assert.equal((await page(written(address))).status, 200, address);
+
+  // The addresses a network gave this machine, written the way the system writes them, and the same as a page's address has them.
+  const given = [{ address: '192.0.2.7', family: 'IPv4', internal: false }, { address: '2001:DB8:0:0:0:0:0:7%en9', family: 'IPv6', internal: false }];
+  const pages = ['http://192.0.2.7:5173', 'http://[2001:db8::7]:5173'];
+  const real = os.networkInterfaces;
+  os.networkInterfaces = () => ({ lo0: real().lo0 ?? [], en9: given });
+  syncBuiltinESMExports();
+  try {
+    for (const origin of pages) assert.deepEqual([(await page(origin)).status, (await page(origin)).allowed], [200, origin]);
+    assert.equal((await page('http://192.0.2.8:5173')).status, 403);
+  } finally {
+    os.networkInterfaces = real;
+    syncBuiltinESMExports();
+  }
+  // Off that network the address is another machine's, at once.
+  for (const origin of pages) assert.equal((await page(origin)).status, 403, origin);
+});
+
+test('a page opened under a name of its own is answered when a dev server has named its host', async () => {
+  // What is not written as the name of a host names none.
+  const not = ['https://scheme.test', 'port.test:5173', 'path.test/x', 'a.*.star.test', '*', '*.', '..dots.test', '-dash.test', 'space .test', '', 7, null, ['list.test']];
+  const named = await startHub(folder('hub-origins'), { origins: ['app.test', '*.tunnel.test', '.corp.test', ' Shop.Test ', ...not] });
+  const page = pageFrom(named);
+  const answers = async (origins) => Object.fromEntries(await Promise.all(origins.map(async (origin) => [origin, (await page(origin)).status])));
+  const all = (origins, status) => Object.fromEntries(origins.map((origin) => [origin, status]));
+  try {
+    const own = ['http://app.test:5173', 'https://app.test', 'http://shop.test', 'http://localhost:5173'];
+    // `*.` and `.` name a host and every host below it.
+    const below = ['https://tunnel.test', 'https://mine.tunnel.test', 'https://a.b.tunnel.test', 'http://corp.test:3000', 'http://dev.corp.test'];
+    assert.deepEqual(await answers([...own, ...below]), all([...own, ...below], 200));
+    assert.equal((await page('https://mine.tunnel.test')).allowed, 'https://mine.tunnel.test');
+    // A name is the whole of a host: nothing below it without the mark, and nothing that only ends or begins like it.
+    const others = ['http://below.app.test', 'http://app.test.example.com', 'http://nottunnel.test', 'http://tunnel.test.example.com', 'http://test', 'https://example.com'];
+    const dropped = ['http://scheme.test', 'http://port.test:5173', 'http://path.test', 'http://a.b.star.test', 'http://star.test', 'http://dots.test', 'http://dash.test', 'http://list.test'];
+    assert.deepEqual(await answers([...others, ...dropped]), all([...others, ...dropped], 403));
+
+    // A dev server that joins the hub names the hosts of its own app. Those named before stay.
+    assert.equal((await page('http://joined.test:3000')).status, 403);
+    assert.equal(await dependOn(named, process.pid, ['joined.test', '*.preview.test', 'https://scheme.test']), true);
+    const joined = ['http://joined.test:3000', 'https://pr-12.preview.test', ...own, ...below];
+    assert.deepEqual(await answers(joined), all(joined, 200));
+    assert.deepEqual(await answers([...others, ...dropped]), all([...others, ...dropped], 403));
+  } finally {
+    await named.close();
+  }
+});
+
+test('only a dev server names a host: a page that asks for one to be added is not heard', async () => {
+  const guarded = await startHub(folder('hub-page-names'));
+  const page = pageFrom(guarded);
+  const joins = (origin) =>
+    new Promise((resolve, reject) => {
+      const headers = { 'x-lastword-token': guarded.token, 'content-type': 'application/json', ...(origin ? { origin } : {}) };
+      const asked = request({ host: '127.0.0.1', port: guarded.port, path: '/api/parent', method: 'POST', headers }, (response) => {
+        response.resume();
+        response.on('end', () => resolve(response.statusCode));
+      });
+      asked.on('error', reject);
+      asked.end(JSON.stringify({ pid: process.pid, origins: ['example.com'] }));
+    });
+  try {
+    // A script in the app's own page holds the token, and asks as a dev server does. It would let in a site of its own.
+    assert.equal(await joins('http://localhost:5173'), 200);
+    assert.equal((await page('https://example.com')).status, 403);
+    // A dev server says no site when it asks.
+    assert.equal(await joins(undefined), 200);
+    assert.equal((await page('https://example.com')).status, 200);
+  } finally {
+    await guarded.close();
+  }
 });
 
 test('the stream opens with a ticket that serves once, never with the token', async (t) => {

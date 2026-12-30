@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { type HubInfo, dependOn, findHub, hubFile, readHubFile } from './ensure.js';
+import { type HubInfo, dependOn, findHub, hubFile } from './ensure.js';
 import { startHub } from './server.js';
 
 // The hub's process: `node main.js --root <project> [--parent <pid>]`. It prints one line of JSON that says how to
@@ -18,6 +18,8 @@ const root = resolve(argument('root') ?? process.cwd());
 const parents = new Set<number>();
 const firstParent = Number(argument('parent'));
 if (firstParent) parents.add(firstParent);
+/** The hosts that the dev server which starts this hub has its app opened under. */
+const origins = argument('origins')?.split(',') ?? [];
 
 function log(message: string): void {
   try {
@@ -55,19 +57,37 @@ async function takeTurn(): Promise<() => void> {
   }
 }
 
+/**
+ * The token and the port of the hub file, each only when it is one a hub would have written. The file is read as it
+ * lies there: an empty token would be held by a request that sends none, and a port may be one another program has.
+ */
+function wellFormed(): { token?: string; port?: number } {
+  let file: unknown;
+  try {
+    file = JSON.parse(readFileSync(hubFile(root), 'utf8'));
+  } catch {
+    // No hub has run here, or what it left does not read.
+  }
+  const { token, port } = (file ?? {}) as Record<string, unknown>;
+  return {
+    ...(typeof token === 'string' && /^[0-9a-f]{48}$/.test(token) ? { token } : {}),
+    ...(typeof port === 'number' && Number.isInteger(port) && port >= 1024 && port <= 65535 ? { port } : {}),
+  };
+}
+
 async function main(): Promise<void> {
   mkdirSync(dirname(hubFile(root)), { recursive: true, mode: 0o700 });
 
   const endTurn = await takeTurn();
   const running = await findHub(root);
-  if (running && (!firstParent || (await dependOn(running, firstParent)))) {
+  if (running && (!firstParent || (await dependOn(running, firstParent, origins)))) {
     endTurn();
     process.stdout.write(`${JSON.stringify(running)}\n`);
     return;
   }
 
   // It comes back on the port and with the token it had, when it can, so that an open page finds it again.
-  const previous: Partial<HubInfo> = readHubFile(root) ?? {};
+  const previous = wellFormed();
   let closing = false;
   const onParent = (pid: number): boolean => {
     if (closing) return false;
@@ -75,7 +95,7 @@ async function main(): Promise<void> {
     return true;
   };
   const agent = argument('agent') === 'off' ? undefined : { model: argument('model'), effort: argument('effort'), command: argument('claude') };
-  const options = { onParent, token: previous.token, agent, editor: argument('editor'), direct: argument('direct') !== 'off' };
+  const options = { onParent, token: previous.token, agent, editor: argument('editor'), direct: argument('direct') !== 'off', origins };
   const hub = await startHub(root, { ...options, port: previous.port }).catch(() => startHub(root, options));
   const info: HubInfo = { port: hub.port, token: hub.token, pid: process.pid, root };
   writeFileSync(hubFile(root), JSON.stringify(info, null, 2), { mode: 0o600 });

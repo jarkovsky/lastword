@@ -100,6 +100,10 @@ test('versions are said in one run that can change no file, and the code stays a
   assert.equal(runs().length, from + 1, 'one run for all of them');
   const [run] = runs().slice(from);
   assert.equal(run.args[run.args.indexOf('--tools') + 1], 'Read,Grep,Glob');
+  // Its mode is the one of every run, not the person's own, which may ask nothing of a read outside the project.
+  assert.equal(run.args[run.args.indexOf('--permission-mode') + 1], 'acceptEdits');
+  // It reads no file that may hold secrets either.
+  assert.ok(JSON.parse(run.args[run.args.indexOf('--settings') + 1]).permissions.deny.includes('Read(**/.env)'));
   assert.ok(run.args.includes('--include-partial-messages') && run.args.includes('--no-session-persistence'));
   assert.equal(run.args[run.args.indexOf('--effort') + 1], 'low');
   const work = workOf(run);

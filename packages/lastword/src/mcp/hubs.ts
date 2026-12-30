@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { type HubInfo, hubAnswers, hubUrl, readHubFile } from '../hub/ensure.js';
+import { realPath } from '../hub/paths.js';
 import { type AgentWork, type EditResult, type Reported, TOKEN_HEADER } from '../shared/protocol.js';
 
 const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'target']);
@@ -35,11 +36,16 @@ function candidateRoots(start: string): string[] {
   return [...found];
 }
 
-/** What the hub files of these folders name: hubs that run, or ran once. */
+/**
+ * What the hub files of these folders name: hubs that run, or ran once. A hub file speaks for the folder it lies in
+ * and for no other: one that someone put in a folder above the project could name any hub as that of any folder.
+ */
 function namedHubs(folders: string[]): HubInfo[] {
   return folders.flatMap((folder) => {
     const info = readHubFile(folder);
-    return info?.port && info.token && info.root ? [info] : [];
+    if (!info?.port || !info.token || typeof info.root !== 'string') return [];
+    const here = realPath(folder);
+    return here !== null && realPath(info.root) === here ? [info] : [];
   });
 }
 

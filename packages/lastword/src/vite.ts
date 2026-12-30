@@ -3,7 +3,7 @@ import type { EnvironmentModuleNode, Plugin, ViteDevServer } from 'vite';
 import { pathWithin } from './core/paths.js';
 import { stampSource } from './core/stamp.js';
 import { Changes, type Following, Loaded, type Passed, followHub } from './follow.js';
-import { type HubChoices, type HubInfo, ensureHub } from './hub/ensure.js';
+import { type HubChoices, type HubInfo, ensureHub, hostsOf } from './hub/ensure.js';
 import { loaderSnippet } from './inject.js';
 import { CODE_EVENT, type PageCode } from './shared/protocol.js';
 import { sheetsPlugin, takeSheetsAlong } from './sheets.js';
@@ -181,7 +181,8 @@ export default function lastWord(options: HubChoices = {}): Plugin[] {
       outdated = !started.environments;
       if (outdated) return started.config.logger.warn('Last Word needs Vite 6 or newer. Your app runs without the editor.');
       server = started;
-      hub = ensureHub(root, options);
+      // A host that Vite serves the app under is one the editor is there under: `true`, for any host, names none.
+      hub = ensureHub(root, { ...options, origins: [...hostsOf(options.origins), ...hostsOf(started.config.server?.allowedHosts)] });
       hub.catch((error: unknown) => console.error(String(error)));
       const { watcher, config, environments } = started;
       takeSheetsAlong(environments.client);
