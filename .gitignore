@@ -11,3 +11,4 @@ next-env.d.ts
 # Put there while the package is made, by scripts/pages.js.
 packages/lastword/README.md
 packages/lastword/CHANGELOG.md
+.scratch/

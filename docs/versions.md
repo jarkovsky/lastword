@@ -27,24 +27,25 @@ What the rest of your page holds stays where the framework keeps it: a form you 
 
 ### While a version is on show
 
-The version is in your source files. **If you commit now, you commit it.**
+The version is in your source files. **If you commit now, you commit it.** Everything that reads your files sees it, such as a type checker or tests that watch them.
 
-It stays there when you close the card, and the note's marker shows a dot meanwhile. It comes out when you:
+Only one version is ever in your code. Look at a version of another note, and the first one comes out. It stays in when you close the card, and the note's marker shows a dot meanwhile. It comes out when you:
 
 - flip to the original or keep the original;
 - hide the editor;
 - leave the page or close it (a reload is fine);
 - stop the dev server. If the dev server was killed, the version comes out when it starts again.
 
-Only one version is ever in your code. Look at a version of another note, and the first one comes out.
+**Your code is saved first.** What it was is on disk before a version goes in. If that cannot be done, for example because the disk is full, the version does not go in and the card says why.
 
-What your code was is saved before a version goes in. If that cannot be done, for example because the disk is full, the version does not go in and the card says why.
+**A file you saved meanwhile is left alone.** Last Word swaps or takes out a version only if every file it changed is still exactly as it put it in. Otherwise it writes nothing, and the card names the file. **Use this one** then keeps the code as it is, and **Put the code back** asks the agent to undo the version. If you undid the version yourself, for example with `git checkout`, it is out.
 
-Last Word swaps or takes out a version only if every file it changed is still exactly as it put it in. If you saved one of them meanwhile, it writes nothing, and the card names the file. **Use this one** then keeps the code as it is, and **Put the code back** asks the agent to undo the version. If you undid the version yourself, for example with `git checkout`, it is out.
+You can go on working while a version is in your code:
 
-You can go on meanwhile. A text you retype, or another note you reject, is written into your code without the version, and the version is put in again. What you make on something that only a version has goes with that version: it is marked on the page again when you flip back. If it no longer fits, it stays out and its tab says why. The agent gets nothing while a version is in your code: what you send goes out once the version is out or you have chosen it. The agent's card then says "1 waiting for version 2".
-
-It also holds the other way round: while the agent changes your code for a note, no version goes in, and the card says so. Flip once it is done.
+- **A text you retype, or another note you reject, is written at once.** The version steps aside for the write and is put in again.
+- **What you change on something that only a version has goes with that version.** It is marked on the page again when you flip back. If it no longer fits, it stays out and its tab says why.
+- **The agent waits.** What you send goes out once the version is out or you have chosen it. The agent's card says "1 waiting for version 2".
+- **No version goes in while the agent changes your code for a note.** The card says so. Flip once it is done.
 
 ### What else a version changes
 
