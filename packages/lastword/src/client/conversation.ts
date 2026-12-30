@@ -1,4 +1,4 @@
-import type { AgentActivity, HubState } from '../shared/protocol.js';
+import { type AgentActivity, type HubState, PACKAGE } from '../shared/protocol.js';
 import { type Child, glyph, h, solid } from './build.js';
 import { Drawn } from './drawn.js';
 import type { Editor } from './editor.js';
@@ -58,7 +58,7 @@ function whatShowsHere({ agent, writes }: HubState): string {
 
 /** What the person can do for an agent to take what they send. */
 function helpFor({ own, connected, waiting }: HubState['agent']): Child[] {
-  const setup = h('code', null, 'npx --no lastword setup --mcp');
+  const setup = h('code', null, `npx ${PACKAGE} setup --mcp`);
   if (own?.enabled && own.available === false && !connected) {
     return [`${own.reason ?? 'Claude Code was not found.'} Install Claude Code, or connect an agent of your own: run `, setup, ` and tell it ${WATCH}`];
   }

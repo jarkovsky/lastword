@@ -2,11 +2,12 @@
 
 ## What it works with
 
-- React, with Vite 8 or the Next.js 16 App Router (Turbopack or webpack).
+- React, with Vite 6 or newer, or with the App Router of Next.js 15.3 or newer (Turbopack or webpack). Each release is installed in a new app on every one of these and tried there.
+- With Vite, apps that start from an `index.html`. It was not tried with frameworks that render the page on a server, such as TanStack Start or React Router in framework mode.
 - Vite and webpack are told of each file Last Word writes, so a change is on the page at once. Turbopack cannot be told: it shows a change when the system tells it of the file, or when it looks itself ([`LASTWORD_POLL`](configuration.md)). With Vite's `experimental.bundledDev` it is the same.
 - Node.js 22.18 or newer in the 22 line, or 24.11 and newer.
 - Chrome and Edge. It was not tried in other browsers. There, clips are missing, and markers may trail a little when the page scrolls.
-- macOS, where it is developed, and Linux, where its tests run. It was not tried on Windows.
+- macOS, Linux and Windows. It is developed on macOS, and every test runs on Linux. On Windows each release is installed in a new app and a text is edited there; the rest was not tried.
 - Dialogs and menus were tried with Radix UI, which shadcn/ui is built on.
 - Markdown and MDX were tried with `@mdx-js/rollup`, `@next/mdx` and `next-mdx-remote`.
 - Code editors: Cursor, Windsurf, Zed, VS Code, VSCodium, Sublime Text and the JetBrains IDEs. Another works if its command takes `file:line:column`; name it with the [`editor`](configuration.md) option. Editors that run in a terminal do not.

@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { installedAt, pathWithin } from '../core/paths.js';
+import { PACKAGE } from '../shared/protocol.js';
 import { addToNextConfig, addToViteConfig, linesToAdd } from './config.js';
 
 export interface SetupOptions {
@@ -15,21 +16,47 @@ export interface SetupOptions {
   channel: boolean;
 }
 
-const NEW_NEXT_CONFIG = `import { withLastWord } from 'lastword/next';
+const NEW_NEXT_CONFIG = `import { withLastWord } from '${PACKAGE}/next';
 
 export default withLastWord({});
 `;
 
-const START =
-  'Start your dev server and open the app. The round button in its bottom right corner, or Alt+L (Option+L on a Mac), shows the editor and hides it again. "Edit text" (Alt+E) retypes any text; "Note" (Alt+N) pins a request to anything.';
+const KEY = process.platform === 'darwin' ? 'Option' : 'Alt';
+const START = `Start your dev server, open the app, and press ${KEY}+E. Click a text and retype it. The round button in the corner shows and hides the editor.`;
 
 const say = (line: string): void => void process.stdout.write(`${line}\n`);
 
 /** Adds Last Word to a project. Each part says what it did, and gives the steps that are left to the person. */
 export function setup({ root, agentDir = gitRoot(root) ?? root, mcp, channel }: SetupOptions): void {
-  const steps = [...checkInstalled(root), ...addPlugin(root), START, ...(mcp || channel ? connectAgent(root, agentDir, channel) : useBuiltIn())];
+  if (!installedAt(root, PACKAGE)) {
+    // Nothing is installed here: the person knows how their project is put together. A config that names a package that is not there breaks the dev server.
+    say(`Last Word is not installed in ${root} yet, so nothing was changed. Run this first:\n\n  ${installCommand(root)}\n\nThen run setup again.`);
+    process.exitCode = 1;
+    return;
+  }
+  const left = addPlugin(root);
+  if (!left) {
+    process.exitCode = 1;
+    return;
+  }
+  const steps = [...left, START, ...(mcp || channel ? connectAgent(root, agentDir, channel) : useBuiltIn())];
   say('\nNext:');
   steps.forEach((step, index) => say(`${index + 1}. ${step}`));
+}
+
+/** How this project's package manager adds a dev dependency. Its lockfile says which one it is, here or in a folder above. */
+function installCommand(root: string): string {
+  const commands: [lockfile: string, command: string][] = [
+    ['pnpm-lock.yaml', 'pnpm add -D'],
+    ['yarn.lock', 'yarn add -D'],
+    ['bun.lock', 'bun add -d'],
+    ['bun.lockb', 'bun add -d'],
+    ['package-lock.json', 'npm install -D'],
+  ];
+  for (let folder = root; ; folder = dirname(folder)) {
+    const found = commands.find(([lockfile]) => existsSync(join(folder, lockfile)));
+    if (found || folder === dirname(folder)) return `${found?.[1] ?? 'npm install -D'} ${PACKAGE}`;
+  }
 }
 
 function gitRoot(folder: string): string | null {
@@ -40,16 +67,10 @@ function gitRoot(folder: string): string | null {
   }
 }
 
-/** Installing is left to the person, who knows where their copy comes from: nothing is fetched from a registry here. */
-function checkInstalled(root: string): string[] {
-  if (installedAt(root, 'lastword')) return [];
-  say('Last Word is not installed in this project yet.');
-  return ['Add Last Word to the dev dependencies of this project, then run this again.'];
-}
-
 // ---- The config of the dev server ----
 
-function addPlugin(root: string): string[] {
+/** Adds the plugin, and gives what is left to the person. Null when there is no app here. */
+function addPlugin(root: string): string[] | null {
   // A Next.js app may have a Vite config as well, for its tests.
   const kind = existing(root, 'next') || usesNext(root) ? 'next' : 'vite';
   const name = existing(root, kind);
@@ -60,9 +81,8 @@ function addPlugin(root: string): string[] {
     return [];
   }
   if (!name) {
-    say(`No vite.config or next.config found in ${root}.`);
-    say('Run this in the folder of your app, or pass --root <dir>. Last Word works with Vite + React and with Next.js.');
-    return ['Add the plugin to your dev server config (see the README).'];
+    say(`No vite.config or next.config found in ${root}. Run this in the folder of your app, or pass --root <dir>.`);
+    return null;
   }
   const code = readFileSync(join(root, name), 'utf8');
   const change = kind === 'vite' ? addToViteConfig(code, name) : addToNextConfig(code, name);
@@ -90,8 +110,7 @@ function usesNext(root: string): boolean {
 // ---- The agent ----
 
 const useBuiltIn = (): string[] => [
-  'Press Send. The dev server runs Claude Code for you, and the page shows what it does. This needs Claude Code installed and signed in.',
-  'To have a Claude Code session of your own take the edits instead, run this again with --mcp.',
+  'Leave a note for anything that is more than words. The dev server runs your Claude Code for it, which has to be installed and signed in.',
 ];
 
 function connectAgent(root: string, agentDir: string, channel: boolean): string[] {
@@ -117,7 +136,7 @@ function addServer(root: string, agentDir: string, channel: boolean): void {
   const server = bridgeCommand(root, agentDir, channel);
   const config = readServers(file);
   if (!server) {
-    say(`${name} was left alone: the bridge is started from the installed package, and it is not installed yet.`);
+    say(`${name} was left alone: Last Word is installed outside ${agentDir}, so a path to it would not work for everyone.`);
   } else if (!config) {
     say(`${name} could not be read as a list of servers, so it was left alone. Add this server to it yourself:`);
     say(JSON.stringify({ mcpServers: { lastword: server } }, null, 2));
@@ -131,11 +150,11 @@ function addServer(root: string, agentDir: string, channel: boolean): void {
 }
 
 /**
- * The command that starts the bridge, by its path, so that it works for everyone who clones the project.
- * Null when the package is not installed: a command that fetched it by name would run whatever a registry holds under that name.
+ * The command that starts the bridge, by its path, so that everyone who clones the project runs the version it is pinned to.
+ * Null when the package is not in a folder below the agent's.
  */
 function bridgeCommand(root: string, agentDir: string, channel: boolean): { command: string; args: string[] } | null {
-  const installed = installedAt(root, 'lastword');
+  const installed = installedAt(root, PACKAGE);
   const script = installed && pathWithin(agentDir, join(installed, 'dist', 'cli.js'));
   return script ? { command: 'node', args: [`./${script}`, 'mcp', ...(channel ? ['--channel'] : [])] } : null;
 }

@@ -13,9 +13,10 @@ Run these in the root of the repository.
 | `pnpm build` | Compile `packages/lastword` with `tsc -b` into `dist/` |
 | `pnpm test` | Compile, then run the unit tests. They import from `dist/`. |
 | `pnpm test:browser` | Compile, then drive both demos in a real browser |
+| `node test/installed/run.js <package.tgz> vite@7`, in `packages/lastword` | Install the packed package in a new app and try it there. Pack it with `npm pack`. |
 | `pnpm dev`, in `examples/vite-demo` or `examples/next-demo` | Start a demo with the editor in it |
 
-The browser tests need a Chromium: an installed Chrome, or `pnpm --filter lastword exec playwright-core install --no-shell chromium`. Without one they are skipped, or fail when `LASTWORD_REQUIRE_BROWSER` is 1. Each test file runs on a copy of its demo, in the git-ignored `.demos`, so a demo you are running can stay up.
+The browser tests need a Chromium: an installed Chrome, or `pnpm --filter the-last-word exec playwright-core install --no-shell chromium`. Without one they are skipped, or fail when `LASTWORD_REQUIRE_BROWSER` is 1. Each test file runs on a copy of its demo, in the git-ignored `.demos`, so a demo you are running can stay up.
 
 ## Where things are
 
@@ -34,7 +35,9 @@ In `packages/lastword/src`:
 | `mcp/` | The bridge that an agent session of the person's own starts |
 | `cli.ts`, `commands/` | The `lastword` command |
 
-Unit tests are in `packages/lastword/test`, browser tests in `test/browser` below it.
+Unit tests are in `packages/lastword/test`, browser tests in `test/browser` below it. `test/installed` tries the package as npm serves it.
+
+`packages/lastword/scripts` makes a release. [CONTRIBUTING.md](CONTRIBUTING.md#release) says how.
 
 ## Rules that always hold
 
@@ -44,7 +47,7 @@ Unit tests are in `packages/lastword/test`, browser tests in `test/browser` belo
 
 **Two packages are installed with this one**, the parser and `magic-string`, because what it brings lands in someone's lockfile. The MCP SDK is for the tests only; `src/mcp/stdio.ts` speaks the few messages needed. Test: "the parser and the text patcher are all that is installed with it".
 
-**Nothing installs or fetches a package.** The name on npm belongs to others, and fetching it would run their code. `setup` never runs a package manager. Whatever the tool writes or prints uses `npx --no lastword` or the path of the installed `dist/cli.js`.
+**The package is `the-last-word`; the command is `lastword`.** `npx lastword` in a project without the package would fetch whatever npm holds under that name, which is not ours. So whatever the tool or the docs print uses `npx the-last-word`, and what it writes uses the path of the installed `dist/cli.js`. The name is kept in `PACKAGE` in `src/shared/protocol.ts`. `setup` never runs a package manager.
 
 **Development only.** Nothing may reach a production build. The Vite plugin applies to `serve`, the Next.js wrapper to the development phase. Both stay out of Storybook, which reads the config in that same phase, and the Vite plugin stays out of Vitest.
 
@@ -68,6 +71,7 @@ Unit tests are in `packages/lastword/test`, browser tests in `test/browser` belo
 | Anything drawn, clicked, typed or focused in the page | [The editor's interface](docs/internals/editor-ui.md) |
 | What is started, what an agent is told, the server, the bridge | [The agent, the bridge and the local server](docs/internals/agent-and-safety.md) |
 | How a write reaches the dev server and the page, or what the editor waits for | [Telling the dev server of a write](docs/internals/telling.md) |
+| The README | Its GIFs show the real editor. When what they show has changed, record them again. |
 | A promise to the user | [What Last Word writes](docs/what-it-writes.md) and [Safety](docs/safety.md), in the same commit |
 
 ## After a change

@@ -18,7 +18,7 @@ export const sheetsPlugin = (apply: Plugin['apply']): Plugin => ({
   apply,
   enforce: 'post',
   transform(code) {
-    if (this.environment.name !== 'client' || !PUTS_SHEET.test(code)) return null;
+    if (this.environment?.name !== 'client' || !PUTS_SHEET.test(code)) return null;
     return { code: code.replace(PUTS_SHEET, (put) => `;${inTime(put)}`).replace(TAKES_OUT, inTime), map: null };
   },
 });

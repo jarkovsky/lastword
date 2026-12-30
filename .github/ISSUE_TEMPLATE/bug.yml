@@ -1,0 +1,21 @@
+name: Something is broken
+description: Last Word did something wrong, or did nothing
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you got. A screenshot or a recording helps.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: The code it is about
+      description: For a text that was not found or was written in the wrong place, the component it comes from.
+      render: tsx
+  - type: input
+    attributes:
+      label: Versions
+      placeholder: the-last-word 0.7.0, Next.js 16.5 (Turbopack), Node.js 24.18, Chrome, macOS
+    validations:
+      required: true

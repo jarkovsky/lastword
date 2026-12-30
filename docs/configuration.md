@@ -4,7 +4,7 @@ Last Word works without any options. Pass them where you add the plugin:
 
 ```ts
 // vite.config.ts
-import lastWord from 'lastword/vite';
+import lastWord from 'the-last-word/vite';
 
 export default defineConfig({
   plugins: [lastWord({ editor: 'cursor' }), react()],
@@ -13,14 +13,14 @@ export default defineConfig({
 
 ```ts
 // next.config.ts
-import { withLastWord } from 'lastword/next';
+import { withLastWord } from 'the-last-word/next';
 
 export default withLastWord(nextConfig, { editor: 'cursor' });
 ```
 
 | Option | What it does |
 |---|---|
-| `agent: false` | The dev server never starts Claude Code. What you send waits for [an agent session of your own](agents.md#use-your-own-session). |
+| `agent: false` | The dev server never starts Claude Code. What you send waits for [an agent session of your own](agent.md#use-your-own-session). |
 | `agent: { model: 'sonnet' }` | The model for Claude Code: `haiku`, `sonnet`, `opus`, `fable`, or a full model name. |
 | `agent: { effort: 'high' }` | How hard it thinks: `low`, `medium`, `high`, `xhigh` or `max`. |
 | `agent: { command: '/path/to/claude' }` | The command that starts Claude Code, if it is not `claude`. |
@@ -50,10 +50,10 @@ Restart the dev server after you change an option.
 ## Commands
 
 ```sh
-npx --no lastword setup    # add Last Word to your Vite or Next.js config
-npx --no lastword status   # show the running dev servers and what waits to be done
+npx the-last-word setup     # add Last Word to your Vite or Next.js config
+npx the-last-word status    # show the running dev servers and what waits to be done
 ```
 
-`--no` keeps `npx` from downloading anything. Leave it in: the name `lastword` on npm is not this project.
+Once it is installed, the shorter `lastword` works too in the scripts of your `package.json`.
 
-`setup` takes `--root <dir>` when your app is in another folder. `--mcp`, `--channel` and `--agent-dir` connect [your own agent session](agents.md#use-your-own-session).
+`setup` takes `--root <dir>` when your app is in another folder. `--mcp`, `--channel` and `--agent-dir` connect [your own agent session](agent.md#use-your-own-session).

@@ -37,3 +37,12 @@ test('only the components of the app are stamped', () => {
   assert.match(transform('/app/src/A.tsx').code, /__lastWordRan/);
   assert.doesNotMatch(transform('/app/src/A.tsx', 'ssr').code, /__lastWordRan/);
 });
+
+test('a Vite that is too old runs the app without the editor, and says so', () => {
+  const [plugin] = lastWord();
+  const warnings = [];
+  plugin.configResolved({ root: '/app' });
+  plugin.configureServer({ config: { logger: { warn: (text) => warnings.push(text) } } });
+  assert.deepEqual(warnings, ['Last Word needs Vite 6 or newer. Your app runs without the editor.']);
+  assert.equal(plugin.transform.call({}, 'export const A = () => <p>Hi</p>;', '/app/src/A.tsx'), null);
+});

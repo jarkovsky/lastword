@@ -128,6 +128,7 @@ export default function lastWord(options: HubChoices = {}): Plugin[] {
   const changes = new Changes();
   const loaded = new Loaded();
   let server: ViteDevServer | null = null;
+  let outdated = false;
   /** What became of a change. Vite asks once for each of its environments. */
   const decided = new Map<string, Passed>();
   /** What a write of several files changed so far. The page gets it with the last of them, as one update. */
@@ -176,6 +177,9 @@ export default function lastWord(options: HubChoices = {}): Plugin[] {
     },
 
     configureServer(started) {
+      // Before version 6, Vite had none of what the plugin works with. The app then runs as it would without it.
+      outdated = !started.environments;
+      if (outdated) return started.config.logger.warn('Last Word needs Vite 6 or newer. Your app runs without the editor.');
       server = started;
       hub = ensureHub(root, options);
       hub.catch((error: unknown) => console.error(String(error)));
@@ -259,6 +263,7 @@ export default function lastWord(options: HubChoices = {}): Plugin[] {
 
     transform(code, id) {
       const path = id.split('?')[0];
+      if (outdated) return null;
       if (!/\.[jt]sx$/.test(path) || path.includes('/node_modules/')) return null;
       const file = pathWithin(root, path);
       const stamped = file ? stampSource(code, { file }) : null;

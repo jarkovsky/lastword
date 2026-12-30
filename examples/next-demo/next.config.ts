@@ -1,5 +1,5 @@
 import createMDX from '@next/mdx';
-import { withLastWord } from 'lastword/next';
+import { withLastWord } from 'the-last-word/next';
 import type { NextConfig } from 'next';
 
 const config: NextConfig = {

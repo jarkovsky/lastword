@@ -1,46 +1,79 @@
-# Last Word
+<h1 align="center">Last Word</h1>
 
-Edit the text of your running React app in the browser. The change is written to your source files.
+<p align="center">Edit your React app right in the browser. It lands in your code.</p>
 
-Click a text and retype it. If Last Word is certain where the text is written, it changes the file itself. If it is not certain, or you ask for something other than new words, it hands the change to Claude Code and shows you the result on the page.
+<p align="center">
+  <a href="https://www.npmjs.com/package/the-last-word"><img alt="npm version" src="https://img.shields.io/npm/v/the-last-word?color=111"></a>
+  <a href="https://github.com/jarkovsky/lastword/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/jarkovsky/lastword/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/npm/l/the-last-word?color=111"></a>
+</p>
 
-It runs only in development, with Vite or the Next.js App Router.
+<p align="center">
+  <img src="docs/images/retype.gif" width="830" alt="A heading is clicked on a running page and retyped. The same words change in src/App.tsx.">
+</p>
 
-![A heading retyped on a page, with a card that shows the words before and after, and a Send button.](docs/images/editor.png)
+Your agent writes the first draft. You get the last word.
 
-## Try it
+Click a text on your running page and retype it. Last Word writes it to the source file, on the right line, at once. No prompt, no waiting. For anything more than words, leave a note and [Claude Code](https://code.claude.com) builds it.
 
-You need Node.js 22.18 or newer in the 22 line, or 24.11 and newer, and [pnpm](https://pnpm.io).
-
-```sh
-git clone https://github.com/jarkovsky/lastword.git
-cd lastword
-pnpm install
-pnpm build
-cd examples/vite-demo
-pnpm dev
-```
-
-Open http://localhost:5187 and press <kbd>Alt</kbd>+<kbd>E</kbd> (<kbd>Option</kbd>+<kbd>E</kbd> on a Mac). Click the heading, type something better, and press <kbd>Enter</kbd>. Then press **Send**.
-
-Run `git diff`. Your words are in `src/App.tsx`, and nothing else has changed. `git checkout src` puts the demo back.
-
-Notes and versions need [Claude Code](https://code.claude.com), installed and signed in. They run on your own plan.
-
-## Add it to your app
-
-Last Word is not on npm. Do not install `lastword` or `last-word` by name: neither is this project. Install it from your clone, in the folder of your app:
+## Installation
 
 ```sh
-npm install -D /path/to/lastword/packages/lastword
-npx --no lastword setup
+npm install -D the-last-word
+npx the-last-word setup
 ```
 
-`setup` adds the plugin to your Vite or Next.js config. If it does not recognise the file, it changes nothing and prints the lines to add. You can also add them yourself:
+Start your dev server, open your app, and press <kbd>⌥</kbd> <kbd>E</kbd> (<kbd>Alt</kbd> <kbd>E</kbd>). That's it.
+
+> Works with **Vite 6+** and **Next.js 15.3+** (App Router), on Node.js 22.18+ or 24.11+. It runs in development only. Your production build contains nothing of it.
+
+## Retype any text
+
+Press <kbd>⌥</kbd> <kbd>E</kbd>, click a text, and type. <kbd>⌘</kbd> <kbd>↵</kbd> sends it to your code.
+
+Last Word knows where each text is written: in JSX, in a prop, in a list of objects, in Markdown. When it is certain, it changes the file itself. When it is not, Claude Code does. Text from a database or an API is locked, so you never edit data by mistake.
+
+[More about editing →](docs/editing.md)
+
+## Leave a note
+
+<p align="center">
+  <img src="docs/images/note.gif" width="830" alt="A note on a button says: Make this an email sign-up. Claude Code adds the field, and the note is resolved.">
+  <br><sub>Sped up while Claude Code works.</sub>
+</p>
+
+Press <kbd>⌥</kbd> <kbd>N</kbd>, click anything, and say what should change. Claude Code does it while you stay on the page.
+
+Not quite right? Answer it. Changed your mind? **Reject** puts your code back as it was.
+
+[More about notes →](docs/notes.md)
+
+## Compare versions
+
+<p align="center">
+  <img src="docs/images/versions.gif" width="830" alt="Three versions of a page's opening are flipped through with the arrow keys, and one is kept.">
+  <br><sub>Sped up while Claude Code works.</sub>
+</p>
+
+Can't decide? Ask for up to four versions of an element and flip through them with <kbd>←</kbd> <kbd>→</kbd>. Each one is real code in your running app. Keep the one you like.
+
+[More about versions →](docs/versions.md)
+
+## Safe by default
+
+- **It writes only when it is certain.** And it never commits, so `git diff` shows you everything.
+- **Claude Code can read and change files.** It cannot run commands or browse the web.
+- **Last Word sends nothing anywhere.** No account, no API key, no telemetry. Only Claude Code goes online, on the plan you already have.
+
+[What it writes →](docs/what-it-writes.md) · [Safety →](docs/safety.md)
+
+## Manual setup
+
+`setup` adds one line to your config. You can also do it yourself:
 
 ```ts
 // vite.config.ts
-import lastWord from 'lastword/vite';
+import lastWord from 'the-last-word/vite';
 
 export default defineConfig({
   plugins: [lastWord(), react()],
@@ -49,65 +82,25 @@ export default defineConfig({
 
 ```ts
 // next.config.ts
-import { withLastWord } from 'lastword/next';
+import { withLastWord } from 'the-last-word/next';
 
 export default withLastWord(nextConfig);
 ```
 
-Start your dev server and open the app. A small round button sits in the corner. Click it, or press <kbd>Alt</kbd>+<kbd>L</kbd>, to show the editor and to hide it again.
-
-## What you can do
-
-- **[Retype any text](docs/editing.md)** where it stands. Text that comes from a database or an API is locked, so you cannot change it by mistake.
-- **[Pin a note](docs/notes.md)** to any element: "make this lighter", "add a third plan". Claude Code carries it out. You answer, keep or reject the result.
-- **[Compare versions](docs/versions.md)** of a text or an element in the page, and keep the one you like.
-- **[Record a clip](docs/notes.md#show-the-agent-what-happens)** to show the agent what you mean when words are not enough.
-- **[See where every change stands](docs/statuses.md)**, on the element itself and in one list for all pages.
-
-## What it writes and runs
-
-Last Word lives in your dev server, writes to your files and starts an agent. So it is strict about what it may do:
-
-- It writes the words of a text you retyped, and only when it is certain of the place.
-- It can undo what its Claude Code did for a note, and only when nothing has touched those files since.
-- It never commits.
-- Claude Code gets tools to read, search and change files. It cannot run commands or browse the web.
-- Its local server listens on your machine only, and needs a secret token.
-- Production builds contain nothing of it.
-
-Every change goes to the agent instead if you set `direct: false`. No agent is started if you set `agent: false`.
-
-Read [What Last Word writes](docs/what-it-writes.md) for the exact conditions, and [Safety](docs/safety.md) for the rest.
-
-## Requirements and limits
-
-- React, with Vite 8 or Next.js 16 (App Router).
-- Text in your components, your data files, Markdown and MDX. Not in translation files or a CMS.
-- Chrome or Edge. Other browsers were not tried.
-- Claude Code for notes, for versions, and for a text whose place is not certain. [Another agent](docs/agents.md#another-agent) can do that work too.
-- It installs two packages: a parser and a text patcher.
-
-[Limits](docs/limits.md) has the whole list.
-
 ## Documentation
 
-| | |
-|---|---|
-| [Editing text](docs/editing.md) | The tools, the keys, and the agent's card |
-| [Notes](docs/notes.md) | Asking for more than new words |
-| [Versions](docs/versions.md) | Trying several before you keep one |
-| [Statuses](docs/statuses.md) | What each line on a change means |
-| [The agent](docs/agents.md) | Claude Code, or an agent session of your own |
-| [Configuration](docs/configuration.md) | Options, environment variables and commands |
-| [What Last Word writes](docs/what-it-writes.md) | When it changes a file itself |
-| [Safety](docs/safety.md) | What it runs, reads and keeps |
-| [Limits](docs/limits.md) | What it works with |
-| [Decisions](docs/decisions.md) | What it is meant to be, and what was ruled out |
+- [Editing text](docs/editing.md)
+- [Notes](docs/notes.md)
+- [Versions](docs/versions.md)
+- [Statuses](docs/statuses.md)
+- [Configuration](docs/configuration.md)
+- [Using your own agent](docs/agent.md#use-your-own-session)
+- [Limits](docs/limits.md)
 
 ## Contributing
 
-[CONTRIBUTING.md](CONTRIBUTING.md) says how to set up, test and send a change. To report a security problem, see [SECURITY.md](SECURITY.md). What changed between versions is in the [changelog](CHANGELOG.md).
+Thank you for considering it. Start with the [contribution guide](CONTRIBUTING.md). Report security problems [privately](SECURITY.md).
 
-## Licence
+## License
 
-[MIT](LICENSE)
+Last Word is open source under the [MIT license](LICENSE).
