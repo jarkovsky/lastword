@@ -81,3 +81,21 @@ test('nothing in the hub file can end the script tag early', () => {
   new Function('window', 'document', rendered)(window, document);
   assert.equal(window.__lastWord.token, token);
 });
+
+test('a page that the editor did not come to says why in its console, once', () => {
+  const file = join(folder('inject'), 'hub.json');
+  writeFileSync(file, JSON.stringify({ port: 4321, token: 'abc' }));
+  // Both forms of the script: the one Vite writes into a page, and the one a Next.js layout works out.
+  for (const rendered of [loaderSnippet({ port: 4321, token: 'abc' }), run(loaderExpression(file))]) {
+    const added = [];
+    const said = [];
+    const document = { createElement: () => ({}), head: { appendChild: (element) => added.push(element) } };
+    new Function('window', 'document', 'console', rendered)({}, document, { warn: (line) => said.push(line) });
+    assert.equal(added[0].src, 'http://127.0.0.1:4321/client/start.js');
+    assert.deepEqual(said, []);
+    // The browser says so when the hub refused the script, or did not answer.
+    added[0].onerror();
+    assert.equal(said.length, 1);
+    assert.match(said[0], /^Last Word did not load.* not opened as localhost needs its host in the "origins" option/);
+  }
+});

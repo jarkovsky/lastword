@@ -2,12 +2,13 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tellsWithin } from './follow.js';
-import { type HubChoices, ensureHub } from './hub/ensure.js';
+import { type HubChoices, ensureHub, hostsOf } from './hub/ensure.js';
 import { packageVersion } from './version.js';
 import { toldPlugin } from './webpack.js';
 
 /** The parts of a Next.js config this wrapper reads or writes. */
 interface LooseConfig {
+  allowedDevOrigins?: unknown;
   turbopack?: { rules?: Record<string, unknown> };
   webpack?: (config: WebpackConfig, options: unknown) => WebpackConfig;
   watchOptions?: { pollIntervalMs?: number };
@@ -46,7 +47,8 @@ export function withLastWord<Config extends object = Record<string, unknown>>(
 
     const root = options.root ?? process.cwd();
     try {
-      await ensureHub(root, options);
+      // A host that Next.js lets load the dev server's own files is one the editor is there under.
+      await ensureHub(root, { ...options, origins: [...hostsOf(options.origins), ...devOrigins(resolved as LooseConfig)] });
     } catch (error) {
       console.error(String(error));
       return resolved;
@@ -75,6 +77,14 @@ export function withLastWord<Config extends object = Record<string, unknown>>(
     };
     return wrapped as Config;
   };
+}
+
+/**
+ * The hosts in `allowedDevOrigins`, as the hub takes them. Next.js writes "**." for the hosts at any depth below one,
+ * which is what "*." means to the hub. A pattern with a `*` anywhere else has no form there, and the hub drops it.
+ */
+function devOrigins({ allowedDevOrigins }: LooseConfig): string[] {
+  return hostsOf(allowedDevOrigins).map((host) => host.replace(/^\*\*\./, '*.'));
 }
 
 /**

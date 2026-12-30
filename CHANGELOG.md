@@ -2,6 +2,16 @@
 
 What you would notice when you update. After an update, restart your dev server.
 
+## Unreleased
+
+### Security
+
+- **The local server answers a page only when your machine serves it**: one opened as `localhost`, or under an address of your machine. Every page of your dev server holds the server's token. Someone who could load one, on your network or through a tunnel, could make a page of their own use it in your browser, and change your code. An app that you open under a name of its own, such as `app.test`, now needs that name in the new `origins` option, unless your dev server's config already allows it: `server.allowedHosts` in Vite, `allowedDevOrigins` in Next.js. Without it the editor does not load, and the browser's console says why.
+- A `.lastword/hub.json` with an empty or damaged token no longer gives a local server that answers without one.
+- The files handed to the agent with a note are files of your project only. A request that made up the note's place in the code could add any file that your user can read.
+- An agent session of your own no longer connects to a local server named by a file in a folder above your project.
+- More files count as files that may hold secrets, which Last Word never writes and keeps no copy of: `.env-…` and `.env_…`, `.yarnrc.yml`, `.pypirc`, `.htpasswd`, `*.tfvars`, and a file named `credentials`.
+
 ## 0.7.0 (2026-12-30)
 
 The first version on npm.

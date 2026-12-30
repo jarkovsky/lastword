@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { findHub, hubFile } from '../dist/hub/ensure.js';
 import { withLastWord } from '../dist/next.js';
-import { folder, writeFiles } from './support.js';
+import { folder, pageFrom, writeFiles } from './support.js';
 
 const started = [];
 const storybook = process.env.STORYBOOK;
@@ -36,6 +36,19 @@ test('next dev gets the loader beside the rules the app has, and a hub is starte
   const { module } = config.webpack({ module: { rules: [] } }, {});
   const taken = ['app/layout.js', 'app/page.jsx', 'app/page.tsx', 'lib/data.ts', 'styles.css'].filter((file) => module.rules[0].test.test(file));
   assert.deepEqual(taken, ['app/layout.js', 'app/page.jsx', 'app/page.tsx']);
+});
+
+test('the hosts Next.js lets load the dev server are named to the hub, with those the wrapper was given', async () => {
+  delete process.env.STORYBOOK;
+  const root = folder('next');
+  const allowedDevOrigins = ['dev.test', '*.preview.test', '**.deep.test', 'pr-*.star.test'];
+  await withLastWord({ allowedDevOrigins }, { root, agent: false, direct: false, origins: ['app.test'] })('phase-development-server', {});
+  const hub = await findHub(root);
+  started.push(hub.pid);
+  const page = pageFrom(hub);
+  for (const origin of ['http://app.test:3000', 'http://dev.test:3000', 'https://mine.preview.test', 'https://a.b.deep.test']) assert.equal((await page(origin)).status, 200, origin);
+  // A pattern with a `*` in the middle of it has no form the hub takes.
+  for (const origin of ['http://below.dev.test', 'https://pr-12.star.test', 'https://example.com']) assert.equal((await page(origin)).status, 403, origin);
 });
 
 test('a rule the app has for the same files still runs, after the loader', async () => {

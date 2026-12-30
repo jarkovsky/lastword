@@ -7,6 +7,7 @@ import { openEvents, refuse, serveFile } from './http.js';
 import { projectId } from './id.js';
 import { Keys } from './keys.js';
 import { openInEditor } from './open.js';
+import type { Origins } from './origins.js';
 import type { Parts } from './project.js';
 import type { Runner } from './runner.js';
 import { saidVersion } from './said.js';
@@ -56,7 +57,7 @@ const held = (_: void): typeof HELD => HELD;
 const said = (value: unknown, most = Infinity): string => (typeof value === 'string' ? value.slice(0, most) : '');
 
 /** All that the hub answers, by method and path. */
-export function routesOf(parts: Parts, runner: Runner | null, options: HubOptions): Record<string, Route | Route['answer']> {
+export function routesOf(parts: Parts, runner: Runner | null, options: HubOptions, origins: Origins): Record<string, Route | Route['answer']> {
   const { root, agents, index, edits, devServers, texts, notes, trial, rounds, work, state } = parts;
   const tickets = new Keys<true>(TICKET_MS, TICKETS_KEPT);
   const films = new Keys<{ dir: string; name: string }>(FILM_ADDRESS_MS);
@@ -74,7 +75,13 @@ export function routesOf(parts: Parts, runner: Runner | null, options: HubOption
         return held(serveFile(response, film.dir, film.name, CLIP_HEADERS, request.headers.range));
       },
     },
-    'POST /api/parent': ({ body }) => (body.pid && options.onParent?.(Number(body.pid)) !== false ? { ok: true } : refuse(503, 'This hub takes on no dev server.')),
+    'POST /api/parent': ({ request, body }) => {
+      if (!body.pid || options.onParent?.(Number(body.pid)) === false) refuse(503, 'This hub takes on no dev server.');
+      // A dev server that joins names the hosts its app is opened under, as the one that started the hub did. A page
+      // names none: a script in it would let in a site of its own, for good.
+      if (request.headers.origin === undefined) origins.add(body.origins);
+      return { ok: true };
+    },
 
     // ---- The page ----
     'POST /api/ticket': () => ({ ticket: tickets.make(true) }),

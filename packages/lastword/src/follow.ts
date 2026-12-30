@@ -59,7 +59,8 @@ export function followHub(root: string, by: string, wrote: (event: WroteEvent, r
           rest = blocks.pop()!;
           for (const block of blocks) {
             const data = block.split('\n').flatMap((line) => (line.startsWith('data: ') ? line.slice(6) : [])).join('\n');
-            if (data) hear(JSON.parse(data) as WroteEvent | { hello: CodeState });
+            const message = data ? heardIn(data) : null;
+            if (message) hear(message);
           }
         });
         response.on('close', resolve);
@@ -95,6 +96,19 @@ export function followHub(root: string, by: string, wrote: (event: WroteEvent, r
       request?.destroy();
     },
   };
+}
+
+/**
+ * What one message of the hub's stream says. One that is not JSON, or says nothing, gives null and is dropped: whatever
+ * answers at the hub's port, a dev server does not fall over what it hears there.
+ */
+function heardIn(data: string): WroteEvent | { hello: CodeState } | null {
+  try {
+    const message: unknown = JSON.parse(data);
+    return message && typeof message === 'object' ? (message as WroteEvent | { hello: CodeState }) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** What a file holds, in short: two that hold the same have the same mark. A file that is not there has the mark of none. */

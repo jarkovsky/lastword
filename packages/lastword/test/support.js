@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -69,6 +70,27 @@ export function talkTo(hub) {
       headers: { 'x-lastword-token': hub.token, 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     }).then((response) => response.json());
+}
+
+/**
+ * Asks a hub as the browser of a page from `origin` does: a browser says in a header which site a page is from, and
+ * `fetch` in Node says nothing of the kind. The token goes with it, but not with `OPTIONS`, the question a browser asks
+ * before it sends one. Gives the status, the site the hub lets read the answer, and the answer.
+ */
+export function pageFrom(hub) {
+  return (origin, { method = 'GET', path = '/api/state', token = hub.token } = {}) =>
+    new Promise((resolve, reject) => {
+      const asks = method === 'OPTIONS' ? { 'access-control-request-method': 'POST', 'access-control-request-headers': 'x-lastword-token' } : { 'x-lastword-token': token };
+      const headers = { ...(origin === undefined ? {} : { origin }), ...asks };
+      const asked = request({ host: '127.0.0.1', port: hub.port, path, method, headers }, (response) => {
+        let body = '';
+        response.setEncoding('utf8');
+        response.on('data', (chunk) => (body += chunk));
+        response.on('end', () => resolve({ status: response.statusCode, allowed: response.headers['access-control-allow-origin'], body }));
+      });
+      asked.on('error', reject);
+      asked.end();
+    });
 }
 
 export const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

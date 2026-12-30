@@ -88,6 +88,33 @@ test('a dev server that outlives its hub hears what the next one wrote before it
   }
 });
 
+test('a dev server drops what it cannot read of the stream, and hears what comes after', async () => {
+  const root = folder('bad-stream');
+  const devServers = new DevServers();
+  // Whatever answers at the port the hub file names: it says what no hub says, and then what a hub does.
+  const server = createServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const data of ['<html>', '{"number":', 'null', '7', '"words"']) response.write(`data: ${data}\n\n`);
+    const tell = (message) => response.write(`data: ${JSON.stringify(message)}\n\n`);
+    tell({ hello: devServers.state() });
+    devServers.listen(tell, 'vite');
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  writeFiles(root, { '.lastword/hub.json': { port: server.address().port, token: 'x', pid: process.pid, root } });
+  const heard = [];
+  const following = followHub(root, 'vite', (event) => heard.push(event.files[0].file));
+  try {
+    await until(() => devServers.state().by, 'it to listen');
+    devServers.wrote([{ file: 'a.tsx' }]);
+    await until(() => heard.length === 1, 'the write to be told');
+    assert.deepEqual(heard, ['a.tsx']);
+  } finally {
+    following.stop();
+    server.close();
+    server.closeAllConnections();
+  }
+});
+
 test('the writes of another hub are counted from the start', () => {
   const root = folder('start-over');
   writeFiles(root, { 'a.css': 'one', 'b.css': 'one' });

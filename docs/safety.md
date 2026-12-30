@@ -12,6 +12,14 @@ The dev server starts a second process, the hub. It listens on `127.0.0.1` only,
 
 Whatever it holds of your project is behind a secret token. The page sends the token in a header and never in an address, because addresses end up in logs and in your browser's history. Two things cannot carry a header: the stream of updates and a recording you watch. Each opens with a key of its own that soon expires.
 
+**It answers a page only when your machine serves it.** That is a page opened as `localhost`, or under an address of your machine. A page of any other site is refused, also when it holds the token.
+
+If you open your app under a name of its own, such as `app.test` or the address of a tunnel, name it in the `origins` option: `lastWord({ origins: ['app.test'] })`, and the same as the second argument of `withLastWord`. Write `*.app.test` for that host and every host below it. A host that your dev server's config already allows needs no naming: `server.allowedHosts` in Vite, `allowedDevOrigins` in Next.js. On a page under any other name the editor does not load, and the browser's console says why.
+
+**The token does not keep out everyone.** Every page that your dev server serves holds it. So a script that runs in your app's page can use it: one from a package, or from another site that your app loads. So can another user of your machine who can open your dev server. Whoever has the token and reaches the local server can make Last Word change your source files.
+
+So do not open your dev server to a network you do not trust while Last Word is on: not with `--host` on a shared network, and not through a tunnel that anyone can open.
+
 ## What it writes
 
 Only what [What Last Word writes](what-it-writes.md) describes, only inside your project, and never into a file that may hold secrets. It never commits.
@@ -20,7 +28,7 @@ Only what [What Last Word writes](what-it-writes.md) describes, only inside your
 
 ## What it starts
 
-- **Claude Code**, when you send something that needs it. It can read, search and change files. It cannot run commands, browse the web, or use your other MCP servers. It changes files without asking, since you asked by pressing **Send**. Your own Claude Code settings and permission rules still apply.
+- **Claude Code**, when you send something that needs it. It can read, search and change files. It cannot run commands, browse the web, or use your other MCP servers. What it changes is code that your dev server then runs. It changes files without asking, since you asked by pressing **Send**. Your own Claude Code settings and permission rules still apply.
 - **Your code editor**, when you open a place in the code. Only files inside your project can be opened.
 
 To find out which editor is open, it lists your running programs with `ps`. It asks `claude` for its version once at the start.
@@ -35,7 +43,7 @@ What the agent reads goes where your agent sends it, as with any use of it.
 
 ## What it keeps
 
-Everything is in `.lastword/` in your project. Only your user can read that folder, and git ignores it.
+Everything is in `.lastword/` in your project. Git ignores that folder. On macOS and Linux only your user can read it.
 
 | | |
 |---|---|

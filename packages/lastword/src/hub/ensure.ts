@@ -21,10 +21,14 @@ export function hubUrl(info: Pick<HubInfo, 'port'>): string {
   return `http://127.0.0.1:${info.port}`;
 }
 
-/** What a project's hub file says. The file stays when its hub stops, so ask `hubAnswers` whether it is there. */
+/**
+ * What a project's hub file says. The file stays when its hub stops, so ask `hubAnswers` whether it is there. Its port
+ * goes into an address and its token into a header, so a file where they are anything else says nothing.
+ */
 export function readHubFile(root: string): HubInfo | null {
   try {
-    return JSON.parse(readFileSync(hubFile(root), 'utf8')) as HubInfo;
+    const info = JSON.parse(readFileSync(hubFile(root), 'utf8')) as HubInfo;
+    return Number.isInteger(info.port) && info.port > 0 && info.port < 65536 && typeof info.token === 'string' ? info : null;
   } catch {
     return null;
   }
@@ -47,13 +51,13 @@ export async function findHub(root: string): Promise<HubInfo | null> {
   return info && (await hubAnswers(info, root)) ? info : null;
 }
 
-/** Tells a hub that a process needs it. A hub on its way out says no. */
-export async function dependOn(hub: Pick<HubInfo, 'port' | 'token'>, pid: number): Promise<boolean> {
+/** Tells a hub that a process needs it, and the hosts that its app is opened under. A hub on its way out says no. */
+export async function dependOn(hub: Pick<HubInfo, 'port' | 'token'>, pid: number, origins: string[] = []): Promise<boolean> {
   try {
     const response = await fetch(`${hubUrl(hub)}/api/parent`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', [TOKEN_HEADER]: hub.token },
-      body: JSON.stringify({ pid }),
+      body: JSON.stringify({ pid, origins }),
       signal: AbortSignal.timeout(800),
     });
     return response.ok;
@@ -73,12 +77,18 @@ export interface HubChoices {
   direct?: boolean;
   /** The command that opens a file in your code editor, such as "cursor" or "code". Found by itself when left out. */
   editor?: string;
+  /**
+   * The hosts your app is opened under, when it has a name of its own: "app.test", or "*.app.test" for that host and
+   * every one below it. The editor is there only on a page that this machine serves: one opened as localhost or under
+   * an address of this machine, or under a host that is named here or that your dev server's own config allows.
+   */
+  origins?: string[];
 }
 
 const OFF = /^(off|false|0|no)$/i;
 
 /** The arguments that carry those choices to the hub's process. The environment is for one run, so it wins over the config. */
-export function hubArguments({ agent, direct, editor }: HubChoices = {}): string[] {
+export function hubArguments({ agent, direct, editor, origins }: HubChoices = {}): string[] {
   const { env } = process;
   const chosen = typeof agent === 'object' ? agent : {};
   const values = {
@@ -88,8 +98,15 @@ export function hubArguments({ agent, direct, editor }: HubChoices = {}): string
     '--direct': direct === false || OFF.test(env.LASTWORD_DIRECT ?? '') ? 'off' : '',
     '--claude': env.LASTWORD_CLAUDE || chosen.command,
     '--editor': env.LASTWORD_EDITOR || editor,
+    // The hub reads them one by one, and drops what is not the name of a host.
+    '--origins': hostsOf(origins).join(','),
   };
   return Object.entries(values).flatMap(([name, value]) => (value ? [name, value] : []));
+}
+
+/** What a config gives as a list of hosts, whatever else it may hold: the hub decides which of them it takes. */
+export function hostsOf(given: unknown): string[] {
+  return Array.isArray(given) ? given.filter((host): host is string => typeof host === 'string' && !!host && !host.includes(',')) : [];
 }
 
 /** The hub of a project, started when none is running. It stops by itself once every process that asked for it is gone. */
@@ -98,7 +115,7 @@ export async function ensureHub(root: string, choices: HubChoices = {}): Promise
   for (let attempt = 0; attempt < 30; attempt++) {
     const running = await findHub(root);
     if (!running) break;
-    if (await dependOn(running, process.pid)) return running;
+    if (await dependOn(running, process.pid, hostsOf(choices.origins))) return running;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 
