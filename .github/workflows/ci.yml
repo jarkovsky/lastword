@@ -15,6 +15,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A pull request that changes only pages of documentation skips the browser and the installed package.
+  # The unit tests always run: one of them follows the links of the README.
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          # The merge of the pull request, and the commit it is merged into.
+          fetch-depth: 2
+          persist-credentials: false
+      - id: files
+        run: |
+          code=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # Without renames, a file that moved into docs/ is also listed where it was.
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            echo "$files"
+            if ! grep -qvE '^(docs/.+|[^/]+\.md)$' <<< "$files"; then code=false; fi
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   unit:
     name: Unit tests (Node.js ${{ matrix.node }})
     runs-on: ubuntu-latest
@@ -37,6 +63,8 @@ jobs:
       - run: pnpm test
 
   browser:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Browser tests (part ${{ matrix.part }} of 4)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -67,6 +95,8 @@ jobs:
 
   # The package as npm serves it, installed in a new app on each version that the README names.
   installed:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Installed (${{ matrix.app }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15

@@ -45,6 +45,8 @@ A demo you are running can stay up: each test file starts its own copy, in the g
 
 No test starts the real Claude Code or a real code editor. Please keep it that way.
 
+On a pull request that changes only `docs/` and the Markdown files next to this one, GitHub runs the unit tests alone. `main` and a release always get every test.
+
 ## Read before you change
 
 [AGENTS.md](AGENTS.md) is for people as much as for agents. It has the map of the folders, the rules that always hold, and a table that says which page to read before you change what.
